@@ -99,6 +99,7 @@ export class ChartTemplateService implements OnModuleInit {
             level: account.level,
             parentCode: account.parentCode,
             reportLine: current.reportLine ?? account.reportLine,
+            systemPostedOnly: current.systemPostedOnly || (account.systemPostedOnly ?? false),
           },
           manager,
         );
