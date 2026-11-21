@@ -933,6 +933,7 @@ export class ReconService {
             ],
           },
           manager,
+          { isSystem: true },
         );
         entryId = entry.id;
         bankLineId = entry.lines.find((line) => line.accountId === account.ledgerAccountId)?.id ?? null;
