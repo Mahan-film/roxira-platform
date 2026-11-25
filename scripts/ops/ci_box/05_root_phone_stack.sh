@@ -162,7 +162,7 @@ T=$(mktemp); from_main healthcheck.sh > "$T"; install -m 755 -o root -g root "$T
 T=$(mktemp); from_main livekit_keys.sh > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/livekit_keys.sh; rm -f "$T"
 T=$(mktemp); from_main check_sip_registration.py > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/check_sip_registration.py; rm -f "$T"
 T=$(mktemp); from_main pjsip_nat_config.py > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/pjsip_nat_config.py; rm -f "$T"
-T=$(mktemp); from_main check_phone_costs.py > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/check_phone_costs.py; rm -f "$T"
+T=$(mktemp); git -c safe.directory="$REPO" -C "$REPO" show "origin/main:scripts/ops/ci_box/check_phone_costs.py" > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/check_phone_costs.py; rm -f "$T"
 printf 'COMPOSE=%q\nSTACK=%q\nAGENT_ENV=%q\nAGENT_USER=%q\nPJSIP=%q\n' "$COMPOSE" "$STACK" "$AGENT/.env" "$U" "${PJSIP:-}" > /usr/local/lib/phone-stack/phone-stack.conf
 chmod 644 /usr/local/lib/phone-stack/phone-stack.conf
 # Model registry and pricing config for the agent (the agent copy has no repo tree).
