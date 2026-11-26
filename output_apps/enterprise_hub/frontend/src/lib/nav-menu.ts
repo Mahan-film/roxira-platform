@@ -283,6 +283,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["خرید", "تأمین‌کننده", "گزارش خرید", "purchases"],
       },
       {
+        href: "/app/reports/party-statement",
+        label: "صورت‌حساب طرف حساب",
+        icon: "Users",
+        module: "accounting",
+        keywords: ["صورت‌حساب", "طرف حساب", "بدهکار", "بستانکار", "party statement", "ageing"],
+      },
+      {
         href: "/app/accounting/report-builder",
         label: "گزارش‌ساز",
         icon: "FileSpreadsheet",
