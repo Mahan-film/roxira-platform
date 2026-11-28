@@ -4,17 +4,24 @@ import datetime as dt
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("live_state", ROOT / "scripts/dev/live_state.py")
-ls = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ls)
+
+
+@pytest.fixture(scope="module")
+def ls():
+    spec = importlib.util.spec_from_file_location("live_state", ROOT / "scripts/dev/live_state.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _iso(delta: dt.timedelta) -> str:
     return (dt.datetime.now(dt.UTC) - delta).isoformat()
 
 
-def test_age_buckets():
+def test_age_buckets(ls):
     assert ls.age(_iso(dt.timedelta(minutes=5))) == "5m"
     assert ls.age(_iso(dt.timedelta(hours=3))) == "3h"
     assert ls.age(_iso(dt.timedelta(days=3))) == "3d"
@@ -22,20 +29,20 @@ def test_age_buckets():
     assert ls.age("not a date") == "?"
 
 
-def test_expiry_days_parses_openssl_and_curl_formats():
+def test_expiry_days_parses_openssl_and_curl_formats(ls):
     future = dt.datetime.now(dt.UTC) + dt.timedelta(days=40, hours=1)
     s = future.strftime("%b %d %H:%M:%S %Y GMT")
     assert ls._expiry_days(s) == "40"
     assert ls._expiry_days("garbage") == "?"
 
 
-def test_render_with_all_sources_missing_never_raises():
+def test_render_with_all_sources_missing_never_raises(ls):
     out = ls.render({}, want_prod=True, want_sites=True)
     assert "main: unavailable" in out
     assert "prod: unavailable" in out
 
 
-def test_render_flags_a_stale_box_heartbeat_and_counts_holds():
+def test_render_flags_a_stale_box_heartbeat_and_counts_holds(ls):
     stale = int((dt.datetime.now(dt.UTC) - dt.timedelta(days=2)).timestamp())
     res = {
         "main": {"sha": "a" * 40, "date": _iso(dt.timedelta(minutes=1)), "msg": "feat: x"},
@@ -94,7 +101,7 @@ def test_render_flags_a_stale_box_heartbeat_and_counts_holds():
     assert "roxira.net 200 (TLS 49d)" in out
 
 
-def test_prod_probe_prints_only_fixed_keys():
+def test_prod_probe_prints_only_fixed_keys(ls):
     keys = {
         line.split("=", 1)[0].replace('echo "', "").strip()
         for line in ls.PROD_PROBE.splitlines()

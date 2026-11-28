@@ -43,7 +43,7 @@ Compose services (`docker-compose.prod.yml`, 11 incl. `roxira_flagd` feature fla
 | roxira_umami | umami 3.4 | Analytics |
 | roxira_mail | boky/postfix | Verification mail (DKIM rx1) |
 | roxira_docker_socket_proxy | tecnativa | Read-only docker API for the owner console |
-Twenty CRM (`roxira_twenty_crm`, `_db`, `_redis`) is STILL RUNNING on srv1 (2026-11-28) although our own CRM replaced it; its licence allows only the unmodified upstream container (R26/R36), so retire it to free RAM once nothing reads it. crawl4ai was removed 2026-11-25 (8.6 GB).
+Retired: Twenty CRM by decision (#1059, `docs/ops/TWENTY_CRM_AUDIT.md`: remove and replace; our own CRM replaced it). Its 3 containers (`roxira_twenty_crm`, `_db`, `_redis`) were STILL RUNNING on srv1 on 2026-11-28: stopping them (data volumes kept) is a pending hub step that frees RAM. crawl4ai was removed 2026-11-25 (8.6 GB).
 
 Timers (32 on 2026-11-28; list with `systemctl list-timers | grep roxira`): autodeploy (5 min), disk-guard (hourly), monitor-synthetic / monitor-logs (5 min), monitor-daily, usdt-poll (1 min), telegram-offsite (04:15 UTC, encrypted pg dump to the owner's Telegram), neon-offsite (nightly restore check), codeberg-mirror (hourly), qdrant-replica, backup-dr-run/check/report (restic), admin-snapshot, marketing-publish, kpi-weekly, credit-watch, cf-refresh, sbom, selfimprove, radar, docker-prune, agentdb-gc, autodaemon. Agent queue: `roxira-taskq.service` (`scripts/infra/server_agents/taskq.py`).
 
