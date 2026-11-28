@@ -108,3 +108,32 @@ def test_prod_probe_prints_only_fixed_keys(ls):
         if line.strip().startswith('echo "')
     }
     assert keys <= {"head", "dirty", "disk", "containers", "unhealthy", "failed_units", "uptime"}
+
+
+def test_lane_section_takes_the_lanes_heading_block(ls):
+    body = "## WAVE 41\n#### 1. L1 - CI\n- a\n#### 2. L5 - Ledger\n- fix #1441\n*Done when:* x\n#### 3. L6\n- b\n"
+    rows = ls._lane_section(body, "L5", ls._lane_re("L5"))
+    assert rows[0].startswith("#### 2. L5") and "- fix #1441" in rows and "- b" not in rows
+    assert ls._lane_section(body, "L1", ls._lane_re("L1"))[1] == "- a"
+
+
+def test_lane_regex_does_not_match_longer_lane_ids(ls):
+    rx = ls._lane_re("L1")
+    assert rx.search("lane L1 fixes") and not rx.search("lane L11 and L12")
+
+
+def test_render_lane_flags_wip_cap(ls):
+    prs = [{"number": n, "title": "t", "labels": [], "mergeStateStatus": "CLEAN"} for n in range(8)]
+    prs[0]["mergeStateStatus"] = "DIRTY"
+    out = ls.render_lane(
+        {
+            "lane": "L5",
+            "prs": prs,
+            "issues": [],
+            "wave_title": "## WAVE 41",
+            "wave_rows": ["#### 2. L5"],
+            "hub_rows": [],
+            "claims_2h": [],
+        }
+    )
+    assert "AT CAP" in out and "repair #0 [DIRTY]" in out

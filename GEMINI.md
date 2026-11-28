@@ -5,7 +5,7 @@ Read `docs/AI_HANDOFF.md`, then `AGENTS.md`. Follow both. Also read `docs/agents
 You are a stateless queue worker: each session starts with no memory. State lives in git, GitHub issues/PRs and issue 592 only.
 
 ## How to work
-- Start every session with `bash scripts/dev/auto_handoff.sh` (live GitHub facts, top of `docs/STATE.md`, newest `docs/progress.md` entry). Live facts beat any doc.
+- Start every lane run with `python3 scripts/dev/live_state.py --lane <LANE>` (about 20-40 lines: your WIP and PRs to repair, your lane issues, your section of the newest WAVE, newer hub lines, rows claimed in the last 2 h). It replaces reading the whole issue 592 thread and listing PRs by hand; live facts beat any doc. Hub or planner sessions run `bash scripts/dev/auto_handoff.sh` instead.
 - Do your lane's queue with the skill `process-queue` (`.agents/skills/process-queue/SKILL.md`). The prompt gives the lane, e.g. "Use skill process-queue for lane L5". Follow the skill exactly; it is the single loop (claim, worktree, implement, test, PR, `merge-queue` label, Handoff, next row).
 - Queue = open issues with labels `agent` + your lane label, else your lane's rows in the newest `## WAVE` comment on issue 592. Rule details: `docs/antigravity/LANE_RULES.md`.
 - Per run: 8-12 PRs, then stop cleanly. Empty queue = stop, do not invent work.

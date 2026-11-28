@@ -447,8 +447,178 @@ def render(res: dict, want_prod: bool, want_sites: bool) -> str:
     return "\n".join(L) + "\n"
 
 
+# ---------- lane brief (token-lean start for Antigravity lanes) ----------
+
+
+def _lane_re(lane: str):
+    import re
+
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(lane)}(?![0-9])")
+
+
+def _lane_section(body: str, lane: str, rx) -> list[str]:
+    """The lane's own WAVE section (heading naming the lane up to the next heading of the same
+    level); falls back to every line that names the lane."""
+    lines = body.splitlines()
+    for i, ln in enumerate(lines):
+        st = ln.lstrip()
+        if st.startswith("#") and rx.search(st):
+            level = len(st) - len(st.lstrip("#"))
+            sec = [st]
+            for nxt in lines[i + 1 :]:
+                n = nxt.lstrip()
+                if n.startswith("#") and len(n) - len(n.lstrip("#")) <= level:
+                    break
+                if n:
+                    sec.append(n)
+            return sec[:40]
+    return [ln.strip() for ln in lines if rx.search(ln)][:25]
+
+
+def src_lane(lane: str) -> dict:
+    """Everything one lane needs to pick its next row, in a few gh calls."""
+    import re
+
+    out: dict = {"lane": lane}
+    prs = gh_json(
+        [
+            "pr",
+            "list",
+            "-R",
+            REPO,
+            "--state",
+            "open",
+            "--limit",
+            "300",
+            "--json",
+            "number,title,headRefName,isDraft,labels,mergeStateStatus",
+        ],
+        timeout=22,
+    )
+    if prs is None:  # GraphQL 502 fallback: REST has no merge state
+        prs = []
+        for page in (1, 2, 3):
+            chunk = gh_json(
+                [
+                    "api",
+                    f"repos/{REPO}/pulls?state=open&per_page=100&page={page}",
+                    "--jq",
+                    "[.[]|{number,title,headRefName:.head.ref,isDraft:.draft,"
+                    'labels:[.labels[]|{name}],mergeStateStatus:"UNKNOWN"}]',
+                ],
+                timeout=15,
+            )
+            if not chunk:
+                break
+            prs.extend(chunk)
+            if len(chunk) < 100:
+                break
+    # Lane branches look like agent/antigravity-l5/<slug> or agent/antigravity-l5-<login>/<slug>.
+    br = re.compile(rf"^agent/antigravity-{re.escape(lane.lower())}(?:/|-[^/]+/)")
+    out["prs"] = [p for p in (prs or []) if br.match(p.get("headRefName") or "")]
+    out["issues"] = gh_json(
+        [
+            "issue",
+            "list",
+            "-R",
+            REPO,
+            "--state",
+            "open",
+            "--label",
+            "agent",
+            "--label",
+            f"lane:{lane}",
+            "--limit",
+            "50",
+            "--json",
+            "number,title,labels",
+        ]
+    )
+    meta = gh_json(["api", f"repos/{REPO}/issues/592", "--jq", "{comments:.comments}"])
+    comments: list = []
+    if meta:
+        last = max(1, (meta["comments"] + 99) // 100)
+        for page in range(max(1, last - 1), last + 1):
+            c = gh_json(
+                [
+                    "api",
+                    f"repos/{REPO}/issues/592/comments?per_page=100&page={page}",
+                    "--jq",
+                    "[.[]|{user:.user.login,at:.created_at,body:.body}]",
+                ]
+            )
+            comments.extend(c or [])
+    rx = _lane_re(lane)
+    wave = next(
+        (c for c in reversed(comments) if (c["body"] or "").lstrip().startswith("## WAVE")), None
+    )
+    out["wave_title"] = first_line(wave["body"]) if wave else None
+    out["wave_rows"] = _lane_section(wave["body"], lane, rx) if wave else []
+    notes = [
+        c
+        for c in comments
+        if (c["body"] or "").lstrip().startswith("HUB -> LANES")
+        and (not wave or c["at"] > wave["at"])
+    ]
+    out["hub_rows"] = [ln.strip() for c in notes for ln in c["body"].splitlines() if rx.search(ln)][
+        :15
+    ]
+    cutoff = (now() - dt.timedelta(hours=2)).isoformat()
+    claims = []
+    for c in comments:
+        if c["at"] >= cutoff[:19]:
+            m = re.match(r"\s*taking\s+(.*)", c["body"] or "", re.I)
+            if m:
+                claims.append(m.group(1)[:80])
+    out["claims_2h"] = claims
+    return out
+
+
+def render_lane(d: dict) -> str:
+    lane = d["lane"]
+    L = [
+        f"# Lane brief {lane} ({now():%Y-%m-%d %H:%M} UTC, scripts/dev/live_state.py --lane {lane})"
+    ]
+    prs = d.get("prs") or []
+    owner_wait = [p for p in prs if "WAITING-OWNER" in [x["name"] for x in p["labels"]]]
+    wip = len(prs) - len(owner_wait)
+    L.append(
+        f"- WIP: {wip} open PRs (cap 8; {len(owner_wait)} WAITING-OWNER not counted)"
+        + ("  << AT CAP: repair only" if wip >= 8 else "")
+    )
+    fix = [p for p in prs if p["mergeStateStatus"] in ("DIRTY", "BLOCKED", "UNSTABLE")]
+    for p in fix:
+        L.append(f"  - repair #{p['number']} [{p['mergeStateStatus']}] {p['title'][:70]}")
+    rest = [p for p in prs if p not in fix]
+    if rest:
+        L.append(
+            "  - other own PRs: "
+            + ", ".join(f"#{p['number']}:{p['mergeStateStatus']}" for p in rest)
+        )
+    iss = d.get("issues")
+    L.append(
+        f"- issues agent+lane:{lane}: "
+        + (", ".join(f"#{i['number']} {i['title'][:50]}" for i in iss) if iss else "none")
+    )
+    L.append(f"- newest WAVE: {d.get('wave_title') or 'not found'}; rows naming {lane}:")
+    L.extend(f"  - {r[:160]}" for r in (d.get("wave_rows") or [])) if d.get(
+        "wave_rows"
+    ) else L.append("  - none")
+    if d.get("hub_rows"):
+        L.append(f"- HUB -> LANES after that WAVE, lines naming {lane}:")
+        L.extend(f"  - {r[:160]}" for r in d["hub_rows"])
+    L.append(
+        "- claimed by any lane in the last 2 h (skip these): "
+        + ("; ".join(d.get("claims_2h") or []) or "none")
+    )
+    return "\n".join(L) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument(
+        "--lane", help="token-lean brief for one Antigravity lane (e.g. L5); prints only that"
+    )
     ap.add_argument(
         "--prod", action="store_true", help="read-only production probe via ssh roxira-prod"
     )
@@ -456,6 +626,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="GitHub + prod + sites")
     ap.add_argument("--out", help="also write the snapshot to this file")
     a = ap.parse_args(argv)
+    if a.lane:
+        try:
+            text = render_lane(src_lane(a.lane.upper()))
+        except Exception as e:  # never fail a lane start
+            text = f"# Lane brief {a.lane}: unavailable ({type(e).__name__})\n"
+        sys.stdout.write(text)
+        return 0
     want_prod, want_sites = a.prod or a.all, a.sites or a.all
 
     jobs = {

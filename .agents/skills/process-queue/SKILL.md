@@ -10,8 +10,8 @@ You are a fresh session with no memory. Everything you need is in git, GitHub an
 ## 0. Start (once per run)
 1. `git fetch origin && git checkout main && git pull`.
 2. `source scripts/dev/lane_env.sh`, then `bash scripts/dev/lane_preflight.sh {LANE}`. On any `FAIL`: post BLOCKED on issue 592 (format in `docs/antigravity/LANE_RULES.md`) and stop.
-3. Read `docs/agents/LESSONS.md` and `docs/antigravity/LANE_RULES.md` once. Read the newest `## WAVE` comment on issue 592 once. Do not re-read them per row.
-4. `bash scripts/dev/whoswhat.sh` once.
+3. `python3 scripts/dev/live_state.py --lane {LANE}`: one short brief with your open PRs (WIP count, the ones to repair), your lane issues, your section of the newest `## WAVE`, newer `HUB -> LANES` lines for you, and rows claimed in the last 2 h. Use it instead of reading the whole WAVE thread or listing PRs by hand (saves tokens). Open the full WAVE comment only if the brief says "not found".
+4. Read `docs/agents/LESSONS.md` and `docs/antigravity/LANE_RULES.md` once per run, not per row.
 5. `bash scripts/dev/install_hooks.sh` once.
 
 ## 1. Queue
@@ -23,7 +23,7 @@ Rows, in this order:
 Lane M1 has no build queue: it only runs step 6 for every open PR. M2/L8 only repair existing PRs. P1 only plans.
 
 ## 2. WIP cap
-Count your open PRs (branch `agent/antigravity-{lane}/*`, plus "taking" lines on issue 592). Do not count `WAITING-OWNER` PRs. If the count is 8 or more, start no new row: fix blockers, rebase, then stop with a report.
+Count your open PRs (branch `agent/antigravity-{lane}/*` or `agent/antigravity-{lane}-<login>/*`, plus "taking" lines on issue 592; `python3 scripts/dev/live_state.py --lane {LANE}` counts them for you). Do not count `WAITING-OWNER` PRs. If the count is 8 or more, start no new row: fix blockers, rebase, then stop with a report.
 
 ## 3. Loop (one row at a time)
 1. Pick the top unclaimed row. Skip anything another lane claimed on issue 592 in the last 2 hours.
