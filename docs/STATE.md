@@ -35,8 +35,12 @@ Owner speaks Persian: reply in Persian; code, commits, docs in English. Never na
 ## Machines and control plane
 - **Mac** (owner): main hub (this role, any tool; `docs/hub/HUB_ROLE.md`), Antigravity lanes, worktrees on the external SSD via `scripts/dev/lane_env.sh`. GitHub is the control plane: #592 (WAVE / HUB -> LANES / REPORT), #965 (ASK-BOX / BOX-HANDBACK).
 - **Laptop `roxira-ci`** (box hub, gh `mahansudo`): JIT CI runners, polling merge gate, backups, phone stack. The Mac hub never SSHes into it.
-  It was offline from 2026-11-26 06:51 UTC (heartbeat stopped; nothing merged for 2.5 days) and came back about 2026-11-28 21:25 UTC. Its live gate config predates #1484 (no B1 globs). Owner gets the reconnect prompt (kill switch first, then diagnose, sync the gate, gap table) and the box answers with `BOX-HANDBACK` on #965.
-- `CI_RUNNER_MODE=main`: `scripts/ci/pick_runner.sh` sends PR and merge_group jobs to hosted runners and push jobs to the box only while its heartbeat is fresh. Never set `CI_RUNS_ON`.
+  Outage 2026-11-26 06:52 -> 11-28 21:12 UTC: the box proxy upstream died (alerts could not leave on the same path), then a clean poweroff. BOX-HANDBACK on #965 (2026-11-29); HUB-ANSWER decisions on #965:
+  - Gate **KILL stays on** until the hub posts `HUB: box gate may resume` (after the hub's drain). Gate synced to #1484 (`queue_mode = "github"`, B1/nginx globs, `owner_approver_ids = [243877284]`, `approver_ids = []`). Until `hub_ids` (#1557) lands, the hub stops a PR by removing its `merge-queue` label, not with a `BLOCKER:` comment.
+  - R22: the `roxira-bridge` write runs are stopped (consumer login); orch v0 (#1079) on the free gateway replaces it later.
+  - Nightly mirror was broken since 11-22, fixed (#1552). Static runner `roxira-ci` retired and deregistered; only JIT runners remain.
+  - Box rows: owner + box B1 dockerd proxy drop-in, B4 registry cache, B6 restore drill, B8 resource limits, B10 phone fix. Lane issues: B2 #1553, B3 #1554, B5 #1555, B7 #1556, `hub_ids` #1557, lessons #1558.
+- **`CI_RUNNER_MODE=hosted`** since 2026-11-28 22:00 UTC (box dockerd pulled registries direct, now blocked from this network). Back to `main` only after B1 plus a box `runner registry pulls OK` on #965, preferably after B2. `scripts/ci/pick_runner.sh` sends PR and merge_group jobs to hosted runners anyway. Never set `CI_RUNS_ON`.
 - **Production `srv1`** (`ssh roxira-prod`, read-only for inspection): 4 vCPU arm64, 7.5 GiB RAM, 75 GB disk, about 20 containers (incl. Twenty CRM still running, licence: unmodified only), 32 roxira timers, backups (restic DR, Telegram and Neon off-site). Never `docker image prune -a` (rollback needs `:prev`).
 - Domains behind Cloudflare; TLS renews automatically (check days left with `live_state.py --sites`).
 
@@ -60,7 +64,7 @@ Source files: `docs/strategy/research/` (R1-R36 digests win over RAW/GEMINI), `d
 
 ## Next steps (hub)
 1. Finish draining the verified `merge-queue` PRs (34 passed the gate dry-run and the lesson 37 check on 2026-11-28; batches of 5 with main CI + prod deploy checks).
-2. Read the box `BOX-HANDBACK` on #965; then tell the box "HUB: box gate may resume" after its config matches #1484.
+2. After the drain: post `HUB: box gate may resume` on #965; review and merge #1552 and #1524 after desk `no blocker`; set `CI_RUNNER_MODE=main` once the box reports registry pulls OK.
 3. Hub review of B1/`needs-human` PRs (#1531 #1437 #1443 #1432 #1439 #1438 #1445 #728) and the `[needs owner]` list above.
 4. New WAVE for the lanes focused on #1473 S1-S12 gaps; L8 rebases DIRTY PRs.
 5. Infra: build off prod (#1529), Valkey, Qdrant 1.20.2, heartbeat-stale Telegram alert, phone stack off the laptop.
