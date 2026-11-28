@@ -290,3 +290,269 @@ def test_smoke_test_reads_quoted_token_from_env_file_without_quoting_error(tmp_p
     assert "unexpected EOF" not in combined
     assert "authenticated tenant read /api/backend/tenants/me 200" in combined
 
+
+def _git(cwd: Path, *args: str) -> str:
+    import os
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    out = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=env
+    )
+    return out.stdout.strip()
+
+
+def _setup_deploy_sandbox(tmp_path: Path, files: dict[str, str], docker_script: str) -> dict:
+    import os
+    origin = tmp_path / "origin.git"
+    server = tmp_path / "server"
+    operator = tmp_path / "operator"
+    state_dir = tmp_path / "state"
+    bin_dir = tmp_path / "bin"
+    state_dir.mkdir()
+    bin_dir.mkdir()
+
+    subprocess.run(["git", "init", "-q", "-b", "main", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(operator)], check=True)
+    _git(operator, "remote", "add", "origin", str(origin))
+    (operator / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (operator / "Dockerfile.prod").write_text("FROM python:3.13-slim\n", encoding="utf-8")
+    (operator / "docker-compose.prod.yml").write_text("services: {}\n", encoding="utf-8")
+    (operator / ".env.example").write_text("JWT_SECRET=\n", encoding="utf-8")
+    _git(operator, "add", "-A")
+    _git(operator, "commit", "-q", "-m", "base")
+    _git(operator, "push", "-q", "origin", "main")
+
+    subprocess.run(["git", "clone", "-q", "-b", "main", str(origin), str(server)], check=True)
+    (server / ".env").write_text(
+        "GOOGLE_CLIENT_ID=a\nGOOGLE_CLIENT_SECRET=b\nADMIN_HEALTH_KEY=c\nJWT_SECRET=d\nKAVENEGAR_API_KEY=e\n",
+        encoding="utf-8",
+    )
+
+    for rel, content in files.items():
+        p = operator / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    _git(operator, "add", "-A")
+    _git(operator, "commit", "-q", "-m", "change")
+    _git(operator, "push", "-q", "origin", "main")
+    target_sha = _git(operator, "rev-parse", "HEAD")
+
+    _write_healthy_fake_curl(bin_dir)
+    docker_log = tmp_path / "docker.log"
+    docker_log.write_text("", encoding="utf-8")
+    fake_docker = bin_dir / "docker"
+    fake_docker.write_text(docker_script, encoding="utf-8")
+    fake_docker.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPLOY_SSH_HOST": "local",
+        "DEPLOY_REMOTE_DIR": str(server),
+        "DEPLOY_STATE_DIR": str(state_dir),
+        "DEPLOY_SETTLE_SECONDS": "0",
+        "DEPLOY_EVAL_GATE": "0",
+        "DEPLOY_SMOKE_SKIP_AUTH": "1",
+        "FAKE_DOCKER_LOG": str(docker_log),
+    }
+    return {
+        "operator": operator,
+        "server": server,
+        "state_dir": state_dir,
+        "docker_log": docker_log,
+        "target_sha": target_sha,
+        "target_short": target_sha[:8],
+        "env": env,
+    }
+
+
+def test_plan_and_dry_run_show_ghcr_pull_and_fallback(tmp_path: Path) -> None:
+    docker_script = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+if [ "$1" = "manifest" ] && [ "$2" = "inspect" ]; then
+  case "$3" in
+    *"roxira-app:"*) exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
+exit 0
+"""
+    sb = _setup_deploy_sandbox(
+        tmp_path,
+        {
+            "Dockerfile.prod": "FROM python:3.13-slim\n# edit\n",
+            "output_apps/enterprise_hub/src/app.ts": "// edit\n",
+        },
+        docker_script,
+    )
+    res_plan = subprocess.run(
+        ["bash", str(script_path()), "plan"],
+        cwd=sb["operator"],
+        env=sb["env"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_plan.returncode == 0, res_plan.stderr
+    assert "5a. GHCR pull + retag (:prev, :latest) for: enterprise_app" in res_plan.stdout
+    assert "5b. local build (GHCR fallback) for: roxira_enterprise_backend" in res_plan.stdout
+
+    res_dry = subprocess.run(
+        ["bash", str(script_path()), "deploy"],
+        cwd=sb["operator"],
+        env=sb["env"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_dry.returncode == 0, res_dry.stderr
+    assert "5a. GHCR pull + retag (:prev, :latest) for: enterprise_app" in res_dry.stdout
+    assert "dry-run only" in res_dry.stdout
+    log_text = sb["docker_log"].read_text(encoding="utf-8")
+    assert "pull " not in log_text
+    assert "compose" not in log_text
+
+    res_off = subprocess.run(
+        ["bash", str(script_path()), "plan"],
+        cwd=sb["operator"],
+        env={**sb["env"], "DEPLOY_GHCR_PULL": "0"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_off.returncode == 0, res_off.stderr
+    assert "5a. GHCR pull" not in res_off.stdout
+    assert (
+        "5b. local build (GHCR fallback) for: enterprise_app roxira_enterprise_backend"
+        in res_off.stdout
+    )
+
+
+def test_deploy_yes_pulls_retags_prev_latest_and_rollback_works(tmp_path: Path) -> None:
+    docker_script = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+if [ "$1" = "compose" ]; then
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f) shift 2 ;;
+      config) echo "name: roxira_platform"; exit 0 ;;
+      ps) echo "cid123"; exit 0 ;;
+      *) exit 0 ;;
+    esac
+  done
+fi
+if [ "$1" = "inspect" ]; then
+  echo "roxira_platform-enterprise_app:latest"
+  exit 0
+fi
+if [ "$1" = "manifest" ] && [ "$2" = "inspect" ]; then
+  exit 0
+fi
+exit 0
+"""
+    sb = _setup_deploy_sandbox(
+        tmp_path,
+        {"Dockerfile.prod": "FROM python:3.13-slim\n# edit\n"},
+        docker_script,
+    )
+    res = subprocess.run(
+        ["bash", str(script_path()), "deploy", "--yes"],
+        cwd=sb["operator"],
+        env=sb["env"],
+        input=sb["target_short"] + "\n",
+        capture_output=True,
+        text=True,
+        timeout=20,
+        start_new_session=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "DEPLOY_MODES pulled=enterprise_app built=none" in res.stdout
+    log_lines = sb["docker_log"].read_text(encoding="utf-8").splitlines()
+    sha = sb["target_sha"]
+    assert f"pull ghcr.io/mahan-film/roxira-app:{sha}" in log_lines
+    assert (
+        "tag roxira_platform-enterprise_app:latest roxira_platform-enterprise_app:prev"
+        in log_lines
+    )
+    assert (
+        f"tag ghcr.io/mahan-film/roxira-app:{sha} ghcr.io/mahan-film/roxira-app:latest"
+        in log_lines
+    )
+    assert (
+        f"tag ghcr.io/mahan-film/roxira-app:{sha} roxira_platform-enterprise_app:latest"
+        in log_lines
+    )
+    assert (
+        "compose -f docker-compose.prod.yml up -d --no-deps --no-build enterprise_app"
+        in log_lines
+    )
+    assert not any("compose -f docker-compose.prod.yml build" in ln for ln in log_lines)
+
+    res_rb = subprocess.run(
+        ["bash", str(script_path()), "rollback", "--yes"],
+        cwd=sb["operator"],
+        env=sb["env"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        start_new_session=True,
+    )
+    assert res_rb.returncode == 0, res_rb.stdout + res_rb.stderr
+    rb_lines = sb["docker_log"].read_text(encoding="utf-8").splitlines()
+    assert (
+        "tag roxira_platform-enterprise_app:prev roxira_platform-enterprise_app:latest"
+        in rb_lines
+    )
+    assert "compose -f docker-compose.prod.yml up -d --no-deps enterprise_app" in rb_lines
+
+
+def test_deploy_yes_falls_back_to_build_when_ghcr_pull_fails(tmp_path: Path) -> None:
+    docker_script = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+if [ "$1" = "compose" ]; then
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f) shift 2 ;;
+      config) echo "name: roxira_platform"; exit 0 ;;
+      ps) echo "cid123"; exit 0 ;;
+      *) exit 0 ;;
+    esac
+  done
+fi
+if [ "$1" = "inspect" ]; then
+  echo "roxira_platform-enterprise_app:latest"
+  exit 0
+fi
+if [ "$1" = "pull" ]; then
+  exit 1
+fi
+exit 0
+"""
+    sb = _setup_deploy_sandbox(
+        tmp_path,
+        {"Dockerfile.prod": "FROM python:3.13-slim\n# edit\n"},
+        docker_script,
+    )
+    res = subprocess.run(
+        ["bash", str(script_path()), "deploy", "--yes"],
+        cwd=sb["operator"],
+        env=sb["env"],
+        input=sb["target_short"] + "\n",
+        capture_output=True,
+        text=True,
+        timeout=20,
+        start_new_session=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "DEPLOY_MODES pulled=none built=enterprise_app" in res.stdout
+    log_lines = sb["docker_log"].read_text(encoding="utf-8").splitlines()
+    assert "compose -f docker-compose.prod.yml build enterprise_app" in log_lines
+    assert "compose -f docker-compose.prod.yml up -d --no-deps enterprise_app" in log_lines
+
