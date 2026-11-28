@@ -31,7 +31,7 @@
 چت تازه، مدل قوی‌تر، این را بچسبان:
 
 ```text
-Use skill process-queue for lane P1. Write ## WAVE 41 from the newest "HUB -> LANES (2026-11-28 e)" comment on issue 592. Carry over WAVE 40 rows that are still open (check each against origin/main and drop merged ones). Add the new lane issues #1553 #1555 #1556 (L7), #1554 #1557 (L1, needs-human), #1558 (L12) to their lanes. Use /plan for the outline, then post the WAVE on issue 592 and stop with a REPORT.
+Use skill process-queue for lane P1. Write ## WAVE 41 from the two newest "HUB -> LANES" comments on issue 592 (2026-11-28 e and its addendum 2026-11-29 f). Carry over WAVE 40 rows that are still open (check each against origin/main and drop merged ones). Add the new lane issues to their lanes in the order note f gives (#1553-#1563). Use /plan for the outline, then post the WAVE on issue 592 and stop with a REPORT.
 ```
 
 وقتی WAVE 41 روی #592 آمد، برو مرحلهٔ ۲.
@@ -47,12 +47,12 @@ Use skill process-queue for lane L7. Start with issues #1553, #1555, #1556 in th
 
 **چت L1 (CI و زیرساخت):**
 ```text
-Use skill process-queue for lane L1. Start with issues #1557 and #1554 (both touch protected paths: label needs-human, never merge-queue). Then your WAVE 41 rows. Stop after 8-12 PRs or an empty queue.
+Use skill process-queue for lane L1. Start with issues #1559, #1560, #1557, #1554 in that order (all touch protected paths: label needs-human, never merge-queue). Then your WAVE 41 rows. Stop after 8-12 PRs or an empty queue.
 ```
 
 **چت L12 (مستندات):**
 ```text
-Use skill process-queue for lane L12. Start with issue #1558, then your WAVE 41 rows. Docs only. Stop after 8-12 PRs or an empty queue.
+Use skill process-queue for lane L12. Start with issues #1558 and #1563, then your WAVE 41 rows. Docs only. Stop after 8-12 PRs or an empty queue.
 ```
 
 اگر چت طولانی شد: `/compact` و بعدش همان بلوک را دوباره بچسبان.
