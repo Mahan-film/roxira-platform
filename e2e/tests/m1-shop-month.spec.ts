@@ -1,5 +1,6 @@
 import { test, expect, fa, findSessionFile, loginAsTestTenant, SESSION_STORAGE_KEY } from '../app/fixtures';
 import * as fs from 'node:fs';
+import { inflateRawSync } from 'node:zlib';
 import type { Page } from '@playwright/test';
 import { M1_EXPECTED_CLOSING, M1_MONTH_OPERATIONS, README_TOTALS, sumDelta } from './m1/expected-totals';
 import {
@@ -1702,15 +1703,24 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     s6.invoiceB.id = await issue('خدمات آزمون خزانه ب', 4_000_000, s6.invoiceB.total);
   });
 
-  test('17g receipt of 7,000,000 allocated partially across two invoices: exact remaining balances, overpayment refused [E1]', async ({ page }) => {
+  test('17g receipt of 7,000,000 allocated partially across two invoices: exact remaining balances, overpayment refused, posted through the receivable control account [E1] [#1473 S6]', async ({ page }) => {
     await loginAsTestTenant(page, '/app/treasury');
-    // The treasury module posts a receipt to its own default accounts (cash box 1011, receivable 1020).
-    // 1011 is created on first use; 1020 is not in the 18-account chart, so the owner adds it first.
-    const chart = await apiGet<Array<{ code: string }>>(page, 'accounting/accounts');
-    if (!chart.some((a) => a.code === '1020')) {
-      await apiPost(page, 'accounting/accounts', { code: '1020', name: 'دریافتنی‌های خزانه', accountType: 'ASSET' });
-    }
+    // #1608: the treasury posts the party side through the receivable posting role (the tenant's own trade
+    // receivable, 1201 on this chart), never through a hard-coded 1020. The cash box 1011 is created on first
+    // use; the chart has no 1020 or 2010 and this step must not add them.
     const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const codesBefore = new Set(accountsBefore.map((a) => a.code));
+    // The party's own receivable (ledger of 1201 filtered to the party), from the start of time to today.
+    const partyReceivable = async (): Promise<bigint> =>
+      rials(
+        (
+          await apiGet<{ closing: number | string }>(
+            page,
+            `accounting/reports/ledger?accountCode=1201&partyCode=${s6.partyCode}&from=2020-01-01&to=${today()}`,
+          )
+        ).closing,
+      );
+    const partyBefore = await partyReceivable();
 
     const receipt = (cash: string, allocations: Array<{ invoiceId: string; amount: string }>) => ({
       kind: 'receipt',
@@ -1746,6 +1756,18 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     const voucher = await journalVoucher(page, created.journalEntryId!);
     test.info().annotations.push({ type: 'voucher', description: `receipt ${created.docNumber}: ${voucherLineText(voucher)}` });
     expect(rials(voucher.totalDebit), 'the receipt voucher carries the 7,000,000 received').toBe(7_000_000n);
+    // [#1473 S6] Cr receivable control 1201 (party side), Dr the cash box 1011 (money side); nothing on 1020/2010.
+    expect(creditOf(voucher.lines, '1201'), 'receipt: the receivable control account 1201 is credited by the allocated amount').toBe(7_000_000n);
+    expect(debitOf(voucher.lines, '1201'), 'receipt: 1201 is not debited').toBe(0n);
+    expect(debitOf(voucher.lines, '1011'), 'receipt: the cash box 1011 (money side) is debited by the amount received').toBe(7_000_000n);
+    expect(creditOf(voucher.lines, '1011'), 'receipt: the cash box is not credited').toBe(0n);
+    expect(
+      voucher.lines.map((l) => l.accountCode).sort(),
+      'receipt: exactly two lines, 1011 and 1201 (no 1020, no 2010, no write-off or advance line)',
+    ).toEqual(['1011', '1201']);
+    for (const legacy of ['1020', '2010']) {
+      expect(debitOf(voucher.lines, legacy) + creditOf(voucher.lines, legacy), `receipt: account ${legacy} is not used`).toBe(0n);
+    }
 
     const open = async () =>
       (
@@ -1774,6 +1796,19 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       balanceOrZero(accountsAfter, '1011') - balanceOrZero(accountsBefore, '1011'),
       'the cash box is up by the receipt',
     ).toBe(7_000_000n);
+    // [#1473 S6] The receivable drops by exactly the allocated amount, in total and for the party.
+    expect(
+      balanceOf(accountsAfter, '1201') - balanceOf(accountsBefore, '1201'),
+      'receivable control 1201 falls by exactly the 7,000,000 allocated',
+    ).toBe(-7_000_000n);
+    expect(
+      (await partyReceivable()) - partyBefore,
+      "the party's own 1201 balance falls by exactly the 7,000,000 allocated",
+    ).toBe(-7_000_000n);
+    const codesAfter = new Set(accountsAfter.map((a) => a.code));
+    for (const legacy of ['1020', '2010']) {
+      expect(codesAfter.has(legacy), `the receipt did not create account ${legacy}`).toBe(codesBefore.has(legacy));
+    }
   });
 
   test('17h petty cash: charge, receipt, settlement and refill post balanced vouchers [E3]', async ({ page }) => {
@@ -2062,6 +2097,79 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     expect(rials(ledger.closing), 'the customer owes 5,500,000 in the party ledger').toBe(T1_GATE.customerBalance);
   });
 
+  /**
+   * Cell text of the first sheet of an XLSX download, row by row. The ageing report has no JSON route (only
+   * `reports/export/ageing`, XLSX or PDF), so the gate reads the workbook the server writes: a zip with
+   * `xl/worksheets/sheet1.xml`, text cells inline (`t="inlineStr"`), amounts as plain decimals in `<v>`.
+   */
+  const xlsxRows = (workbook: Buffer): string[][] => {
+    const end = workbook.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    expect(end, 'the download is a zip (end-of-central-directory record found)').toBeGreaterThanOrEqual(0);
+    const entries = workbook.readUInt16LE(end + 10);
+    let cursor = workbook.readUInt32LE(end + 16);
+    let sheet: string | null = null;
+    for (let i = 0; i < entries; i += 1) {
+      const method = workbook.readUInt16LE(cursor + 10);
+      const packed = workbook.readUInt32LE(cursor + 20);
+      const nameLength = workbook.readUInt16LE(cursor + 28);
+      const extraLength = workbook.readUInt16LE(cursor + 30);
+      const commentLength = workbook.readUInt16LE(cursor + 32);
+      const localOffset = workbook.readUInt32LE(cursor + 42);
+      const name = workbook.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
+      cursor += 46 + nameLength + extraLength + commentLength;
+      if (name !== 'xl/worksheets/sheet1.xml') continue;
+      const dataStart = localOffset + 30 + workbook.readUInt16LE(localOffset + 26) + workbook.readUInt16LE(localOffset + 28);
+      const data = workbook.subarray(dataStart, dataStart + packed);
+      expect([0, 8], `sheet1.xml uses stored or deflate (method ${method})`).toContain(method);
+      sheet = (method === 8 ? inflateRawSync(data) : data).toString('utf8');
+    }
+    expect(sheet, 'the workbook has xl/worksheets/sheet1.xml').not.toBeNull();
+    const unescape = (text: string): string =>
+      text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+    const columnIndex = (reference: string): number =>
+      [...reference.replace(/\d+/g, '')].reduce((acc, ch) => acc * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+    return [...sheet!.matchAll(/<row [^>]*>(.*?)<\/row>/gs)].map((row) => {
+      const cells: string[] = [];
+      for (const cell of row[1].matchAll(/<c r="([A-Z]+\d+)"[^>]*>(.*?)<\/c>/gs)) {
+        const text = /<t[^>]*>(.*?)<\/t>/s.exec(cell[2]) ?? /<v>(.*?)<\/v>/s.exec(cell[2]);
+        cells[columnIndex(cell[1])] = unescape(text?.[1] ?? '');
+      }
+      return Array.from(cells, (value) => value ?? '');
+    });
+  };
+
+  test('22a sales cycle: receivable ageing puts the open invoice in the right bucket with the exact outstanding amount [E1] [#1473 S3]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    // The invoice line of the customer's own ledger fixes the age: it is dated by the invoice (2026-05-06).
+    const ledger = await apiGet<{ lines: Array<{ date: string; debit: number | string; credit: number | string }> }>(
+      page,
+      `accounting/reports/ledger?accountCode=1201&partyCode=${T1_GATE.partyCode}&from=2026-01-01&to=2026-12-31`,
+    );
+    const invoiceLine = ledger.lines.find((l) => rials(l.debit) === T1_GATE.invoice.payable);
+    expect(invoiceLine, 'the 7,700,000 invoice is on the customer ledger').toBeTruthy();
+    expect(invoiceLine!.date.slice(0, 10), 'dated by the invoice date').toBe('2026-05-06');
+
+    // 2026-06-15 is 40 days after the invoice; edges 30,60,90 give buckets 0-30, 31-60, 61-90, 91+.
+    const response = await page.request.get(
+      `/api/backend/enterprise-hub/accounting/reports/export/ageing?side=receivable&partyCode=${T1_GATE.partyCode}&to=2026-06-15&edges=30,60,90&format=xlsx`,
+      { headers: { Authorization: `Bearer ${await sessionToken(page)}` } },
+    );
+    expect(response.status(), 'GET reports/export/ageing').toBe(200);
+    expect(response.headers()['content-type'] ?? '', 'an XLSX workbook').toContain('spreadsheetml');
+    const rows = xlsxRows(Buffer.from(await response.body()));
+    // Columns: account, name, party, oldest open day, 4 buckets, advance received, balance.
+    const row = rows.find((cells) => cells[0] === '1201' && cells[2] === T1_GATE.partyCode);
+    expect(row, `the ageing lists 1201 / ${T1_GATE.partyCode}`).toBeTruthy();
+    const amounts = row!.slice(4, 8).map((cell) => rials(cell));
+    // 7,700,000 billed on 05-06, less the 2,200,000 credit note of 05-10 that settles the oldest open item.
+    expect(amounts, 'the open 5,500,000 is in the 31-60 day bucket only').toEqual([0n, T1_GATE.customerBalance, 0n, 0n]);
+    expect(rials(row![8]), 'no unapplied advance').toBe(0n);
+    expect(rials(row![9]), 'balance equals the party ledger closing').toBe(T1_GATE.customerBalance);
+    const totals = rows.find((cells) => cells[1] === 'جمع');
+    expect(totals && rials(totals[9]), 'the total row is the same single customer').toBe(T1_GATE.customerBalance);
+    expect(rows.filter((cells) => cells[0] === '1201'), 'only that customer was asked for').toHaveLength(1);
+  });
+
   // ---- Purchase cycle gate (#227 T2): PO -> 2 receipts -> invoice with a price difference -> late freight ----
   // Hand numbers in m1/purchase-cycle-expected.ts. The purchasing API counts in hundredths ("minor units").
   const t2 = {
@@ -2071,6 +2179,8 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     orderLineId: '',
     receipt1: { id: '', lineId: '' },
     receipt2: { id: '', lineId: '' },
+    /** Journal entries of the S4 run, kept for the GL-to-FIFO reconciliation (step 27a). */
+    entries: { receipt1: 0, receipt2: 0, sale: 0, landed: 0 },
     accountsBefore: [] as Array<{ code: string; balance: number | string }>,
   };
   const PURCHASING = 'inventory/purchasing';
@@ -2135,6 +2245,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       },
     );
     t2.receipt1 = { id: receipt.id, lineId: receipt.lines[0].id };
+    t2.entries.receipt1 = Number(receipt.journalEntryId);
     expect(fromMinor(receipt.totalValue), '60 x 50,000').toBe(T2_GATE.receipt1.value);
     const voucher = await journalVoucher(page, Number(receipt.journalEntryId));
     expect(debitOf(voucher.lines, '1301'), 'stock in at the order price').toBe(T2_GATE.receipt1.value);
@@ -2148,7 +2259,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       lines: [{ itemId: t2.itemId, quantity: T2_GATE.sale.quantity, unitPrice: T2_GATE.sale.unitPrice }],
     });
     await apiPost(page, `sales/orders/${sale.id}/confirm`, {});
-    const delivery = await apiPost<{ totalCost: number | string }>(
+    const delivery = await apiPost<{ totalCost: number | string; journalEntryId: number | null }>(
       page,
       `sales/orders/${sale.id}/deliveries`,
       {
@@ -2159,13 +2270,14 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       200,
     );
     expect(rials(delivery.totalCost), '20 x 50,000 from layer 1').toBe(T2_GATE.sale.cost);
+    t2.entries.sale = Number(delivery.journalEntryId);
     const [layer] = await layersOf(page);
     expect(layer, 'layer 1 keeps 40 of its 60 units').toMatchObject({ quantityRemaining: 40, unitPurchaseCost: 50_000 });
   });
 
   test('25 purchase cycle: receipt 2 of 40 units opens a second layer; the order is fully received [E2]', async ({ page }) => {
     await loginAsTestTenant(page, '/app/invoicing');
-    const receipt = await apiPost<{ id: string; totalValue: string; lines: Array<{ id: string }> }>(
+    const receipt = await apiPost<{ id: string; totalValue: string; journalEntryId: string; lines: Array<{ id: string }> }>(
       page,
       `${PURCHASING}/orders/${t2.orderId}/receipts`,
       {
@@ -2175,6 +2287,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       },
     );
     t2.receipt2 = { id: receipt.id, lineId: receipt.lines[0].id };
+    t2.entries.receipt2 = Number(receipt.journalEntryId);
     expect(fromMinor(receipt.totalValue), '40 x 50,000').toBe(T2_GATE.receipt2.value);
     const order = await apiGet<{ lines: Array<{ receivedQuantity: string }> }>(page, `${PURCHASING}/orders/${t2.orderId}`);
     expect(order.lines[0].receivedQuantity, '100.00 received in two parts').toBe('10000');
@@ -2248,6 +2361,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     });
     expect(fromMinor(landed.inventoryAmount), '40 of 60 units are still on hand').toBe(T2_GATE.freight.toInventory);
     expect(fromMinor(landed.cogsAmount), '20 of 60 units were already sold').toBe(T2_GATE.freight.toCogs);
+    t2.entries.landed = Number(landed.journalEntryId);
     const voucher = await journalVoucher(page, Number(landed.journalEntryId));
     expect(debitOf(voucher.lines, '1301'), 'into stock').toBe(T2_GATE.freight.toInventory);
     expect(debitOf(voucher.lines, '5101'), 'into cost of goods sold').toBe(T2_GATE.freight.toCogs);
@@ -2264,5 +2378,44 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     expect(moved('1301'), 'stock 3,000,000 + 2,000,000 - 1,000,000 + 600,000 = the two layers').toBe(T2_GATE.stockDelta);
     expect(moved('5101'), 'cost of goods sold 1,000,000 + 300,000').toBe(T2_GATE.cogsDelta);
     expect(moved('2101'), 'payable (credit) 5,566,000 + 900,000').toBe(T2_GATE.payableDelta);
+  });
+
+  test('27a purchase cycle: stock 1301 per voucher reconciles to the FIFO layer values the receipts created [E2] [#1473 S4]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    for (const [name, id] of Object.entries(t2.entries)) {
+      expect(Number.isInteger(id) && id > 0, `S4 ${name} posted a voucher`).toBe(true);
+    }
+    const stockIn = async (id: number): Promise<bigint> => {
+      const voucher = await journalVoucher(page, id);
+      expect(creditOf(voucher.lines, '1301'), `voucher ${id}: stock is only debited here`).toBe(0n);
+      return debitOf(voucher.lines, '1301');
+    };
+    // What the two goods receipts and the late freight put into stock, read from their own vouchers.
+    const receipt1 = await stockIn(t2.entries.receipt1);
+    const receipt2 = await stockIn(t2.entries.receipt2);
+    const freight = await stockIn(t2.entries.landed);
+    expect(receipt1, 'receipt 1: 60 x 50,000').toBe(T2_GATE.receipt1.value);
+    expect(receipt2, 'receipt 2: 40 x 50,000').toBe(T2_GATE.receipt2.value);
+    expect(freight, 'freight capitalised into stock').toBe(T2_GATE.freight.toInventory);
+    // What the one sale took out of stock (FIFO cost of the 20 units).
+    const saleVoucher = await journalVoucher(page, t2.entries.sale);
+    const stockOut = creditOf(saleVoucher.lines, '1301');
+    expect(stockOut, 'sale: 20 x 50,000 out of stock').toBe(T2_GATE.sale.cost);
+
+    // The FIFO side: the open layers of the item, read through the inventory API.
+    const layers = await layersOf(page);
+    expect(layers, 'two layers, one per receipt').toHaveLength(2);
+    const layerValue = layers.reduce((sum, layer) => sum + rials(layer.remainingValue), 0n);
+    expect(
+      receipt1 + receipt2 + freight - stockOut,
+      'GL: 1301 debits of the receipts and freight less the sale equal the open FIFO layer value',
+    ).toBe(layerValue);
+    // And the account itself moved by the same amount over the whole S4 run (nothing else posts to 1301 here).
+    const accounts = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(
+      balanceOf(accounts, '1301') - balanceOf(t2.accountsBefore, '1301'),
+      'GL: the 1301 account movement of the S4 run equals the open FIFO layer value',
+    ).toBe(layerValue);
+    expect(layerValue, 'and both equal the hand number 3,000,000 + 2,000,000 - 1,000,000 + 600,000').toBe(T2_GATE.stockDelta);
   });
 });
