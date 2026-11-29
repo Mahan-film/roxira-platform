@@ -952,7 +952,8 @@ jobs:
           APP_E2E_BASE_URL: http://127.0.0.1:3001
           APP_E2E_SESSION_FILE: ${{ runner.temp }}/session.app.json
           CI: "true"
-        run: npx playwright test -c playwright.app.config.ts app/08-import-formats.spec.ts app/13-voucher-actions.spec.ts --project=chromium
+          PLAYWRIGHT_HTML_OUTPUT_DIR: app-report
+        run: npx playwright test -c playwright.app.config.ts app/08-import-formats.spec.ts app/13-voucher-actions.spec.ts --project=chromium --reporter=list,html
       - name: Upload report and service logs
         if: always()
         continue-on-error: true
