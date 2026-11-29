@@ -1608,7 +1608,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     expect(listed[0]).toMatchObject({ sku: s5.sku, quantity: 5, minQuantity: s5.minQuantity, isLowStock: true });
     const batches = await apiGet<Array<{ remainingValue: number | string }>>(page, `inventory/items/${s5.sku}/batches`);
     expect(
-      batches.reduce((sum, batch) => sum + BigInt(Math.round(Number(batch.remainingValue))), 0n),
+      batches.reduce((sum, batch) => sum + rials(batch.remainingValue), 0n),
       '5 units left at 600,000',
     ).toBe(3_000_000n);
   });
@@ -1836,7 +1836,7 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     const moved = (code: string) => balanceOrZero(accountsAfter, code) - balanceOrZero(accountsBefore, code);
     expect(moved(fundCode), 'ledger balance of the fund = its imprest').toBe(imprest);
     expect(moved('6101'), 'expense account up by the receipt').toBe(expense);
-    expect(moved('1102'), 'source account down by the net charge').toBe(-imprest);
+    expect(moved('1102'), 'source account down by the charge plus the refill').toBe(-(imprest + expense));
   });
 
   // ---- Sales cycle gate (#227 T1 slice 6): quote -> order -> 2 deliveries -> 1 invoice -> partial return ------
