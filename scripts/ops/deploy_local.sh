@@ -19,9 +19,9 @@ SSH_HOST="${DEPLOY_SSH_HOST:-${ROXIRA_HOST:-roxira-prod}}"
 REMOTE_DIR="${DEPLOY_REMOTE_DIR:-/opt/roxira_platform}"
 STATE_DIR="${DEPLOY_STATE_DIR:-/root/deploy-state}"   # outside the git tree
 COMPOSE="docker-compose.prod.yml"
-GHCR_PREFIX="${DEPLOY_GHCR_PREFIX:-ghcr.io/mahan-film}"
-GHCR_PULL="${DEPLOY_GHCR_PULL:-1}"
-SETTLE_SECONDS="${DEPLOY_SETTLE_SECONDS:-20}"
+GHCR_PREFIX="${DEPLOY_GHCR_PREFIX:-ghcr.io/mahan-film}"  # GHCR org/prefix for prebuilt arm64 images
+GHCR_PULL="${DEPLOY_GHCR_PULL:-1}"                       # 1=pull GHCR :<sha> with build fallback; 0=always build
+SETTLE_SECONDS="${DEPLOY_SETTLE_SECONDS:-20}"            # wait after compose up before running smoke probes
 DOMAINS="${DEPLOY_DOMAINS:-ghazihoushmand.ir roxira.net roxira.ir}"
 CHAT_DOMAIN="${DEPLOY_CHAT_DOMAIN:-ghazihoushmand.ir}"
 APP_DOMAIN="${DEPLOY_APP_DOMAIN:-roxira.ir}"
@@ -448,11 +448,12 @@ cmd_deploy() {
     git merge --ff-only '$TARGET_SHA'
     export GIT_SHA='$TARGET_SHA'   # image label org.roxira.git_sha (Gate 4 in autodeploy.sh)
     docker compose -f $COMPOSE config -q
-    if [ -n '$svcs' ]; then
+    svcs='$svcs'
+    if [ -n \"\$svcs\" ]; then
       compose_proj=\$(docker compose -f $COMPOSE config 2>/dev/null | sed -n 's/^name:[[:space:]]*//p' | head -n1 || true)
       [ -n \"\$compose_proj\" ] || compose_proj=\$(basename \"\$PWD\" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
       pull_ok=(); build_svcs=()
-      for s in $svcs; do
+      for s in \$svcs; do
         ghcr_repo=''
         if [ '$GHCR_PULL' = '1' ]; then
           case \"\$s\" in
@@ -472,6 +473,7 @@ cmd_deploy() {
             docker tag \"\${local_repo}:latest\" \"\${local_repo}:prev\"
             printf '%s' \"\${local_repo}:prev\" > '$STATE_DIR/image_'\$s
           fi
+          # Local tag convenience only (never pushed to GHCR); compose reads \${local_repo}:latest.
           docker tag \"\${ghcr_repo}:$TARGET_SHA\" \"\${ghcr_repo}:latest\"
           docker tag \"\${ghcr_repo}:$TARGET_SHA\" \"\${local_repo}:latest\"
           pull_ok+=(\"\$s\")
@@ -482,12 +484,8 @@ cmd_deploy() {
       if [ \"\${#build_svcs[@]}\" -gt 0 ]; then
         docker compose -f $COMPOSE build \"\${build_svcs[@]}\"
       fi
-      if [ \"\${#pull_ok[@]}\" -gt 0 ]; then
-        docker compose -f $COMPOSE up -d --no-deps --no-build \"\${pull_ok[@]}\"
-      fi
-      if [ \"\${#build_svcs[@]}\" -gt 0 ]; then
-        docker compose -f $COMPOSE up -d --no-deps \"\${build_svcs[@]}\"
-      fi
+      # Start pulled and freshly built services together so --no-build never rebuilds pulled ones.
+      docker compose -f $COMPOSE up -d --no-deps --no-build \$svcs
       echo \"DEPLOY_MODES pulled=\$([ \${#pull_ok[@]} -gt 0 ] && echo \"\${pull_ok[*]}\" || echo none) built=\$([ \${#build_svcs[@]} -gt 0 ] && echo \"\${build_svcs[*]}\" || echo none)\"
     fi
     if [ '$NGINX_CHANGED' = 1 ]; then docker compose -f $COMPOSE up -d --no-deps --force-recreate nginx_gateway

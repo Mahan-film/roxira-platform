@@ -554,5 +554,5 @@ exit 0
     assert "DEPLOY_MODES pulled=none built=enterprise_app" in res.stdout
     log_lines = sb["docker_log"].read_text(encoding="utf-8").splitlines()
     assert "compose -f docker-compose.prod.yml build enterprise_app" in log_lines
-    assert "compose -f docker-compose.prod.yml up -d --no-deps enterprise_app" in log_lines
+    assert "compose -f docker-compose.prod.yml up -d --no-deps --no-build enterprise_app" in log_lines
 
