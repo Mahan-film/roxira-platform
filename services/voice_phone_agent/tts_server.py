@@ -116,7 +116,7 @@ async def tts(request: web.Request) -> web.Response:
     raw_text = str(body.get("text") or "").strip()[:1500]
     if not raw_text:
         return web.json_response({"error": "empty text"}, status=400)
-    text = normalize_persian_speech(raw_text)
+    text = normalize_persian_speech(raw_text) if LOCAL_TTS_ENABLED else raw_text
 
     # 1. Try local permissive sherpa-onnx voice if enabled and present
     if LOCAL_TTS_ENABLED:
@@ -143,7 +143,7 @@ async def tts_stream(request: web.Request) -> web.StreamResponse:
     raw_text = str(body.get("text") or "").strip()[:1500]
     if not raw_text:
         return web.json_response({"error": "empty text"}, status=400)
-    text = normalize_persian_speech(raw_text)
+    text = normalize_persian_speech(raw_text) if LOCAL_TTS_ENABLED else raw_text
 
     # 1. Local sherpa-onnx if enabled and present
     if LOCAL_TTS_ENABLED:

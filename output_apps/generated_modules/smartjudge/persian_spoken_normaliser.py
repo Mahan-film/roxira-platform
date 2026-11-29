@@ -153,7 +153,7 @@ def number_to_persian_words(n_val: int | float | str, ordinal: bool = False) -> 
         ordinal=True: 1 -> "یکم", 2 -> "دوم", 23 -> "بیست و سوم", 12 -> "دوازدهم"
     """
     if isinstance(n_val, str):
-        cleaned = to_latin_digits(n_val.strip())
+        cleaned = to_latin_digits(n_val.strip()).replace(",", "").replace("\u066c", "")
         if not cleaned:
             return ""
         if "." in cleaned or "/" in cleaned:
@@ -363,12 +363,12 @@ _NUMERIC_ORDINAL_SUFFIX_RE = re.compile(
 )
 
 _CURRENCY_RE = re.compile(
-    r"\b([0-9۰-۹]+(?:[.,/][0-9۰-۹]+)?)\s*(ریال|تومان)\b"
+    r"\b([0-9۰-۹٠-٩]+(?:[,٬][0-9۰-۹٠-٩]+)*(?:[./][0-9۰-۹٠-٩]+)?)\s*(ریال|تومان)\b"
 )
 
 # Percentages without ASCII-only word boundaries for Unicode ٪
 _PERCENT_RE = re.compile(
-    r"(?<![a-zA-Z0-9۰-۹])([0-9۰-۹]+(?:[.,/][0-9۰-۹]+)?)\s*[%٪]"
+    r"(?<![a-zA-Z0-9۰-۹٠-٩])([0-9۰-۹٠-٩]+(?:[,٬][0-9۰-۹٠-٩]+)*(?:[./][0-9۰-۹٠-٩]+)?)\s*[%٪]"
 )
 
 
@@ -400,13 +400,13 @@ def normalize_statutes_and_labels(text: str) -> str:
         return ord_word
 
     def _replace_currency(m: re.Match) -> str:
-        num_str = to_latin_digits(m.group(1).replace(",", ""))
+        num_str = to_latin_digits(m.group(1).replace(",", "").replace("\u066c", ""))
         unit = m.group(2)
         words = number_to_persian_words(num_str)
         return f"{words} {unit}"
 
     def _replace_percent(m: re.Match) -> str:
-        num_str = to_latin_digits(m.group(1).replace(",", ""))
+        num_str = to_latin_digits(m.group(1).replace(",", "").replace("\u066c", ""))
         words = number_to_persian_words(num_str)
         return f"{words} درصد"
 
@@ -419,7 +419,7 @@ def normalize_statutes_and_labels(text: str) -> str:
 
 
 _STANDALONE_NUMBER_RE = re.compile(
-    r"(?<![a-zA-Z0-9۰-۹_])(?:-?[0-9۰-۹]+(?:[.,/][0-9۰-۹]+)?)(?![a-zA-Z0-9۰-۹_])"
+    r"(?<![a-zA-Z0-9۰-۹٠-٩_])(?:-?[0-9۰-۹٠-٩]+(?:[,٬][0-9۰-۹٠-٩]+)*(?:[./][0-9۰-۹٠-٩]+)?)(?![a-zA-Z0-9۰-۹٠-٩_])"
 )
 
 

@@ -195,7 +195,8 @@ async def synthesize_mp3(
     """
     if not text:
         return b"", ""
-    text = normalize_persian_speech(text)
+    if LOCAL_TTS_ENABLED:
+        text = normalize_persian_speech(text)
 
     # 1. Local permissive voice (sherpa-onnx + Piper) if enabled and available
     if LOCAL_TTS_ENABLED:

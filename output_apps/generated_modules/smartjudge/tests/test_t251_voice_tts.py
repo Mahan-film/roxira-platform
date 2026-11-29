@@ -13,25 +13,41 @@ from output_apps.generated_modules.smartjudge.voice_tts import (
 )
 
 
-def test_synthesize_mp3_normalizes_persian_speech():
-    """Verify that synthesize_mp3 runs normalize_persian_speech on input."""
+def test_synthesize_mp3_normalizes_persian_speech_only_when_local_tts_enabled():
+    """Verify that synthesize_mp3 runs normalize_persian_speech only when LOCAL_TTS_ENABLED is True."""
 
     async def _run():
         raw_text = "طبق ماده ۱۲ ق.م. در تاریخ ۱۴۰۳/۰۸/۱۵ اقدام شد."
-        with patch(
-            "output_apps.generated_modules.smartjudge.voice_tts.edge_mp3",
-            new_callable=AsyncMock,
-        ) as mock_edge:
-            mock_edge.return_value = b"X" * 300
-            audio, provider = await synthesize_mp3(raw_text)
-            assert provider == "edge-tts"
-            assert len(audio) == 300
-            mock_edge.assert_called_once()
-            called_text = mock_edge.call_args[0][0]
-            # Should be normalized:
-            assert "ماده دوازده" in called_text
-            assert "قانون مدنی" in called_text
-            assert "پانزدهم آبان هزار و چهارصد و سه" in called_text
+        with patch.object(voice_tts, "LOCAL_TTS_ENABLED", False):
+            with patch(
+                "output_apps.generated_modules.smartjudge.voice_tts.edge_mp3",
+                new_callable=AsyncMock,
+            ) as mock_edge:
+                mock_edge.return_value = b"X" * 300
+                audio, provider = await synthesize_mp3(raw_text)
+                assert provider == "edge-tts"
+                assert len(audio) == 300
+                mock_edge.assert_called_once()
+                assert mock_edge.call_args[0][0] == raw_text
+
+        with patch.object(voice_tts, "LOCAL_TTS_ENABLED", True):
+            with patch(
+                "output_apps.generated_modules.smartjudge.voice_tts.local_sherpa_tts",
+                return_value=None,
+            ):
+                with patch(
+                    "output_apps.generated_modules.smartjudge.voice_tts.edge_mp3",
+                    new_callable=AsyncMock,
+                ) as mock_edge:
+                    mock_edge.return_value = b"X" * 300
+                    audio, provider = await synthesize_mp3(raw_text)
+                    assert provider == "edge-tts"
+                    assert len(audio) == 300
+                    mock_edge.assert_called_once()
+                    called_text = mock_edge.call_args[0][0]
+                    assert "ماده دوازده" in called_text
+                    assert "قانون مدنی" in called_text
+                    assert "پانزدهم آبان هزار و چهارصد و سه" in called_text
 
     asyncio.run(_run())
 
