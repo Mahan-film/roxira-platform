@@ -42,8 +42,8 @@ describePg('payroll voucher on the real ledger (PostgreSQL)', () => {
   let runs: PayrollRunService;
   let posted: Awaited<ReturnType<PayrollRunService['postRun']>>;
 
-  const sumMinor = (values: Array<number | null | undefined>): bigint =>
-    values.reduce<bigint>((total, value) => total + toMinor(Number(value ?? 0)), 0n);
+  const sumMinor = (values: Array<number | string | null | undefined>): bigint =>
+    values.reduce<bigint>((total, value) => total + toMinor(value ?? 0), 0n);
 
   const lineRows = async (entryId: number) =>
     (
@@ -62,7 +62,10 @@ describePg('payroll voucher on the real ledger (PostgreSQL)', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('payroll_ledger');
     const repository = new HrRepository(testDb.scope, testDb.app);
-    const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
+    // Only reached via AccountingService.toBaseCurrency, which fills the display-only base totals of an
+    // entry DTO (IRR -> IRR is identity). The ledger lines and balances asserted below are read from the
+    // database as bigint minor units and never pass through this stub.
+    const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService; // money-ok: identity stub, display-only base totals
     const accountingRepository = new AccountingRepository(testDb.scope);
     accounting = new AccountingService(accountingRepository, currency);
     const statutory = new StatutoryService(
@@ -153,10 +156,12 @@ describePg('payroll voucher on the real ledger (PostgreSQL)', () => {
     expect(net).toBeGreaterThan(0n);
     expect(gross - employeeInsurance - tax - other).toBe(net);
     // The run header agrees with the payslips.
-    expect(toMinor(Number(posted.totalGross))).toBe(gross);
-    expect(toMinor(Number(posted.totalNet))).toBe(net);
+    expect(toMinor(posted.totalGross)).toBe(gross);
+    expect(toMinor(posted.totalNet)).toBe(net);
 
     const A = PAYROLL_RUN_ACCOUNTS;
+    // The product posts employee + employer insurance as ONE credit to a single account
+    // (insurancePayable, 2030); there is no separate employer-insurance payable, so one line is correct.
     const expected = [
       { code: A.salaryExpense.code, debit: gross, credit: 0n },
       { code: A.employerInsuranceExpense.code, debit: employerCost, credit: 0n },
@@ -164,7 +169,9 @@ describePg('payroll voucher on the real ledger (PostgreSQL)', () => {
       { code: A.wageTaxPayable.code, debit: 0n, credit: tax },
       { code: A.otherDeductionsPayable.code, debit: 0n, credit: other },
       { code: A.salariesPayable.code, debit: 0n, credit: net },
-    ].filter((line) => line.debit > 0n || line.credit > 0n);
+    ].filter((line) => !(line.code === A.otherDeductionsPayable.code && other === 0n));
+    // The fixture has no other deductions, so that is the only line the voucher may omit.
+    expect(other).toBe(0n);
     const lines = await lineRows(entryId);
     expect(lines).toEqual(expected);
 
