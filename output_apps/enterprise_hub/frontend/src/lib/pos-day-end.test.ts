@@ -20,6 +20,17 @@ test("summarizePosDayEnd totals cash, card, transfer, and grandTotal in bigint",
   assert.equal(summary.grandTotal, 400000n);
 });
 
+test("summarizePosDayEnd tracks unknown paymentMethod in otherTotal", () => {
+  const invoices = [
+    { id: 1, issueDate: "2026-11-26T08:00:00Z", totalAmount: "75000", paymentMethod: "cheque" },
+    { id: 2, issueDate: "2026-11-26T09:00:00Z", totalAmount: "25000" },
+  ] as unknown as InvoiceResponseDto[];
+
+  const summary = summarizePosDayEnd(invoices, "2026-11-26");
+  assert.equal(summary.otherTotal, 100000n);
+  assert.equal(summary.grandTotal, 100000n);
+});
+
 test("computeCashDiff computes exact, surplus, and shortage", () => {
   assert.equal(computeCashDiff(100000n, 100000n), 0n);
   assert.equal(computeCashDiff(100000n, 120000n), 20000n);

@@ -11,11 +11,13 @@ export interface PosDayEndSummary {
   invoices: InvoiceResponseDto[];
 }
 
-function toBigIntMinor(value: string | number | bigint | null | undefined): bigint {
+function toBigIntMinor(value: string | bigint | null | undefined): bigint {
   if (typeof value === "bigint") return value;
-  if (typeof value === "number") return BigInt(Math.trunc(value));
-  if (typeof value === "string" && value.trim() !== "") {
-    return BigInt(value.trim());
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return 0n;
+    const intPart = trimmed.split(".")[0];
+    return BigInt(intPart || "0");
   }
   return 0n;
 }
@@ -38,7 +40,7 @@ export function summarizePosDayEnd(
   for (const inv of matching) {
     const amount = toBigIntMinor(inv.totalAmount);
     grandTotal += amount;
-    const method = (inv as { paymentMethod?: string }).paymentMethod;
+    const method = "paymentMethod" in inv && typeof inv.paymentMethod === "string" ? inv.paymentMethod : undefined;
     if (method === "cash") {
       cashTotal += amount;
     } else if (method === "card") {
