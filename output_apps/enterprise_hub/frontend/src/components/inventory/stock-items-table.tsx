@@ -1,6 +1,7 @@
 "use client";
 
-import { PackageSearch, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { FileSpreadsheet, PackageSearch, TriangleAlert } from "lucide-react";
 
 import { MinQuantityEditor } from "@/components/inventory/min-quantity-editor";
 import { RowActionsMenu } from "@/components/ui/row-actions-menu";
@@ -17,6 +18,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatRial } from "@/lib/format";
+import {
+  cardexHrefForSku,
+  resolveAvailableQuantity,
+  resolveReservedQuantity,
+} from "@/lib/inventory-availability";
 import { stockStatus, STOCK_STATUS_LABEL } from "@/lib/stock-status";
 import type { StockItem } from "@/types/inventory";
 
@@ -80,11 +86,12 @@ export function StockItemsTable({
               <TableHead className="w-36">شناسه کالا</TableHead>
               <TableHead className="min-w-48">نام کالا</TableHead>
               <TableHead className="w-24">واحد</TableHead>
-              <TableHead className="w-28">موجودی</TableHead>
+              <TableHead className="w-28">موجودی کل</TableHead>
+              <TableHead className="w-32">قابل فروش</TableHead>
               <TableHead className="w-36">حداقل موجودی</TableHead>
               <TableHead className="w-36">ارزش (FIFO)</TableHead>
               <TableHead className="w-32">وضعیت</TableHead>
-              <TableHead className="w-20">
+              <TableHead className="w-28">
                 <span className="sr-only">عملیات کالا</span>
               </TableHead>
             </TableRow>
@@ -93,7 +100,7 @@ export function StockItemsTable({
             {isLoading ? (
               Array.from({ length: 6 }).map((_, index) => (
                 <TableRow key={`skeleton-${index}`}>
-                  {Array.from({ length: 8 }).map((__, cellIndex) => (
+                  {Array.from({ length: 9 }).map((__, cellIndex) => (
                     <TableCell key={cellIndex}>
                       <Skeleton className="h-4 w-full" />
                     </TableCell>
@@ -133,6 +140,25 @@ export function StockItemsTable({
                   >
                     {quantityLabel(item.quantity)}
                   </TableCell>
+                  <TableCell className="tabular-nums" data-testid="stock-available-qty">
+                    {(() => {
+                      const available = resolveAvailableQuantity(item);
+                      const reserved = resolveReservedQuantity(item);
+                      return (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-medium">{quantityLabel(available)}</span>
+                          {reserved > 0 && (
+                            <span
+                              className="text-[11px] text-amber-700 dark:text-amber-300"
+                              data-testid="stock-reserved-qty"
+                            >
+                              رزرو: {quantityLabel(reserved)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </TableCell>
                   <TableCell>
                     <MinQuantityEditor itemId={item.id} value={item.minQuantity} onSaved={onRefresh} />
                   </TableCell>
@@ -159,17 +185,28 @@ export function StockItemsTable({
                       );
                     })()}
                   </TableCell>
-                  <TableCell>
-                    <RowActionsMenu
-                      label={`عملیات کالا ${item.name}`}
-                      actions={[{ label: "کارت کالا", onSelect: () => onSelectItem(item.sku) }]}
-                    />
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-1">
+                      <Link
+                        href={cardexHrefForSku(item.sku)}
+                        data-testid="stock-cardex-link"
+                        title="کاردکس و گزارش موجودی"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-muted"
+                      >
+                        <FileSpreadsheet className="size-3.5" />
+                        <span>کاردکس</span>
+                      </Link>
+                      <RowActionsMenu
+                        label={`عملیات کالا ${item.name}`}
+                        actions={[{ label: "کارت کالا", onSelect: () => onSelectItem(item.sku) }]}
+                      />
+                    </div>
                   </TableCell>
                 </TableRow>
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={8}>
+                <TableCell colSpan={9}>
                   <div className="flex flex-col items-center gap-2 py-10 text-muted-foreground">
                     <PackageSearch className="size-8" />
                     <span>کالایی در فهرست انبار ثبت نشده است.</span>
