@@ -788,6 +788,488 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     for (const check of bs.checks) expect(check.ok, `balance sheet check ${check.key}`).toBe(true);
   });
 
+  // ---------------------------------------------------------------------------------------------
+  // Steps 10a-10h (#1473 S7 vouchers and S8 fixed assets). They run on a SECOND, fresh tenant so the
+  // hand-computed figures of the main tenant (steps 09-13) are never disturbed by extra postings.
+  // ---------------------------------------------------------------------------------------------
+
+  interface AltEntry {
+    id: number;
+    entryNumber: string;
+    status: string;
+    version: number;
+    permanentNumber: string | null;
+    permanentFiscalYearId: number | null;
+    lines: Array<{ accountCode: string; debit: Money; credit: Money }>;
+  }
+
+  const alt = {
+    accessToken: '',
+    fiscalYearId: 0,
+    /** Ledger balances (debit positive) after the first posted voucher, before the second one. */
+    balancesAfterV1: {} as Record<string, bigint>,
+    v2: null as AltEntry | null,
+    assetIds: {} as Record<string, number>,
+  };
+
+  const ALT_DATE = '2026-06-02T12:00:00.000Z';
+  const altHeaders = () => {
+    expect(alt.accessToken, 'step 10a signed up the second tenant').toBeTruthy();
+    return { Authorization: `Bearer ${alt.accessToken}` };
+  };
+
+  /** Raw call as the second tenant: returns status and parsed body without asserting. */
+  async function altCall(page: Page, method: 'GET' | 'POST' | 'PUT', route: string, data?: unknown) {
+    const res = await page.request.fetch(`/api/backend/enterprise-hub/${route}`, {
+      method,
+      headers: altHeaders(),
+      ...(data === undefined ? {} : { data }),
+    });
+    const text = await res.text();
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = text;
+    }
+    return { status: res.status(), text, body };
+  }
+
+  async function altApi<T>(
+    page: Page,
+    method: 'GET' | 'POST' | 'PUT',
+    route: string,
+    data: unknown,
+    expectedStatus: number,
+  ): Promise<T> {
+    const reply = await altCall(page, method, route, data);
+    expect(reply.status, `${method} ${route}: ${reply.text}`).toBe(expectedStatus);
+    return reply.body as T;
+  }
+
+  /** Ending balance of every account of the second tenant (debit positive), zero balances left out. */
+  async function altBalances(page: Page): Promise<Record<string, bigint>> {
+    const tb = await altApi<TrialBalance>(
+      page,
+      'GET',
+      `accounting/reports/trial-balance?columns=6&fiscalYearId=${alt.fiscalYearId}`,
+      undefined,
+      200,
+    );
+    const out: Record<string, bigint> = {};
+    for (const row of tb.rows) {
+      const net = rials(row.endingDebit) - rials(row.endingCredit);
+      if (net !== 0n) out[row.code] = net;
+    }
+    expect(rials(tb.totals.endingDebit), 'trial balance debit equals credit').toBe(rials(tb.totals.endingCredit));
+    return out;
+  }
+
+  const lineKeys = (lines: Array<{ accountCode: string; debit: Money; credit: Money }>) =>
+    lines.map((l) => `${l.accountCode}|${rials(l.debit)}|${rials(l.credit)}`).sort();
+
+  const pair = (debitCode: string, creditCode: string, amount: bigint) => [
+    { accountCode: debitCode, debit: dec(amount), credit: '0.00' },
+    { accountCode: creditCode, debit: '0.00', credit: dec(amount) },
+  ];
+
+  test('10a second tenant for the voucher and fixed-asset scenarios: sign up, chart, fiscal year 1405 [#1473 S7+S8]', async ({
+    page,
+  }) => {
+    const suffix = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const password = `${crypto.randomBytes(12).toString('base64url')}-Aa1`;
+    const res = await page.request.post('/api/backend/auth/signup', {
+      data: {
+        email: `accountant_b_${suffix}@example.com`,
+        username: `accb_${suffix}`,
+        password,
+        displayName: 'Accountant Day B',
+        organizationName: `شرکت دوم روز حسابدار ${suffix}`,
+      },
+    });
+    const text = await res.text();
+    expect(res.status(), `POST auth/signup: ${text.replace(password, '***')}`).toBe(201);
+    const body = JSON.parse(text) as { accessToken?: string };
+    expect(body.accessToken, 'sign-up returned an access token').toBeTruthy();
+    alt.accessToken = body.accessToken!;
+    expect(tenantIdOfToken(alt.accessToken), 'a tenant of its own').not.toBe(state.tenantId);
+
+    await altApi(page, 'POST', 'accounting/chart-templates/iran-trading/apply', {}, 200);
+    const fy = await altApi<{ id: number; status: string }>(
+      page,
+      'POST',
+      'accounting/fiscal-years',
+      { ...FISCAL_YEAR_1405 },
+      201,
+    );
+    expect(fy.status).toBe('OPEN');
+    alt.fiscalYearId = fy.id;
+  });
+
+  test('10b voucher states: draft -> temporary -> posted, then a second post gets the next permanent number [#1473 S7]', async ({
+    page,
+  }) => {
+    const amount1 = 5_000_000n;
+    const amount2 = 7_000_000n;
+
+    // DRAFT: no permanent number, and it is not in the ledger.
+    const draft = await altApi<AltEntry>(
+      page,
+      'POST',
+      'accounting/journal-entries',
+      { entryNumber: 'S7-V1', date: ALT_DATE, description: 'S7 voucher 1', lines: pair('1011', '3010', amount1), status: 'DRAFT' },
+      201,
+    );
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.permanentNumber, 'a draft has no permanent number').toBeNull();
+    expect(await altBalances(page), 'a draft is not in the ledger').toEqual({});
+
+    // TEMPORARY: still no permanent number, still not in the ledger.
+    const temporary = await altApi<AltEntry>(
+      page,
+      'POST',
+      `accounting/journal-entries/${draft.id}/status`,
+      { status: 'TEMPORARY', expectedVersion: draft.version },
+      200,
+    );
+    expect(temporary.status).toBe('TEMPORARY');
+    expect(temporary.permanentNumber, 'a temporary voucher has no permanent number').toBeNull();
+    expect(await altBalances(page), 'a temporary voucher is not in the ledger').toEqual({});
+
+    // POSTED: gets the permanent number and moves the ledger exactly once.
+    const posted = await altApi<AltEntry>(
+      page,
+      'POST',
+      `accounting/journal-entries/${draft.id}/status`,
+      { status: 'POSTED', expectedVersion: temporary.version },
+      200,
+    );
+    expect(posted.status).toBe('POSTED');
+    expect(posted.permanentNumber, 'posting assigns the permanent number').not.toBeNull();
+    expect(posted.permanentFiscalYearId, 'numbered in fiscal year 1405').toBe(alt.fiscalYearId);
+    expect(lineKeys(posted.lines)).toEqual(lineKeys(pair('1011', '3010', amount1)));
+    alt.balancesAfterV1 = await altBalances(page);
+    expect(alt.balancesAfterV1).toEqual({ '1011': amount1, '3010': -amount1 });
+
+    // A posted voucher is immutable: editing it is refused with 409.
+    const edit = await altCall(page, 'PUT', `accounting/journal-entries/${posted.id}`, {
+      entryNumber: 'S7-V1',
+      description: 'edit of a posted voucher',
+      lines: pair('1011', '3010', 1_000n),
+    });
+    expect(edit.status, `PUT on a posted voucher is refused: ${edit.text}`).toBe(409);
+
+    // Second voucher posted directly: permanent numbers are consecutive, no gap.
+    const second = await altApi<AltEntry>(
+      page,
+      'POST',
+      'accounting/journal-entries',
+      { entryNumber: 'S7-V2', date: ALT_DATE, description: 'S7 voucher 2', lines: pair('1012', '3010', amount2) },
+      201,
+    );
+    expect(second.status).toBe('POSTED');
+    expect(BigInt(second.permanentNumber!), 'gapless permanent numbering').toBe(BigInt(posted.permanentNumber!) + 1n);
+    expect(second.permanentFiscalYearId).toBe(alt.fiscalYearId);
+    alt.v2 = second;
+    expect(await altBalances(page)).toEqual({ '1011': amount1, '1012': amount2, '3010': -(amount1 + amount2) });
+  });
+
+  test('10c optimistic lock: a stale expectedVersion is refused with 409 [#1473 S7]', async ({ page }) => {
+    const draft = await altApi<AltEntry>(
+      page,
+      'POST',
+      'accounting/journal-entries',
+      { entryNumber: 'S7-OL', date: ALT_DATE, description: 'S7 optimistic lock', lines: pair('5020', '1012', 1_000_000n), status: 'DRAFT' },
+      201,
+    );
+    expect(draft.version).toBe(1);
+
+    const first = await altApi<AltEntry>(
+      page,
+      'PUT',
+      `accounting/journal-entries/${draft.id}`,
+      { entryNumber: 'S7-OL', description: 'first edit', lines: pair('5020', '1012', 1_000_000n), expectedVersion: 1 },
+      200,
+    );
+    expect(first.version, 'the first save bumps the version').toBe(2);
+
+    const stalePut = await altCall(page, 'PUT', `accounting/journal-entries/${draft.id}`, {
+      entryNumber: 'S7-OL',
+      description: 'stale edit',
+      lines: pair('5020', '1012', 1_000_000n),
+      expectedVersion: 1,
+    });
+    expect(stalePut.status, `stale PUT: ${stalePut.text}`).toBe(409);
+
+    const staleStatus = await altCall(page, 'POST', `accounting/journal-entries/${draft.id}/status`, {
+      status: 'TEMPORARY',
+      expectedVersion: 1,
+    });
+    expect(staleStatus.status, `stale status change: ${staleStatus.text}`).toBe(409);
+
+    // The voucher kept the first edit and is still a draft.
+    const current = await altApi<AltEntry>(page, 'GET', `accounting/journal-entries/${draft.id}`, undefined, 200);
+    expect(current.status).toBe('DRAFT');
+    expect(current.version).toBe(2);
+  });
+
+  test('10d reversal nets to zero: the ledger returns to its state before the reversed voucher [#1473 S7]', async ({ page }) => {
+    expect(alt.v2, 'step 10b posted voucher 2').not.toBeNull();
+    const v2 = alt.v2!;
+
+    const reversal = await altApi<AltEntry>(
+      page,
+      'POST',
+      `accounting/journal-entries/${v2.id}/reverse`,
+      { date: '2026-06-03T12:00:00.000Z', reason: 'S7 reversal' },
+      201,
+    );
+    expect(reversal.status).toBe('POSTED');
+    // Every line of the reversal is the mirror of the original line.
+    expect(lineKeys(reversal.lines)).toEqual(lineKeys(pair('3010', '1012', 7_000_000n)));
+    expect(BigInt(reversal.permanentNumber!), 'the reversal takes the next permanent number').toBe(
+      BigInt(v2.permanentNumber!) + 1n,
+    );
+
+    expect(await altBalances(page), 'ledger balance is back to the state before voucher 2').toEqual(alt.balancesAfterV1);
+
+    const again = await altCall(page, 'POST', `accounting/journal-entries/${v2.id}/reverse`, {
+      date: '2026-06-03T12:00:00.000Z',
+    });
+    expect(again.status, `a second reversal is refused: ${again.text}`).toBe(409);
+  });
+
+  test('10e recurring voucher template generates an entry and does not repeat on a second run [#1473 S7]', async ({ page }) => {
+    const template = await altApi<{ id: number; nextRunDate: string; active: boolean }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers',
+      {
+        name: 'S7 اجاره ماهانه',
+        description: 'S7 recurring rent',
+        lines: pair('5020', '1012', 2_000_000n),
+        frequency: 'MONTHLY',
+        nextRunDate: '2026-06-21',
+      },
+      201,
+    );
+    expect(template.active).toBe(true);
+
+    const run = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-21' },
+      200,
+    );
+    expect(run.created, 'one entry generated from the template').toBe(1);
+    expect(run.skipped).toEqual([]);
+
+    const entryNumber = `RV-${template.id}-2026-06-21`;
+    const list = await altApi<{ data: AltEntry[] }>(
+      page,
+      'GET',
+      `accounting/journal-entries?entryNumber=${encodeURIComponent(entryNumber)}`,
+      undefined,
+      200,
+    );
+    const generated = list.data.find((e) => e.entryNumber === entryNumber);
+    expect(generated, `generated voucher ${entryNumber}`).toBeDefined();
+    expect(lineKeys(generated!.lines)).toEqual(lineKeys(pair('5020', '1012', 2_000_000n)));
+    // Default policy: a recurring voucher without auto-reverse is created as a draft; finalising it posts it.
+    expect(generated!.status).toBe('DRAFT');
+    const posted = await altApi<AltEntry>(
+      page,
+      'POST',
+      `accounting/journal-entries/${generated!.id}/status`,
+      { status: 'POSTED', expectedVersion: generated!.version },
+      200,
+    );
+    expect(posted.status).toBe('POSTED');
+    expect((await altBalances(page))['5020'], 'rent expense from the recurring voucher').toBe(2_000_000n);
+
+    // Running again on the same day creates nothing: the template moved to the next month.
+    const rerun = await altApi<{ created: number }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-21' },
+      200,
+    );
+    expect(rerun.created, 'the same due date is not generated twice').toBe(0);
+    const after = await altApi<{ nextRunDate: string }>(
+      page,
+      'GET',
+      `accounting/recurring-vouchers/${template.id}`,
+      undefined,
+      200,
+    );
+    expect(after.nextRunDate > '2026-06-21', `template advanced past 2026-06-21, now ${after.nextRunDate}`).toBe(true);
+  });
+
+  test('10f fixed assets: register three assets and run monthly depreciation into the ledger [#1473 S8]', async ({ page }) => {
+    const base = {
+      category: 'FURNITURE',
+      acquisitionDate: '2026-04-10', // 1405/01/21
+      cost: '120000000.00',
+      method: 'STRAIGHT_LINE',
+      lifeMonths: 12,
+      assetAccountCode: '1113',
+      accumulatedAccountCode: '1120',
+      expenseAccountCode: '5060',
+    };
+    for (const [code, name] of [
+      ['FA-DAY-GAIN', 'دارایی فروش با سود'],
+      ['FA-DAY-LOSS', 'دارایی فروش با زیان'],
+      ['FA-DAY-KEEP', 'دارایی نگهداری‌شده'],
+    ] as const) {
+      const created = await altApi<{ id: number; code: string }>(
+        page,
+        'POST',
+        'accounting/fixed-assets',
+        { ...base, code, name },
+        201,
+      );
+      expect(created.id).toBeGreaterThan(0);
+      alt.assetIds[code] = created.id;
+    }
+
+    const duplicate = await altCall(page, 'POST', 'accounting/fixed-assets', { ...base, code: 'FA-DAY-GAIN', name: 'dup' });
+    expect(duplicate.status, `a duplicate asset code is refused: ${duplicate.text}`).toBe(409);
+
+    const before = await altBalances(page);
+    for (const month of [1, 2, 3]) {
+      const run = await altApi<{ charged: Array<{ code: string; amount: string }>; totalCharged: string; entryNumbers: string[] }>(
+        page,
+        'POST',
+        'accounting/fixed-assets/depreciation-runs',
+        { year: 1405, month },
+        200,
+      );
+      // 120,000,000 over 12 months straight line: exactly 10,000,000 per asset per month.
+      expect(run.charged.map((c) => c.code).sort()).toEqual(['FA-DAY-GAIN', 'FA-DAY-KEEP', 'FA-DAY-LOSS']);
+      for (const charge of run.charged) expect(rials(charge.amount), `${charge.code} month ${month}`).toBe(10_000_000n);
+      expect(rials(run.totalCharged)).toBe(30_000_000n);
+      expect(run.entryNumbers).toHaveLength(3);
+    }
+
+    // A month is charged once: repeating month 3 charges nothing.
+    const repeat = await altApi<{ charged: unknown[]; skipped: Array<{ reason: string }> }>(
+      page,
+      'POST',
+      'accounting/fixed-assets/depreciation-runs',
+      { year: 1405, month: 3 },
+      200,
+    );
+    expect(repeat.charged).toHaveLength(0);
+    expect(repeat.skipped.every((s) => s.reason === 'ALREADY_DONE')).toBe(true);
+
+    // 3 assets x 3 months x 10,000,000: expense debit and accumulated-depreciation credit, both 90,000,000.
+    const after = await altBalances(page);
+    expect((after['5060'] ?? 0n) - (before['5060'] ?? 0n), 'depreciation expense 5060').toBe(90_000_000n);
+    expect((after['1120'] ?? 0n) - (before['1120'] ?? 0n), 'accumulated depreciation 1120').toBe(-90_000_000n);
+
+    const rows = await altApi<Array<{ code: string; accumulatedDepreciation: Money; netBookValue: Money; status: string }>>(
+      page,
+      'GET',
+      'accounting/fixed-assets',
+      undefined,
+      200,
+    );
+    const gain = rows.find((r) => r.code === 'FA-DAY-GAIN');
+    expect(gain, 'asset in the register').toBeDefined();
+    expect(rials(gain!.accumulatedDepreciation)).toBe(30_000_000n);
+    expect(rials(gain!.netBookValue)).toBe(90_000_000n);
+  });
+
+  test('10g fixed-asset disposal posts a balanced voucher with the gain or the loss [#1473 S8]', async ({ page }) => {
+    const before = await altBalances(page);
+    const dispose = (id: number, proceeds: string) =>
+      altApi<{
+        status: string;
+        accumulatedDepreciation: string;
+        netBookValue: string;
+        gain: string;
+        loss: string;
+        journalEntryId: number;
+      }>(
+        page,
+        'POST',
+        `accounting/fixed-assets/${id}/dispose`,
+        { date: '2026-06-22', proceeds, settlementAccountCode: '1011' },
+        200,
+      );
+    type Voucher2 = AltEntry & { totalDebit: Money; totalCredit: Money };
+
+    // Book value 120M - 30M = 90M. Proceeds 100M: gain 10M.
+    const gain = await dispose(alt.assetIds['FA-DAY-GAIN'], '100000000.00');
+    expect(gain.status).toBe('DISPOSED');
+    expect(rials(gain.accumulatedDepreciation)).toBe(30_000_000n);
+    expect(rials(gain.netBookValue)).toBe(90_000_000n);
+    expect(rials(gain.gain)).toBe(10_000_000n);
+    expect(rials(gain.loss)).toBe(0n);
+    const gainVoucher = await altApi<Voucher2>(page, 'GET', `accounting/journal-entries/${gain.journalEntryId}`, undefined, 200);
+    expect(gainVoucher.status).toBe('POSTED');
+    expect(lineKeys(gainVoucher.lines), 'gain voucher lines').toEqual(
+      ['1120|30000000|0', '1011|100000000|0', '1113|0|120000000', '4050|0|10000000'].sort(),
+    );
+    expect(rials(gainVoucher.totalDebit)).toBe(130_000_000n);
+    expect(rials(gainVoucher.totalCredit)).toBe(130_000_000n);
+
+    // Proceeds 80M: loss 10M.
+    const loss = await dispose(alt.assetIds['FA-DAY-LOSS'], '80000000.00');
+    expect(rials(loss.gain)).toBe(0n);
+    expect(rials(loss.loss)).toBe(10_000_000n);
+    const lossVoucher = await altApi<Voucher2>(page, 'GET', `accounting/journal-entries/${loss.journalEntryId}`, undefined, 200);
+    expect(lineKeys(lossVoucher.lines), 'loss voucher lines').toEqual(
+      ['1120|30000000|0', '1011|80000000|0', '1113|0|120000000', '5070|10000000|0'].sort(),
+    );
+    expect(rials(lossVoucher.totalDebit)).toBe(120_000_000n);
+    expect(rials(lossVoucher.totalCredit)).toBe(120_000_000n);
+
+    // A disposed asset cannot be sold again.
+    const again = await altCall(page, 'POST', `accounting/fixed-assets/${alt.assetIds['FA-DAY-GAIN']}/dispose`, {
+      date: '2026-06-22',
+      proceeds: '1.00',
+      settlementAccountCode: '1011',
+    });
+    expect(again.status, `second disposal is refused: ${again.text}`).toBe(409);
+
+    const after = await altBalances(page);
+    const delta = (code: string) => (after[code] ?? 0n) - (before[code] ?? 0n);
+    expect(delta('1120'), 'two assets leave the accumulated depreciation').toBe(60_000_000n);
+    expect(delta('4050'), 'gain on disposal').toBe(-10_000_000n);
+    expect(delta('5070'), 'loss on disposal').toBe(10_000_000n);
+    expect(delta('1011'), 'cash proceeds').toBe(180_000_000n);
+    expect(delta('1113'), 'asset cost leaves the books').toBe(-240_000_000n);
+  });
+
+  test('10h a write into a locked period is refused with 423: depreciation run and disposal [#1473 S8]', async ({ page }) => {
+    // Month 4 of 1405 ends 2026-07-22. Lock July 2026.
+    await altApi(
+      page,
+      'POST',
+      'accounting/period-locks',
+      { periodStart: '2026-07-01', periodEnd: '2026-07-31', reason: 'S8 lock check' },
+      201,
+    );
+    const before = await altBalances(page);
+
+    const run = await altCall(page, 'POST', 'accounting/fixed-assets/depreciation-runs', { year: 1405, month: 4 });
+    expect(run.status, `depreciation into a locked month: ${run.text}`).toBe(423);
+
+    const sale = await altCall(page, 'POST', `accounting/fixed-assets/${alt.assetIds['FA-DAY-KEEP']}/dispose`, {
+      date: '2026-07-10',
+      proceeds: '50000000.00',
+      settlementAccountCode: '1011',
+    });
+    expect(sale.status, `disposal inside a locked period: ${sale.text}`).toBe(423);
+
+    expect(await altBalances(page), 'the refused writes left the ledger untouched').toEqual(before);
+    const rows = await altApi<Array<{ code: string; status: string }>>(page, 'GET', 'accounting/fixed-assets', undefined, 200);
+    expect(rows.find((r) => r.code === 'FA-DAY-KEEP')?.status, 'the asset is still active').toBe('ACTIVE');
+  });
+
   test('11 period close: close fiscal year 1405 into 1406 and verify closing vouchers [T91+T102]', async ({ page }) => {
     expect(state.fiscalYearId).toBeGreaterThan(0);
 
@@ -899,6 +1381,104 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     const unlockText = await unlock.text();
     expect(unlock.status(), `unlock of a closed-year lock is refused with 409: ${unlockText}`).toBe(409);
     expect(unlockText).toContain('سال مالی بسته');
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // Steps 12a-12e (#1473 S10): the period lock of step 11 must also stop invoicing and treasury writes.
+  // The closed year 1405 is locked (2026-03-21 .. 2027-03-20).
+  // ---------------------------------------------------------------------------------------------
+
+  const lockedTreasury = (kind: 'receipt' | 'payment') => ({
+    kind,
+    partyType: kind === 'receipt' ? 'customer' : 'supplier',
+    partyCode: kind === 'receipt' ? CUSTOMER.code : SUPPLIER.code,
+    partyName: kind === 'receipt' ? CUSTOMER.name : SUPPLIER.name,
+    docDate: '2026-06-01',
+    methods: [{ method: 'cash', amount: '1000000.00' }],
+    description: 'S10 write into the locked period',
+  });
+  let lockedDraftInvoiceId = '';
+
+  test('12a a draft sales invoice can still be created in a closed year (nothing is posted yet) [#1473 S10]', async ({ page }) => {
+    const draft = await postApi<InvoiceRecord>(
+      page,
+      'invoicing',
+      {
+        direction: 'SALE',
+        einvoiceType: 1,
+        sellerInfo: { name: state.orgName },
+        buyerInfo: { name: CUSTOMER.name, nationalId: CUSTOMER.nationalId, partyCode: CUSTOMER.code },
+        items: [
+          {
+            itemId: state.stockItemId,
+            sku: DAY_ITEM.sku,
+            quantity: 1,
+            unitPrice: Number(DAY_ITEM.saleUnitPrice),
+            vatRate: DAY_ITEM.vatRate,
+          },
+        ],
+        status: 'DRAFT',
+      },
+      201,
+    );
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.journalEntryId).toBeNull();
+    lockedDraftInvoiceId = draft.id;
+  });
+
+  test('12b issuing a sales invoice into the locked period is refused with 423 [#1473 S10]', async ({ page }) => {
+    // KNOWN BUG (found by #1473): invoicing has no synchronous period-lock check. PATCH status=ISSUED returns 200
+    // and the invoice becomes ISSUED; the lock only rejects the voucher later in the queue worker (postingError
+    // is set, journalEntryId stays null). The invoice is dated "now" (issuedAt), inside the closed year 1405.
+    // The acceptance gate expects 423. Remove test.fail() when the bug is fixed.
+    test.fail(true, 'BUG: invoice issue is not refused synchronously inside a locked period (#1473)');
+    expect(lockedDraftInvoiceId, 'step 12a created the draft').toBeTruthy();
+    const res = await page.request.patch(`/api/backend/enterprise-hub/invoicing/${lockedDraftInvoiceId}`, {
+      headers: headers(),
+      data: { status: 'ISSUED' },
+    });
+    const text = await res.text();
+    expect(res.status(), `PATCH invoicing status=ISSUED in a locked period: ${text}`).toBe(423);
+  });
+
+  test('12c the invoice issued into the locked period never reaches the ledger [#1473 S10]', async ({ page }) => {
+    // Whatever the HTTP answer of step 12b is, the ledger must stay closed: no voucher for the invoice.
+    let latest = await getApi<InvoiceRecord>(page, `invoicing/${lockedDraftInvoiceId}`);
+    if (latest.status === 'ISSUED') {
+      // Today's behaviour (bug of step 12b): issued, and the worker records why it could not post.
+      await expect
+        .poll(
+          async () => {
+            latest = await getApi<InvoiceRecord>(page, `invoicing/${lockedDraftInvoiceId}`);
+            return latest.postingError;
+          },
+          { message: 'the worker refused to post into the locked period', timeout: 20_000, intervals: [250, 500, 1_000] },
+        )
+        .not.toBeNull();
+    }
+    expect(latest.journalEntryId, 'no voucher was posted for the invoice').toBeNull();
+  });
+
+  test('12d a treasury receipt dated in the locked period is refused with 423 [#1473 S10]', async ({ page }) => {
+    const before = await getApi<unknown[]>(page, 'treasury/documents');
+    const res = await page.request.post('/api/backend/enterprise-hub/treasury/documents', {
+      headers: headers(),
+      data: lockedTreasury('receipt'),
+    });
+    const text = await res.text();
+    expect(res.status(), `receipt in a locked period: ${text}`).toBe(423);
+    expect(await getApi<unknown[]>(page, 'treasury/documents'), 'no receipt document was saved').toHaveLength(before.length);
+  });
+
+  test('12e a treasury payment dated in the locked period is refused with 423 [#1473 S10]', async ({ page }) => {
+    const before = await getApi<unknown[]>(page, 'treasury/documents');
+    const res = await page.request.post('/api/backend/enterprise-hub/treasury/documents', {
+      headers: headers(),
+      data: lockedTreasury('payment'),
+    });
+    const text = await res.text();
+    expect(res.status(), `payment in a locked period: ${text}`).toBe(423);
+    expect(await getApi<unknown[]>(page, 'treasury/documents'), 'no payment document was saved').toHaveLength(before.length);
   });
 
   test('13 electronic commercial books: export statutory books for 1405 with separate scopes and units [T102]', async ({ page }) => {
