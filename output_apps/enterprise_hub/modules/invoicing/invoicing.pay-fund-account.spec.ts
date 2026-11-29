@@ -64,6 +64,7 @@ describe('InvoicingService.pay fundAccountCode selection (#497 b)', () => {
     const accounting = includeAccounting
       ? ({
           listAccounts: jest.fn(async () => accounts),
+          isPeriodLocked: jest.fn(async () => false),
         } as unknown as AccountingService)
       : undefined;
 

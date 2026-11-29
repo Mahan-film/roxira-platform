@@ -11,6 +11,7 @@ import { Queue } from 'bullmq';
 import { EntityManager, FindOptionsWhere, ILike } from 'typeorm';
 import { AccountType } from '../../accounting/enums/accounting.enum';
 import { fromMinor } from '../../accounting/money';
+import { PeriodLockedException } from '../../accounting/exceptions/ledger.exceptions';
 import { AccountingService } from '../../accounting/services/accounting.service';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
 import { PipelineStage } from '../../crm/enums/crm.enums';
@@ -556,6 +557,38 @@ export class InvoicingService {
     };
   }
 
+  /**
+   * Refuses (423) an issue/settle whose voucher would land in a locked period. The posting worker
+   * dates the voucher with `issuedAt` (issue) and `paidAt ?? issuedAt` (settlement), so those are
+   * the dates checked (the issue date only while no issue voucher exists), before anything is saved (#1605). Cancel documents post nothing themselves.
+   */
+  private async assertPostingDatesOpen(
+    tenantId: string,
+    entity: { issuedAt?: Date | null; paidAt?: Date | null; journalEntryId?: number | null },
+    status: InvoiceStatus,
+  ): Promise<void> {
+    if (!this.accountingService) {
+      return;
+    }
+    if (status !== InvoiceStatus.ISSUED && status !== InvoiceStatus.PAID) {
+      return;
+    }
+    const now = new Date();
+    const issueDate = entity.issuedAt ? new Date(entity.issuedAt) : now;
+    // An issue voucher already posted (earlier, in an open period) is not posted again on payment.
+    const dates: Date[] = entity.journalEntryId ? [] : [issueDate];
+    if (status === InvoiceStatus.PAID) {
+      dates.push(entity.paidAt ? new Date(entity.paidAt) : now);
+    }
+    for (const date of dates) {
+      if (await this.accountingService.isPeriodLocked(tenantId, date)) {
+        throw new PeriodLockedException(
+          `صدور یا تسویه صورتحساب مجاز نیست: تاریخ ${date.toISOString().slice(0, 10)} در دورهٔ قفل‌شده یا سال مالی بسته قرار دارد.`,
+        );
+      }
+    }
+  }
+
   private applyStatusTimestamps(
     entity: { issuedAt?: Date | null; paidAt?: Date | null },
     status: InvoiceStatus,
@@ -747,6 +780,9 @@ export class InvoicingService {
     } as Partial<InvoiceEntity>;
 
     this.applyStatusTimestamps(entity, status);
+    if (subject !== InvoiceSubject.CANCEL) {
+      await this.assertPostingDatesOpen(tenantId, entity, status);
+    }
 
     const saved = await this.invoicingRepository.create(tenantId, entity, options.manager);
 
@@ -1354,6 +1390,9 @@ export class InvoicingService {
       entity.warehouseId = dto.warehouseId;
     }
     if (dto.status !== undefined) {
+      if (dto.status !== previousStatus && entity.subject !== InvoiceSubject.CANCEL) {
+        await this.assertPostingDatesOpen(tenantId, entity, dto.status);
+      }
       entity.status = dto.status;
       this.applyStatusTimestamps(entity, dto.status);
     }
@@ -1454,6 +1493,7 @@ export class InvoicingService {
       };
     }
 
+    await this.assertPostingDatesOpen(tenantId, entity, InvoiceStatus.PAID);
     entity.status = InvoiceStatus.PAID;
     entity.paidAt = new Date();
     if (!entity.issuedAt) {

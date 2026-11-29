@@ -1447,11 +1447,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
   });
 
   test('12b issuing a sales invoice into the locked period is refused with 423 [#1473 S10]', async ({ page }) => {
-    // KNOWN BUG (found by #1473): invoicing has no synchronous period-lock check. PATCH status=ISSUED returns 200
-    // and the invoice becomes ISSUED; the lock only rejects the voucher later in the queue worker (postingError
-    // is set, journalEntryId stays null). The invoice is dated "now" (issuedAt), inside the closed year 1405.
-    // The acceptance gate expects 423. Remove test.fail() when the bug is fixed.
-    test.fail(true, 'BUG: invoice issue is not refused synchronously inside a locked period (#1473)');
+    // #1605
     expect(lockedDraftInvoiceId, 'step 12a created the draft').toBeTruthy();
     const res = await page.request.patch(`/api/backend/enterprise-hub/invoicing/${lockedDraftInvoiceId}`, {
       headers: headers(),
