@@ -7,6 +7,12 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * Adds `public.lookup_passkey_by_credential_id(text)` as SECURITY DEFINER for
  * pre-auth WebAuthn assertion lookup, and enforces `app.user_id` isolation
  * on all direct table access.
+ *
+ * Deployment invariant: migrations run as `enterprise_admin` in production
+ * (`docs/ops/APP_DB_ROLE.md`) or `postgres`/`rx` in CI/tests — roles with
+ * `BYPASSRLS` / superuser — so the `SECURITY DEFINER` function bypasses
+ * `FORCE ROW LEVEL SECURITY` during pre-auth lookup while `roxira_app`
+ * (`NOSUPERUSER NOBYPASSRLS`) remains locked out of direct table reads.
  */
 export class EnableForceRlsPasskeys1789900054000 implements MigrationInterface {
   name = 'EnableForceRlsPasskeys1789900054000';
@@ -44,7 +50,20 @@ export class EnableForceRlsPasskeys1789900054000 implements MigrationInterface {
     await q.query(`REVOKE ALL ON FUNCTION public.lookup_passkey_by_credential_id(text) FROM PUBLIC`);
     await q.query(`
       DO $$
+      DECLARE
+        owner_can_bypass boolean;
       BEGIN
+        SELECT (r.rolsuper OR r.rolbypassrls) INTO owner_can_bypass
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_roles r ON r.oid = p.proowner
+        WHERE n.nspname = 'public'
+          AND p.proname = 'lookup_passkey_by_credential_id';
+
+        IF NOT COALESCE(owner_can_bypass, false) THEN
+          RAISE EXCEPTION 'lookup_passkey_by_credential_id owner must have SUPERUSER or BYPASSRLS so SECURITY DEFINER works under FORCE RLS';
+        END IF;
+
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'roxira_app') THEN
           GRANT EXECUTE ON FUNCTION public.lookup_passkey_by_credential_id(text) TO roxira_app;
         END IF;
