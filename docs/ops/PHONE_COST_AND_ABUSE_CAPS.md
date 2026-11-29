@@ -27,8 +27,8 @@ In accordance with Roxira Autonomous Engineering Standards, **no price or statut
   "platform_plans": {
     "livekit_cloud_scale": {
       "monthly_fee_usd_cents": 50000,
-      "agent_minute_usd_cents": 1.0,
-      "observability_minute_usd_cents": 1.0,
+      "agent_minute_usd_cents": 1,
+      "observability_minute_usd_cents": 1,
       "minimum_duration_seconds": 10,
       "verified": false,
       "source": "R30 Second Opinion PR #1221; LiveKit Cloud Scale plan"
@@ -36,20 +36,20 @@ In accordance with Roxira Autonomous Engineering Standards, **no price or statut
   },
   "carriers": {
     "telnyx": {
-      "inbound_per_minute_usd_cents": 0.32,
+      "inbound_per_minute_usd_micro_cents": 320000,
       "billing_increment_seconds": 60,
       "minimum_duration_seconds": 60,
       "verified": false
     },
     "twilio": {
-      "inbound_per_minute_usd_cents": 0.60,
+      "inbound_per_minute_usd_micro_cents": 600000,
       "billing_increment_seconds": 60,
       "minimum_duration_seconds": 60,
       "verified": true
     },
     "easybell": {
-      "inbound_per_minute_usd_cents": 0.0,
-      "outbound_landline_per_minute_usd_cents": 0.73,
+      "inbound_per_minute_usd_micro_cents": 0,
+      "outbound_landline_per_minute_usd_micro_cents": 730000,
       "billing_increment_seconds": 1,
       "verified": true
     }

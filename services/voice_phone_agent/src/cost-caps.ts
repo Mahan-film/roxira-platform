@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { logger, type Log } from './log.js';
 
 export interface EffectiveDates {
@@ -212,7 +213,8 @@ export function loadPricingConfig(customPath?: string): PricingConfig {
   } else if (process.env.PHONE_PRICING_JSON) {
     candidates.push(path.resolve(process.env.PHONE_PRICING_JSON));
   } else {
-    candidates.push(path.resolve(import.meta.dirname, DEFAULT_PRICING_REL));
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.resolve(here, DEFAULT_PRICING_REL));
     candidates.push(INSTALLED_PRICING_PATH);
   }
 
@@ -501,6 +503,9 @@ export class PhoneCostTracker {
         while (Date.now() < until) { /* wait */ }
       }
     }
+    if (!acquired) {
+      throw new Error(`Could not acquire state lock at ${lockPath}`);
+    }
     try {
       return fn();
     } finally {
@@ -725,6 +730,7 @@ export class PhoneCostTracker {
     const thresholdCents = (capCents * thresholdBps) / 10_000n;
     const currentSpend = BigInt(this.state.monthlyTotalCents);
 
+    this.state.alertsSent ??= {};
     if (currentSpend >= thresholdCents && !this.state.alertsSent[month]) {
       const ratioBps = capCents > 0n ? (currentSpend * 10_000n) / capCents : 0n;
       const pctWhole = ratioBps / 100n;

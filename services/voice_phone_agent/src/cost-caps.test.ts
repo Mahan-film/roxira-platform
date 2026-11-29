@@ -31,8 +31,8 @@ test('pricing config contains required primary-check flags and notes', () => {
   const scalePlan = config.platform_plans.livekit_cloud_scale;
   assert.ok(scalePlan);
   assert.equal(scalePlan.monthly_fee_usd_cents, 50000); // $500/mo
-  assert.equal(scalePlan.agent_minute_usd_cents, 1.0); // $0.01/agent-min
-  assert.equal(scalePlan.observability_minute_usd_cents, 1.0); // $0.01/obs-min
+  assert.equal(scalePlan.agent_minute_usd_cents, 1); // $0.01/agent-min
+  assert.equal(scalePlan.observability_minute_usd_cents, 1); // $0.01/obs-min
   assert.equal(scalePlan.minimum_duration_seconds, 10); // 10s minimum
   assert.equal(scalePlan.verified, false); // requires primary check
   assert.ok(scalePlan.source);
