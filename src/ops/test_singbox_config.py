@@ -16,9 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "scripts/ops/ci_box/proxy"
-spec = importlib.util.spec_from_file_location("singbox_config", DIR / "singbox_config.py")
-sbc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sbc)
+sbc = None
+
 
 UUID = "00000000-0000-4000-8000-0000000000aa"
 PBK = "Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm8"
@@ -28,34 +27,46 @@ HY2 = {"server": "hy.example.invalid", "server_ports": ["20000:30000"], "hop_int
        "tls": {"enabled": True, "server_name": "hy.example.invalid"}}
 
 
-def xray(ob: dict) -> dict:
+def _xray(ob: dict) -> dict:
     return {"inbounds": [{"tag": "http", "listen": "127.0.0.1", "port": 10809, "protocol": "http"}],
             "outbounds": [ob, {"protocol": "freedom", "tag": "direct"}],
             "dns": {"servers": ["https://1.1.1.1/dns-query"]}}
 
 
-VLESS_REALITY = xray({"protocol": "vless", "tag": "proxy",
-                      "settings": {"vnext": [{"address": HOST, "port": 443, "users": [
-                          {"id": UUID, "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
-                      "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {
-                          "serverName": "sni.example.invalid", "fingerprint": "chrome", "publicKey": PBK,
-                          "shortId": "ab12"}}})
-VMESS_WS = xray({"protocol": "vmess", "settings": {"vnext": [{"address": HOST, "port": 8443, "users": [
-                     {"id": UUID, "alterId": 0, "security": "auto"}]}]},
-                 "streamSettings": {"network": "ws", "security": "tls",
-                                    "tlsSettings": {"serverName": HOST, "fingerprint": "chrome"},
-                                    "wsSettings": {"path": "/p", "headers": {"Host": HOST}}}})
-TROJAN_GRPC = xray({"protocol": "trojan", "settings": {"servers": [{"address": HOST, "port": 443,
-                                                                    "password": "trojan-fake"}]},
-                    "streamSettings": {"network": "grpc", "security": "tls",
-                                       "tlsSettings": {"serverName": HOST},
-                                       "grpcSettings": {"serviceName": "svc"}}})
-SS = xray({"protocol": "shadowsocks", "settings": {"servers": [
-    {"address": HOST, "port": 8388, "method": "aes-128-gcm", "password": "fake" + "-ss-pass"}]}})
+VLESS_REALITY: dict = {}
+VMESS_WS: dict = {}
+TROJAN_GRPC: dict = {}
+SS: dict = {}
 
 
-def built(x: dict = VLESS_REALITY) -> dict:
-    return sbc.build(x, dict(HY2), [".example-local"], 10809, 10808, (10820, 10821), 9095, "s3cret-fake")
+def setUpModule():
+    global sbc, VLESS_REALITY, VMESS_WS, TROJAN_GRPC, SS
+    spec = importlib.util.spec_from_file_location("singbox_config", DIR / "singbox_config.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sbc = mod
+    VLESS_REALITY = _xray({"protocol": "vless", "tag": "proxy",
+                           "settings": {"vnext": [{"address": HOST, "port": 443, "users": [
+                               {"id": UUID, "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+                           "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {
+                               "serverName": "sni.example.invalid", "fingerprint": "chrome", "publicKey": PBK,
+                               "shortId": "ab12"}}})
+    VMESS_WS = _xray({"protocol": "vmess", "settings": {"vnext": [{"address": HOST, "port": 8443, "users": [
+                          {"id": UUID, "alterId": 0, "security": "auto"}]}]},
+                      "streamSettings": {"network": "ws", "security": "tls",
+                                         "tlsSettings": {"serverName": HOST, "fingerprint": "chrome"},
+                                         "wsSettings": {"path": "/p", "headers": {"Host": HOST}}}})
+    TROJAN_GRPC = _xray({"protocol": "trojan", "settings": {"servers": [{"address": HOST, "port": 443,
+                                                                         "password": "trojan-fake"}]},
+                         "streamSettings": {"network": "grpc", "security": "tls",
+                                            "tlsSettings": {"serverName": HOST},
+                                            "grpcSettings": {"serviceName": "svc"}}})
+    SS = _xray({"protocol": "shadowsocks", "settings": {"servers": [
+        {"address": HOST, "port": 8388, "method": "aes-128-gcm", "password": "fake" + "-ss-pass"}]}})
+
+
+def built(x: dict | None = None) -> dict:
+    return sbc.build(VLESS_REALITY if x is None else x, dict(HY2), [".example-local"], 10809, 10808, (10820, 10821), 9095, "s3cret-fake")
 
 
 class Convert(unittest.TestCase):
