@@ -97,6 +97,28 @@ but only while no job runs on the box (otherwise it says so; re-run the script w
 - **Pre-mint** (`ahead` per slot in `~/.config/roxira-jit/jit_pool.toml`, 0..4; the example sets 1): the controller keeps `live launchers + ahead` runners registered. A launcher that finishes a job claims the next config at once instead of waiting for the next tick plus container start (35-70 s per job with one slot and no spare). A spooled config is not stale until `spool_max_age_s` (3600 s).
 - Measured before this change (2026-11-23, auto mode, all agent PR CI on the box): 1 light slot ran about 55 jobs/h; 203 light jobs were queued.
 
+## Registry pulls through the local proxy (B1)
+
+The runner's rootless dockerd lives in its own network namespace (rootlesskit, slirp4netns with
+`--disable-host-loopback`), so it cannot reach the host proxy on loopback, and without a proxy it
+pulls direct. `public.ecr.aws` (the box image registry, see `scripts/ci/pick_runner.sh`) is blocked
+direct from this network, so box CI pulls failed (#965, 2026-11-28). Enabling host loopback would
+let CI jobs reach every host-loopback service, so instead a proxy-only relay is used:
+
+- `roxira-docker-proxy-host.service` (user runner): UNIX socket in the runner runtime dir (0600)
+  to the local proxy port.
+- `roxira-docker-proxy-ns.service` (user runner, bound to `docker.service`):
+  `jit_pool/docker_proxy_ns.sh` enters the rootlesskit user + network namespace (no mount
+  namespace) and listens on that netns loopback only, forwarding to the socket.
+- `docker.service.d/roxira-proxy.conf`: `HTTP(S)_PROXY` = the relay, `NO_PROXY=localhost,127.0.0.1,::1`.
+
+Install, owner, one line at a time: `sudo bash scripts/ops/ci_box/12_root_runner_docker_proxy.sh --check`
+(read-only), then `--dry-run`, then without a flag. The apply restarts the runner dockerd (refused
+while a CI job runs; idle light runner containers restart by themselves) and ends with a
+`docker pull` of the box CI images through the daemon. Revert: the same script with `--revert`.
+After it passes, post `runner registry pulls OK` on #965 with the output; `CI_RUNNER_MODE` goes back
+to `main` only after that (main hub).
+
 ## Revert
 
 1. `gh variable set CI_RUNNER_MODE -b hosted -R Mahan-film/roxira-platform` (CI is hosted again at once).
