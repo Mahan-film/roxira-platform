@@ -2,8 +2,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 import { disableTenantRls, enableTenantRls } from './data/tenant-rls';
 
 /** Gapless document sequence counters per tenant, doc type, channel, fiscal year, and series (T321 / R31). */
-export class CreateDocumentCounters1789900028000 implements MigrationInterface {
-  name = 'CreateDocumentCounters1789900028000';
+export class CreateDocumentCounters1789900062000 implements MigrationInterface {
+  name = 'CreateDocumentCounters1789900062000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`CREATE TABLE IF NOT EXISTS "fin_document_counters" (
