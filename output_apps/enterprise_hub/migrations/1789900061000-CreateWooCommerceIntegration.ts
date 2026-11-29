@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class CreateWooCommerceIntegration1789900031000 implements MigrationInterface {
-  name = 'CreateWooCommerceIntegration1789900031000';
+export class CreateWooCommerceIntegration1789900061000 implements MigrationInterface {
+  name = 'CreateWooCommerceIntegration1789900061000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     // 1. Create woocommerce_configs table

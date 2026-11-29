@@ -45,6 +45,7 @@ import { ReceiptBotModule } from './modules/integrations/receipt_bot/receipt-bot
 import { OnboardingModule } from './modules/onboarding/onboarding.module';
 import { SearchModule } from './modules/search/search.module';
 import { FeatureFlagsModule } from './modules/feature_flags/feature-flags.module';
+import { OpsErrorsModule } from './modules/ops_errors/ops-errors.module';
 import { WooCommerceModule } from './modules/integrations/woocommerce/woocommerce.module';
 
 const ENV_FILES = [path.resolve('/opt/roxira_platform/.env'), path.resolve(process.cwd(), '.env')].filter(
@@ -88,8 +89,9 @@ const ENV_FILES = [path.resolve('/opt/roxira_platform/.env'), path.resolve(proce
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         connection: {
-          host: config.get<string>('REDIS_HOST', '127.0.0.1'),
-          port: config.get<number>('REDIS_PORT', 6379),
+          host: config.get<string>('REDIS_QUEUE_HOST') || config.get<string>('REDIS_HOST', '127.0.0.1'),
+          port: Number(config.get<number | string>('REDIS_QUEUE_PORT')) || Number(config.get<number | string>('REDIS_PORT', 6379)) || 6379,
+          db: Number(config.get<number | string>('REDIS_QUEUE_DB', 0)) || 0,
         },
       }),
     }),
@@ -130,6 +132,7 @@ const ENV_FILES = [path.resolve('/opt/roxira_platform/.env'), path.resolve(proce
     OnboardingModule,
     SearchModule,
     FeatureFlagsModule,
+    OpsErrorsModule,
     WooCommerceModule,
   ],
 })
