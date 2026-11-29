@@ -14,11 +14,14 @@ import {
   InMemoryRefreshTokenRepository,
 } from '../../../test/support/in-memory-auth';
 import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
   FORGOT_GENERIC_RESPONSE,
   LOGIN_GENERIC_ERROR,
   LOGIN_RATE_LIMIT_ERROR,
   RESET_INVALID_ERROR,
   SIGNUP_UNAVAILABLE_ERROR,
+  TERMS_VERSION_MISMATCH_ERROR,
 } from '../constants/password-auth.constants';
 import { SignupDto } from '../dto/password-auth.dto';
 import { UserEntity } from '../entities/user.entity';
@@ -115,22 +118,40 @@ describe('PasswordAuthService.signup', () => {
     await expect(signup(service, { email: 'not-an-email' })).rejects.toThrow(/Email format/);
   });
 
-  it('requires terms acceptance and stores accepted versions and timestamps per user', async () => {
+  it('requires terms acceptance, rejects mismatched client versions, and stores server versions per user', async () => {
     const { service, repo } = setup();
     await expect(signup(service, { acceptTerms: false })).rejects.toThrow(/accept the terms/i);
     await expect(
       service.signup({ email: 'jane@example.com', password: PW } as SignupDto, IP),
     ).rejects.toThrow(/accept the terms/i);
 
+    await expect(
+      signup(service, {
+        username: 'jane',
+        acceptTerms: true,
+        termsVersion: 'spoofed-v0',
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+      }),
+    ).rejects.toThrow(TERMS_VERSION_MISMATCH_ERROR);
+    await expect(
+      signup(service, {
+        username: 'jane',
+        acceptTerms: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: 'spoofed-p0',
+      }),
+    ).rejects.toThrow(TERMS_VERSION_MISMATCH_ERROR);
+    expect(repo.users.size).toBe(0);
+
     await signup(service, {
       username: 'jane',
       acceptTerms: true,
-      termsVersion: '2026-11-24-v1',
-      privacyVersion: '2026-11-24-p1',
+      termsVersion: CURRENT_TERMS_VERSION,
+      privacyVersion: CURRENT_PRIVACY_VERSION,
     });
     const user = [...repo.users.values()][0];
-    expect(user.termsAcceptedVersion).toBe('2026-11-24-v1');
-    expect(user.privacyAcceptedVersion).toBe('2026-11-24-p1');
+    expect(user.termsAcceptedVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(user.privacyAcceptedVersion).toBe(CURRENT_PRIVACY_VERSION);
     expect(user.termsAcceptedAt).toBeInstanceOf(Date);
     expect(user.privacyAcceptedAt).toBeInstanceOf(Date);
   });

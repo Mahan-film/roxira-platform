@@ -31,6 +31,7 @@ import {
   SIGNUP_LIMIT_REDIS_PREFIX,
   SIGNUP_UNAVAILABLE_ERROR,
   TERMS_ACCEPTANCE_REQUIRED_ERROR,
+  TERMS_VERSION_MISMATCH_ERROR,
   UiLocale,
 } from '../constants/password-auth.constants';
 import { REDIS_CLIENT } from '../constants/auth.constants';
@@ -159,10 +160,17 @@ export class PasswordAuthService {
       throw new ConflictException(SIGNUP_UNAVAILABLE_ERROR);
     }
 
+    const suppliedTermsVersion = dto.termsVersion?.trim();
+    if (suppliedTermsVersion && suppliedTermsVersion !== CURRENT_TERMS_VERSION) {
+      throw new BadRequestException(TERMS_VERSION_MISMATCH_ERROR);
+    }
+    const suppliedPrivacyVersion = dto.privacyVersion?.trim();
+    if (suppliedPrivacyVersion && suppliedPrivacyVersion !== CURRENT_PRIVACY_VERSION) {
+      throw new BadRequestException(TERMS_VERSION_MISMATCH_ERROR);
+    }
+
     const passwordHash = await hashPassword(dto.password);
     const acceptedAt = new Date();
-    const termsAcceptedVersion = dto.termsVersion?.trim() || CURRENT_TERMS_VERSION;
-    const privacyAcceptedVersion = dto.privacyVersion?.trim() || CURRENT_PRIVACY_VERSION;
     let user: UserEntity;
     try {
       user = await this.authRepository.create({
@@ -175,9 +183,9 @@ export class PasswordAuthService {
         passwordUpdatedAt: acceptedAt,
         serviceDomain: AuthServiceDomain.ROXIRA,
         lastLoginAt: acceptedAt,
-        termsAcceptedVersion,
+        termsAcceptedVersion: CURRENT_TERMS_VERSION,
         termsAcceptedAt: acceptedAt,
-        privacyAcceptedVersion,
+        privacyAcceptedVersion: CURRENT_PRIVACY_VERSION,
         privacyAcceptedAt: acceptedAt,
       });
     } catch (error) {
