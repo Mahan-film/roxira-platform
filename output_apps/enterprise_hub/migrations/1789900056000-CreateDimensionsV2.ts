@@ -7,13 +7,14 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * 3. Create fin_dimension_rules table for required-dimension rules with FORCE RLS.
  * 4. Create fin_dimension_label_history table for effective-dated dimension renaming with FORCE RLS.
  */
-export class CreateDimensionsV21789900038000 implements MigrationInterface {
-  name = 'CreateDimensionsV21789900038000';
+export class CreateDimensionsV21789900056000 implements MigrationInterface {
+  name = 'CreateDimensionsV21789900056000';
 
   public async up(q: QueryRunner): Promise<void> {
     const tenantMatch = `"tenant_id" = nullif(current_setting('app.tenant_id', true), '')::uuid`;
 
-    // 1. Expand fin_dimensions kind constraint
+    // 1. Expand fin_dimensions kind column & constraint
+    await q.query(`ALTER TABLE "fin_dimensions" ALTER COLUMN "kind" TYPE character varying(32)`);
     await q.query(`ALTER TABLE "fin_dimensions" DROP CONSTRAINT IF EXISTS "CHK_fin_dimensions_kind"`);
     await q.query(
       `ALTER TABLE "fin_dimensions" ADD CONSTRAINT "CHK_fin_dimensions_kind" CHECK ("kind" ~ '^[A-Z0-9_]{2,32}$')`,
@@ -84,6 +85,22 @@ export class CreateDimensionsV21789900038000 implements MigrationInterface {
     if (newKindCount > 0) {
       throw new Error(
         `Cannot revert CreateDimensionsV2: ${newKindCount} fin_dimensions rows use v2 kinds. Migrate or remove them before rollback.`,
+      );
+    }
+    const [{ count: ruleCount }] = (await q.query(
+      `SELECT count(*)::int AS count FROM "fin_dimension_rules"`,
+    )) as Array<{ count: number }>;
+    if (ruleCount > 0) {
+      throw new Error(
+        `Cannot revert CreateDimensionsV2: ${ruleCount} fin_dimension_rules rows exist. Remove them before rollback.`,
+      );
+    }
+    const [{ count: historyCount }] = (await q.query(
+      `SELECT count(*)::int AS count FROM "fin_dimension_label_history"`,
+    )) as Array<{ count: number }>;
+    if (historyCount > 0) {
+      throw new Error(
+        `Cannot revert CreateDimensionsV2: ${historyCount} fin_dimension_label_history rows exist. Remove them before rollback.`,
       );
     }
 
