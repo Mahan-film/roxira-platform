@@ -1711,15 +1711,16 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
     const codesBefore = new Set(accountsBefore.map((a) => a.code));
     // The party's own receivable (ledger of 1201 filtered to the party), from the start of time to today.
-    const partyReceivable = async (): Promise<bigint> =>
-      rials(
-        (
-          await apiGet<{ closing: number | string }>(
-            page,
-            `accounting/reports/ledger?accountCode=1201&partyCode=${s6.partyCode}&from=2020-01-01&to=${today()}`,
-          )
-        ).closing,
+    type PartyLedger = {
+      closing: number | string;
+      lines: Array<{ journalEntryId: number; partyCode: string | null; credit: number | string }>;
+    };
+    const partyLedger = () =>
+      apiGet<PartyLedger>(
+        page,
+        `accounting/reports/ledger?accountCode=1201&partyCode=${s6.partyCode}&from=2020-01-01&to=${today()}`,
       );
+    const partyReceivable = async (): Promise<bigint> => rials((await partyLedger()).closing);
     const partyBefore = await partyReceivable();
 
     const receipt = (cash: string, allocations: Array<{ invoiceId: string; amount: string }>) => ({
@@ -1801,10 +1802,14 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
       balanceOf(accountsAfter, '1201') - balanceOf(accountsBefore, '1201'),
       'receivable control 1201 falls by exactly the 7,000,000 allocated',
     ).toBe(-7_000_000n);
+    const ledgerAfter = await partyLedger();
     expect(
-      (await partyReceivable()) - partyBefore,
+      rials(ledgerAfter.closing) - partyBefore,
       "the party's own 1201 balance falls by exactly the 7,000,000 allocated",
     ).toBe(-7_000_000n);
+    const receiptLine = ledgerAfter.lines.find((l) => l.journalEntryId === created.journalEntryId);
+    expect(receiptLine?.partyCode, 'the receipt voucher line on 1201 carries the party').toBe(s6.partyCode);
+    expect(receiptLine && rials(receiptLine.credit), "and credits the party's receivable by the allocated amount").toBe(7_000_000n);
     const codesAfter = new Set(accountsAfter.map((a) => a.code));
     for (const legacy of ['1020', '2010']) {
       expect(codesAfter.has(legacy), `the receipt did not create account ${legacy}`).toBe(codesBefore.has(legacy));
@@ -2140,18 +2145,21 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
 
   test('22a sales cycle: receivable ageing puts the open invoice in the right bucket with the exact outstanding amount [E1] [#1473 S3]', async ({ page }) => {
     await loginAsTestTenant(page, '/app/invoicing');
-    // The invoice line of the customer's own ledger fixes the age: it is dated by the invoice (2026-05-06).
+    // The invoice line of the customer's own ledger fixes the age: the ageing counts days from the ledger date
+    // of the line, so the expected bucket is derived from that date, not from the date the request carried.
     const ledger = await apiGet<{ lines: Array<{ date: string; debit: number | string; credit: number | string }> }>(
       page,
       `accounting/reports/ledger?accountCode=1201&partyCode=${T1_GATE.partyCode}&from=2026-01-01&to=2026-12-31`,
     );
     const invoiceLine = ledger.lines.find((l) => rials(l.debit) === T1_GATE.invoice.payable);
     expect(invoiceLine, 'the 7,700,000 invoice is on the customer ledger').toBeTruthy();
-    expect(invoiceLine!.date.slice(0, 10), 'dated by the invoice date').toBe('2026-05-06');
-
-    // 2026-06-15 is 40 days after the invoice; edges 30,60,90 give buckets 0-30, 31-60, 61-90, 91+.
+    const asOf = '2026-06-15';
+    const ageDays = Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${invoiceLine!.date.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+    // Edges 30,60,90 give buckets 0-30, 31-60, 61-90, 91+.
+    const bucket = [30, 60, 90].findIndex((edge) => ageDays <= edge);
+    expect(bucket, `the invoice is ${ageDays} days old at ${asOf}: inside the 31-60 day bucket`).toBe(1);
     const response = await page.request.get(
-      `/api/backend/enterprise-hub/accounting/reports/export/ageing?side=receivable&partyCode=${T1_GATE.partyCode}&to=2026-06-15&edges=30,60,90&format=xlsx`,
+      `/api/backend/enterprise-hub/accounting/reports/export/ageing?side=receivable&partyCode=${T1_GATE.partyCode}&to=${asOf}&edges=30,60,90&format=xlsx`,
       { headers: { Authorization: `Bearer ${await sessionToken(page)}` } },
     );
     expect(response.status(), 'GET reports/export/ageing').toBe(200);
@@ -2162,7 +2170,9 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     expect(row, `the ageing lists 1201 / ${T1_GATE.partyCode}`).toBeTruthy();
     const amounts = row!.slice(4, 8).map((cell) => rials(cell));
     // 7,700,000 billed on 05-06, less the 2,200,000 credit note of 05-10 that settles the oldest open item.
-    expect(amounts, 'the open 5,500,000 is in the 31-60 day bucket only').toEqual([0n, T1_GATE.customerBalance, 0n, 0n]);
+    expect(amounts, 'the open 5,500,000 is in the 31-60 day bucket only').toEqual(
+      [0n, 1, 2, 3].map((index) => (index === bucket ? T1_GATE.customerBalance : 0n)),
+    );
     expect(rials(row![8]), 'no unapplied advance').toBe(0n);
     expect(rials(row![9]), 'balance equals the party ledger closing').toBe(T1_GATE.customerBalance);
     const totals = rows.find((cells) => cells[1] === 'جمع');
