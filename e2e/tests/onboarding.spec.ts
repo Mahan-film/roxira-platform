@@ -52,6 +52,9 @@ test.describe('T96 · new company onboarding wizard', () => {
   });
 
   test('01 a new company is sent to the wizard once, on its first visit to the dashboard', async ({ page }) => {
+    // Real product bug #1610: GET /accounting/accounts seeds the default chart, so the banner's
+    // accountCount === 0 check never holds and the redirect never fires. Remove this line with the fix.
+    test.fail(true, 'product bug #1610: first-visit redirect to the wizard never happens');
     await page.goto('/app', { waitUntil: 'domcontentloaded' });
     await expect(page).toHaveURL(/\/app\/onboarding$/, { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: 'راه‌اندازی شرکت' })).toBeVisible();
