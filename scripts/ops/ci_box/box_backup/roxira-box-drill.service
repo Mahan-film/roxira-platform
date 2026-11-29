@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly restore drill of the box backup (scratch dir only, B6)
+After=roxira-box-backup.service
+OnFailure=roxira-box-drill-notify.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/lib/roxira-box-backup/restore_drill.sh --sample 1000
+TimeoutStartSec=1h
+Nice=15
+IOSchedulingClass=idle

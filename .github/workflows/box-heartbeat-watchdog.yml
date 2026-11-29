@@ -1,0 +1,49 @@
+name: Box heartbeat dead-man switch
+
+on:
+  schedule:
+    # Every 30 minutes on GitHub-hosted runner (survives box/proxy outage).
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Evaluate CI_BOX_HEARTBEAT and print decision without commenting on #965"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  watchdog:
+    name: Check CI_BOX_HEARTBEAT on ubuntu-slim
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout watchdog script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/check_box_heartbeat.py
+          sparse-checkout-cone-mode: false
+
+      - name: Dry-run heartbeat decision
+        env:
+          CI_BOX_HEARTBEAT: ${{ vars.CI_BOX_HEARTBEAT }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/ci/check_box_heartbeat.py --dry-run --json
+
+      - name: Update #965 alert status
+        if: >-
+          github.repository == 'Mahan-film/roxira-platform' &&
+          (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
+        env:
+          CI_BOX_HEARTBEAT: ${{ vars.CI_BOX_HEARTBEAT }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/ci/check_box_heartbeat.py --json
