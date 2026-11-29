@@ -67,7 +67,7 @@ def split_answer_into_claims(
     segments: list[str] = []
     for line in raw_lines:
         line = re.sub(r"^(?:[-*•]|\d+[.)]|[۰-۹]+[.)])\s+", "", line)
-        parts = re.split(r"(?<=[.!؟?؛۔])\s+", line)
+        parts = re.split(r"(?<=[.!؟؛۔])\s+", line)
         for part in parts:
             restored = part.replace("<DOT>", ".").strip()
             if len(restored) < min_chars:
@@ -80,7 +80,7 @@ def split_answer_into_claims(
 
 def lexical_overlap_score(premise: str, hypothesis: str) -> float:
     """Deterministic offline token-containment heuristic for dry-run smoke checks."""
-    p_tokens = set(normalize_persian(premise).lower().split())
+    p_tokens = {t for t in normalize_persian(premise).lower().split() if len(t) > 1}
     h_tokens = [t for t in normalize_persian(hypothesis).lower().split() if len(t) > 1]
     if not h_tokens or not p_tokens:
         return 0.0
@@ -154,6 +154,60 @@ class OnnxNliScorer:
             else:
                 out["neutral"] = float(p)
         return out
+
+
+class OnnxCosineScorer:
+    """Lazy-loaded INT8 ONNX embedding cosine scorer for paraphrase fallback (no import-time side effects)."""
+
+    def __init__(self, model_dir: Path, intra_op_threads: int = 4, max_length: int = 512):
+        self.model_dir = Path(model_dir)
+        self.intra_op_threads = intra_op_threads
+        self.max_length = max_length
+        self._session = None
+        self._tokenizer = None
+
+    def _ensure_loaded(self) -> None:
+        if self._session is not None:
+            return
+        if not self.model_dir.is_dir():
+            raise FileNotFoundError(f"ONNX cosine model dir not found: {self.model_dir}")
+        import onnxruntime as ort  # type: ignore[import-not-found]
+        from transformers import AutoTokenizer  # type: ignore[import-not-found]
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = self.intra_op_threads
+        model_file = self.model_dir / "model_quantized.onnx"
+        if not model_file.is_file():
+            model_file = self.model_dir / "model.onnx"
+        self._session = ort.InferenceSession(
+            str(model_file), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir))
+
+    def _embed(self, text: str) -> list[float]:
+        import math
+
+        self._ensure_loaded()
+        assert self._tokenizer is not None and self._session is not None
+        encoded = self._tokenizer(
+            text,
+            truncation=True,
+            max_length=self.max_length,
+            return_tensors="np",
+        )
+        valid_names = {i.name for i in self._session.get_inputs()}
+        inputs = {k: v for k, v in encoded.items() if k in valid_names}
+        hidden = self._session.run(None, inputs)[0]
+        row = hidden[0][0] if hasattr(hidden[0][0], "__len__") else hidden[0]
+        vec = [float(x) for x in row]
+        norm = math.sqrt(sum(x * x for x in vec))
+        return [x / norm for x in vec] if norm > 0 else vec
+
+    def __call__(self, premise: str, hypothesis: str) -> float:
+        e1 = self._embed(premise)
+        e2 = self._embed(hypothesis)
+        dot = sum(a * b for a, b in zip(e1, e2, strict=False))
+        return max(0.0, min(1.0, float(dot)))
 
 
 def score_claim_against_chunks(
@@ -352,6 +406,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--labeled-claims", type=Path, help="JSONL file with {premise, claim, label}")
     parser.add_argument("--nightly-report", type=Path, help="Nightly eval JSON report to update")
     parser.add_argument("--onnx-model-dir", type=Path, help="Path to local INT8 ONNX NLI model")
+    parser.add_argument(
+        "--cosine-model-dir",
+        type=Path,
+        help="Path to local INT8 ONNX cosine fallback model (e.g. BAAI/bge-m3)",
+    )
     parser.add_argument("--calibrate", action="store_true", help="Run threshold calibration sweep")
     parser.add_argument("--dry-run", action="store_true", help="Use offline heuristic scorer (no model)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
@@ -369,7 +428,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         nli_scorer = default_dry_run_nli_scorer
 
-    cosine_scorer: CosineScorer = lexical_overlap_score
+    if args.cosine_model_dir and not args.dry_run:
+        cosine_scorer: CosineScorer = OnnxCosineScorer(
+            args.cosine_model_dir,
+            intra_op_threads=int(cfg["nli_model"].get("intra_op_threads", 4)),
+            max_length=int(cfg["nli_model"].get("max_length", 512)),
+        )
+    else:
+        cosine_scorer = lexical_overlap_score
 
     summary: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),

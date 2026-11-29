@@ -174,5 +174,31 @@ class TestNliFaithfulnessAudit(unittest.TestCase):
             self.assertEqual(updated["nli_faithfulness"]["answers_audited"], 1)
 
 
+    def test_onnx_cosine_scorer_with_mocked_session(self):
+        mod = _load_module("nli_faithfulness_audit", SCRIPT_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            scorer = mod.OnnxCosineScorer(Path(td))
+
+            class FakeSession:
+                def get_inputs(self):
+                    return [type("Inp", (), {"name": "input_ids"})()]
+
+                def run(self, _, inputs):
+                    val = float(inputs["input_ids"][0][0])
+                    return [[[[val, 1.0 - val * 0.1]]]]
+
+            class FakeTok:
+                def __call__(self, text, **_kwargs):
+                    code = 1 if "ماده" in text else 2
+                    return {"input_ids": [[code]]}
+
+            scorer._session = FakeSession()
+            scorer._tokenizer = FakeTok()
+            same = scorer("ماده ۱۰", "ماده ۱۰")
+            diff = scorer("ماده ۱۰", "قرارداد")
+            self.assertGreater(same, 0.99)
+            self.assertGreater(same, diff)
+
+
 if __name__ == "__main__":
     unittest.main()

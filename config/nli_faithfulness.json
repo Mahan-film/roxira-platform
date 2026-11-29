@@ -24,7 +24,7 @@
   },
   "calibration_dataset": {
     "name": "FarsTail",
-    "license": "check_before_box_run",
+    "license": "MIT",
     "verified": false,
     "target_hand_labeled_claims": 50
   },
