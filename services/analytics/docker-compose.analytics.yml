@@ -16,6 +16,10 @@ services:
     container_name: roxira_umami
     restart: unless-stopped
     init: true
+    mem_limit: 256m
+    mem_reservation: 128m
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=192
     env_file: ./generated/umami.env
     # The official image serves from / (Umami's BASE_PATH is build-time); nginx strips /umami (snippets/umami.conf).
     ports:
