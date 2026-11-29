@@ -287,13 +287,12 @@ export class AccountingPeriodService {
       }
     }
     if (period.state === AccountingPeriodState.ADJUSTMENT) {
-      const allowed = period.allowedRoles && period.allowedRoles.length > 0
-        ? period.allowedRoles
-        : ['chief-accountant', 'partner-advisor', 'auditor'];
+      // Fail closed (LESSONS 25): an adjustment period with no explicit allowedRoles denies all.
+      const allowed = period.allowedRoles ?? [];
       const role = actorRole?.trim();
       if (!role || !allowed.includes(role)) {
         throw new PeriodStateLockedException(
-          `Adjustment period ${period.code} requires an authorised role (${allowed.join(', ')}).`,
+          `Adjustment period ${period.code} requires an authorised role (${allowed.join(', ') || 'none configured'}).`,
         );
       }
     }

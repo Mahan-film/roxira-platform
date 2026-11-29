@@ -4,6 +4,7 @@ import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import { GL_CHAIN_GENESIS_HASH } from '../entities/gl-sequencer.entity';
 import { JournalEntryStatus } from '../enums/accounting.enum';
+import { AccountingRepository } from '../repositories/accounting.repository';
 
 export interface CanonicalChainLine {
   accountId: number;
@@ -139,19 +140,15 @@ export class JournalSequencerService {
       });
       const chainHash = JournalSequencerService.computeChainHash(prevHash, canonical);
 
-      const sealed: Array<{ id: number }> = await m.query(
-        `UPDATE "fin_journal_entries"
-            SET "gl_audit_number" = $1,
-                "prev_chain_hash" = $2,
-                "chain_hash" = $3,
-                "posted_at_utc" = $4
-          WHERE "id" = $5 AND "tenant_id" = $6 AND "chain_hash" IS NULL
-        RETURNING "id"`,
-        [nextNumber, prevHash, chainHash, postedAtIso, entryId, tenantId],
-      );
+      const sealed = await AccountingRepository.sealJournalEntry(m, tenantId, entryId, {
+        glAuditNumber: nextNumber,
+        prevChainHash: prevHash,
+        chainHash,
+        postedAtIso,
+      });
       // Already sealed or not ours: fail before the sequencer advances so no number is burned
       // and the chain head cannot fork.
-      if (sealed.length === 0) {
+      if (!sealed) {
         throw new ConflictException(`Journal entry ${entryId} is already sealed or not found.`);
       }
 
