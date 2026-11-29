@@ -819,7 +819,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
   };
 
   /** Raw call as the second tenant: returns status and parsed body without asserting. */
-  async function altCall(page: Page, method: 'GET' | 'POST' | 'PUT', route: string, data?: unknown) {
+  async function altCall(page: Page, method: 'GET' | 'POST' | 'PUT' | 'DELETE', route: string, data?: unknown) {
     const res = await page.request.fetch(`/api/backend/enterprise-hub/${route}`, {
       method,
       headers: altHeaders(),
@@ -1011,6 +1011,10 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     const current = await altApi<AltEntry>(page, 'GET', `accounting/journal-entries/${draft.id}`, undefined, 200);
     expect(current.status).toBe('DRAFT');
     expect(current.version).toBe(2);
+
+    // Leave no draft behind (a year close refuses while a draft exists): delete it.
+    const removed = await altCall(page, 'DELETE', `accounting/journal-entries/${draft.id}`);
+    expect(removed.status, `DELETE of a draft voucher: ${removed.text}`).toBe(204);
   });
 
   test('10d reversal nets to zero: the ledger returns to its state before the reversed voucher [#1473 S7]', async ({ page }) => {
@@ -1268,6 +1272,22 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     expect(await altBalances(page), 'the refused writes left the ledger untouched').toEqual(before);
     const rows = await altApi<Array<{ code: string; status: string }>>(page, 'GET', 'accounting/fixed-assets', undefined, 200);
     expect(rows.find((r) => r.code === 'FA-DAY-KEEP')?.status, 'the asset is still active').toBe('ACTIVE');
+  });
+
+  test('10i close checklist: the year has no draft or unbalanced voucher, so it is closeable [#1473, #1603]', async ({ page }) => {
+    expect(state.fiscalYearId).toBeGreaterThan(0);
+    const res = await page.request.get(
+      `/api/backend/enterprise-hub/accounting/fiscal-years/${state.fiscalYearId}/close-checklist`,
+      { headers: headers() },
+    );
+    const text = await res.text();
+    if (res.status() === 404) {
+      // The checklist route comes with PR #1603; skip until it is merged.
+      test.info().annotations.push({ type: 'skipped', description: 'close-checklist route not merged yet (#1603)' });
+      return;
+    }
+    expect(res.status(), `GET close-checklist: ${text}`).toBe(200);
+    expect((JSON.parse(text) as { closeable: boolean }).closeable, `close checklist: ${text}`).toBe(true);
   });
 
   test('11 period close: close fiscal year 1405 into 1406 and verify closing vouchers [T91+T102]', async ({ page }) => {
