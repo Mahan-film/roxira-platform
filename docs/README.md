@@ -7,10 +7,13 @@ Never read `repomix-output.xml`, `database_snapshots/`, `*.sql` or `*.tar.gz`.
 ## Start here
 | File | What it is |
 |---|---|
+| `bash scripts/dev/auto_handoff.sh` | **Start here, any tool.** Live facts (main, CI, PRs, merge queue, box, prod, domains via `scripts/dev/live_state.py`), top of STATE, newest journal entry |
+| [hub/SYSTEM_OVERVIEW.md](hub/SYSTEM_OVERVIEW.md) | One shared map: products, machines, accounts, how work flows |
 | [hub/HUB_START.md](hub/HUB_START.md) | Restart the hub on a new Claude account, Mac user or machine; hub memory copy in [hub/memory/](hub/memory/MEMORY.md) |
 | [TEAM_START.md](TEAM_START.md) | One page for a new colleague and their AI accounts |
-| [STATE.md](STATE.md) | Current state: what is live, what is open, what waits on the owner |
-| `ARCHITECTURE.md` | Architecture overview (may be added by another change; unverified on this branch) |
+| [STATE.md](STATE.md) | Current truth: rules, priorities, owner decisions, research winners, next steps (live numbers come from the script) |
+| [progress.md](progress.md) | Session journal, newest entry at the bottom |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture overview with diagrams |
 | [STRATEGY_NOW.md](STRATEGY_NOW.md) | The current strategy on one page, with links to sources |
 | [FACTORY.md](FACTORY.md) | Operating manual of the agent factory: task flow, lanes, review, merge, unblock |
 | [AI_HANDOFF.md](AI_HANDOFF.md) | How any assistant continues the project |

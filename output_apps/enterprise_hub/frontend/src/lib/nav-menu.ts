@@ -111,6 +111,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         module: "inventory",
         keywords: ["کاردکس", "گزارش انبار", "موجودی کالا", "نقطه سفارش", "کسری"],
       },
+      {
+        href: "/app/purchasing",
+        label: "چرخه خرید",
+        icon: "ShoppingBag",
+        module: "inventory",
+        keywords: ["purchasing", "سفارش خرید", "خرید", "رسید کالا", "فاکتور خرید", "سربار"],
+      },
     ],
   },
   {
@@ -269,6 +276,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["سود ناخالص", "حاشیه سود", "بهای تمام شده", "gross profit", "cogs"],
       },
       {
+        href: "/app/reports/purchases",
+        label: "گزارش خرید",
+        icon: "ShoppingCart",
+        module: "invoicing",
+        keywords: ["خرید", "تأمین‌کننده", "گزارش خرید", "purchases"],
+      },
+      {
         href: "/app/reports/cheques",
         label: "گزارش چک‌ها",
         icon: "Banknote",
@@ -347,7 +361,7 @@ export const QUICK_CREATE: QuickCreate[] = [
   },
   {
     id: "import-file",
-    label: "ورود فایل",
+    label: "ورود از اکسل",
     href: "/app/import",
     module: "data_import",
     action: "create",
