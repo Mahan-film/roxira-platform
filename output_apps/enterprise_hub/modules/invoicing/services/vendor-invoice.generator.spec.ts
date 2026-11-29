@@ -163,7 +163,10 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
     });
 
     it('executes atomic Postgres row-locked counter query in PostgresSequencerStore', async () => {
-      const mockManager = { query: jest.fn().mockResolvedValue([{ last_number: '42' }]) };
+      const mockManager = {
+        queryRunner: { data: { appTenantId: '11111111-1111-1111-1111-111111111111' } },
+        query: jest.fn().mockResolvedValue([{ last_number: '42' }]),
+      };
       const num = await new PostgresSequencerStore().nextNumber(
         { tenantId: '11111111-1111-1111-1111-111111111111', series: 'INV-2026' },
         mockManager,
@@ -173,6 +176,16 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
         expect.stringContaining('ON CONFLICT ("tenant_id", "document_type", "channel", "fiscal_year", "series")'),
         ['11111111-1111-1111-1111-111111111111', 'INVOICE', 'DEFAULT', 0, 'INV-2026'],
       );
+    });
+
+    it('rejects PostgresSequencerStore.nextNumber when TenantScope appTenantId is missing', async () => {
+      const mockManager = { query: jest.fn() };
+      await expect(
+        new PostgresSequencerStore().nextNumber(
+          { tenantId: '11111111-1111-1111-1111-111111111111', series: 'INV-2026' },
+          mockManager,
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -316,6 +329,7 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
     it('increments sequence atomically in Postgres using manager query', async () => {
       const pgStore = new PostgresSequencerStore();
       const mockManager = {
+        queryRunner: { data: { appTenantId: '11111111-1111-4111-8111-111111111111' } },
         query: jest.fn().mockResolvedValue([{ last_number: '42' }]),
       };
 
@@ -336,6 +350,7 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
       const pgSequencer = new GaplessNumberSequencer(pgStore);
       const pgGenerator = new VendorInvoiceGenerator(registry, pgSequencer);
       const mockManager = {
+        queryRunner: { data: { appTenantId: '11111111-1111-4111-8111-111111111111' } },
         query: jest.fn().mockResolvedValue([{ last_number: 10 }]),
       };
 

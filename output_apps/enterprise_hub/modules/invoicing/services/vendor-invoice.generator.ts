@@ -416,8 +416,8 @@ export class PostgresSequencerStore implements SequencerStore {
     }
     if (!manager?.query) throw new BadRequestException('EntityManager query runner required for Postgres sequencer.');
     const boundTenant = manager.queryRunner?.data?.appTenantId;
-    if (typeof boundTenant === 'string' && boundTenant !== k.tenantId) {
-      throw new BadRequestException('Tenant mismatch between active TenantScope and DocumentCounterKey.');
+    if (typeof boundTenant !== 'string' || boundTenant !== k.tenantId) {
+      throw new BadRequestException('Tenant mismatch: active TenantScope matching DocumentCounterKey.tenantId is required.');
     }
     // Ensure tenant session configuration is set for tenant-isolated table under FORCE RLS
     // tenant-scope-ok: sets app.tenant_id for FORCE RLS before atomic counter increment
@@ -613,6 +613,7 @@ export class VendorInvoiceGenerator {
 
     const lines: VendorInvoiceLineItem[] = request.items.map((item) => {
       const net = multiplyMinorByQuantity(item.unitPriceMinor, item.quantity);
+      // Half-up rounding to the nearest currency minor unit (e.g. 0.01 MYR/EUR or 1 IRR)
       const tax = treatment.isReverseCharge ? 0n : (net * BigInt(treatment.rateBps) + 5000n) / 10000n;
       const gross = net + tax;
 
@@ -645,6 +646,7 @@ export class VendorInvoiceGenerator {
       const rateScaled = BigInt(rateInt) * (10n ** BigInt(scale)) + BigInt(rateFrac || '0');
       const rateDenom = 10n ** BigInt(scale);
 
+      // Dimensional check: baseMinor = (totalTax / 10^srcDecimals) * rate * 10^baseDecimals = totalTax * (rateScaled / rateDenom) * 10^expDiff
       let taxInBase: bigint;
       if (expDiff >= 0) {
         const factor = 10n ** BigInt(expDiff);
@@ -710,7 +712,6 @@ export class VendorInvoiceGenerator {
     };
 
     const exp = getCurrencyExponent(doc.currency);
-    const factor = 10n ** BigInt(exp);
 
     const items: InvoiceItemDto[] = doc.lines.map((l) => {
       // Guard against IEEE 754 precision loss (> 2^53 - 1) for large currency amounts (e.g. IRR/IRT)
@@ -721,14 +722,7 @@ export class VendorInvoiceGenerator {
         );
       }
 
-      // Exact conversion into major unit numbers for CreateInvoiceDto wire format:
-      // For exp === 0 (e.g. IRR, IRT, JPY): direct safe integer, zero float division.
-      // For exp > 0 (e.g. MYR, EUR, USD): integer and fractional parts partitioned to eliminate float drift.
-      const intPart = l.unitPriceMinor / factor;
-      const fracPart = l.unitPriceMinor % factor;
-      const unitPrice = exp === 0
-        ? Number(intPart) // money-ok: exp === 0 means factor=1n so intPart equals unitPriceMinor, guarded <= 2^53 - 1
-        : Number(intPart) + Number(fracPart) / Number(factor); // money-ok: bounded fractional remainder conversion for wire DTO
+      const unitPrice = Number(minorToExactMajorString(l.unitPriceMinor, exp)); // money-ok: exact decimal string parsed for CreateInvoiceDto wire format, guarded <= 2^53 - 1
 
       return {
         description: l.description,
