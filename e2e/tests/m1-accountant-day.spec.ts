@@ -1,6 +1,7 @@
 import { test, expect, findSessionFile, SESSION_STORAGE_KEY } from '../app/fixtures';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as zlib from 'node:zlib';
 import type { Locator, Page } from '@playwright/test';
 import {
   allDayLines,
@@ -374,7 +375,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
 
   interface TrialBalance {
     balanced: boolean | null;
-    rows: Array<{ code: string; endingDebit: Money; endingCredit: Money }>;
+    rows: Array<{ code: string; openingDebit: Money; openingCredit: Money; endingDebit: Money; endingCredit: Money }>;
     totals: { endingDebit: Money; endingCredit: Money };
   }
   const trialBalance = (page: Page) =>
@@ -1628,5 +1629,455 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     }
     expect(debit1406, '1406 opening voucher debits equal credits').toBe(credit1406);
     expect(debit1406, '1406 opening voucher carries forward 1,093M Rials').toBe(1_093_000_000n);
+  });
+});
+
+// =============================================================================================
+// #1473 S11 (report PDF/XLSX figures) and S12 (VAT return against the ledger VAT accounts, VAT
+// return exports, e-invoice packet). A fresh tenant of its own, so the figures here are exact and
+// independent of the main tenant (closed year, step 12b) and of the other steps.
+// =============================================================================================
+
+const PERSIAN_DIGIT_CHARS = '۰۱۲۳۴۵۶۷۸۹';
+
+/** Text items of every page of a PDF, each item one drawn run (a number, a label, a code). */
+async function pdfTextItems(body: Buffer): Promise<string[]> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(body), verbosity: 0 }).promise;
+  const out: string[] = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const content = await (await doc.getPage(p)).getTextContent();
+    for (const item of content.items) if ('str' in item && item.str !== '') out.push(item.str);
+  }
+  return out;
+}
+
+/** A money item of the PDF: Persian digits with thousands separators. Whole rials only (null otherwise). */
+function pdfMoney(item: string): bigint | null {
+  if (!new RegExp(`^[${PERSIAN_DIGIT_CHARS}٬]+$`).test(item)) return null;
+  const ascii = [...item]
+    .filter((c) => c !== '٬')
+    .map((c) => PERSIAN_DIGIT_CHARS.indexOf(c))
+    .join('');
+  return BigInt(ascii);
+}
+
+const abs = (v: bigint) => (v < 0n ? -v : v);
+
+/** Money cells of a PDF, in drawing order. A negative amount is drawn in brackets; compare absolute values. */
+const pdfAmounts = (items: string[]) => items.map(pdfMoney).filter((v): v is bigint => v !== null);
+
+/** Amounts that follow the first item equal to `label`, up to the next non-money item. */
+function amountsAfterLabel(items: string[], label: string): bigint[] {
+  // The PDF turns half-spaces into spaces and mirrors brackets: compare labels without both.
+  const norm = (s: string) => s.replace(/[\u200c\s()]/g, '').normalize('NFC');
+  const at = items.findIndex((s) => norm(s) === norm(label));
+  expect(at, `the PDF has the label "${label}"`).toBeGreaterThanOrEqual(0);
+  const out: bigint[] = [];
+  for (let i = at + 1; i < items.length; i++) {
+    if (items[i] === '(' || items[i] === ')') continue;
+    const v = pdfMoney(items[i]);
+    if (v === null) break;
+    out.push(v);
+  }
+  return out;
+}
+
+/** Cell values of the first sheet of an XLSX (stored or deflated zip entries), as plain strings. */
+function xlsxSheetValues(body: Buffer): string[] {
+  const eocd = body.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  expect(eocd, 'XLSX has a zip end record').toBeGreaterThanOrEqual(0);
+  const count = body.readUInt16LE(eocd + 10);
+  let p = body.readUInt32LE(eocd + 16);
+  for (let i = 0; i < count; i++) {
+    const method = body.readUInt16LE(p + 10);
+    const size = body.readUInt32LE(p + 20);
+    const nameLen = body.readUInt16LE(p + 28);
+    const extraLen = body.readUInt16LE(p + 30);
+    const commentLen = body.readUInt16LE(p + 32);
+    const localAt = body.readUInt32LE(p + 42);
+    const name = body.subarray(p + 46, p + 46 + nameLen).toString('utf8');
+    p += 46 + nameLen + extraLen + commentLen;
+    if (name !== 'xl/worksheets/sheet1.xml') continue;
+    const dataAt = localAt + 30 + body.readUInt16LE(localAt + 26) + body.readUInt16LE(localAt + 28);
+    const raw = body.subarray(dataAt, dataAt + size);
+    const xml = (method === 8 ? zlib.inflateRawSync(raw) : raw).toString('utf8');
+    return [...xml.matchAll(/<(?:v|t[^>]*)>([^<]*)<\/(?:v|t)>/g)].map((m) => m[1]);
+  }
+  throw new Error('xl/worksheets/sheet1.xml not found in the XLSX');
+}
+
+/** Numeric XLSX cells as whole rials (absolute). */
+const xlsxAmounts = (body: Buffer) =>
+  xlsxSheetValues(body)
+    .filter((v) => /^-?\d+(\.\d+)?$/.test(v))
+    .map((v) => {
+      const [whole, frac = ''] = v.replace('-', '').split('.');
+      expect(frac.replace(/0/g, ''), `XLSX amount ${v} is whole rials`).toBe('');
+      return BigInt(whole);
+    });
+
+test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.use({ sessionKind: 'accountant' });
+
+  const x = { token: '', fiscalYearId: 0, saleInvoiceId: '', vatQuarter: 0 };
+  const FY = FISCAL_YEAR_1405;
+
+  test.beforeEach(async ({ baseURL }, testInfo) => {
+    const host = baseURL ? new URL(baseURL).hostname : '';
+    testInfo.skip(
+      !['127.0.0.1', 'localhost'].includes(host) && process.env.M1_E2E_ALLOW_REMOTE !== '1',
+      `this gate writes data; refusing ${baseURL ?? 'no baseURL'} (set E2E_BASE_URL to the local sandbox)`,
+    );
+  });
+
+  const url = (route: string) => `/api/backend/enterprise-hub/${route}`;
+  const auth = () => {
+    expect(x.token, 'step 30 signed up the tenant').toBeTruthy();
+    return { Authorization: `Bearer ${x.token}` };
+  };
+  async function get<T>(page: Page, route: string): Promise<T> {
+    const res = await page.request.get(url(route), { headers: auth() });
+    const text = await res.text();
+    expect(res.status(), `GET ${route}: ${text.slice(0, 300)}`).toBe(200);
+    return JSON.parse(text) as T;
+  }
+  async function send<T>(page: Page, method: 'POST' | 'PUT' | 'PATCH', route: string, data: unknown, status: number): Promise<T> {
+    const res = await page.request.fetch(url(route), { method, headers: auth(), data });
+    const text = await res.text();
+    expect(res.status(), `${method} ${route}: ${text.slice(0, 300)}`).toBe(status);
+    return (text ? JSON.parse(text) : null) as T;
+  }
+  async function download(page: Page, route: string, type: RegExp): Promise<Buffer> {
+    const res = await page.request.get(url(route), { headers: auth() });
+    expect(res.status(), `GET ${route}`).toBe(200);
+    expect(res.headers()['content-type'], `content type of ${route}`).toMatch(type);
+    return Buffer.from(await res.body());
+  }
+  const pdf = async (page: Page, route: string) => {
+    const body = await download(page, route, /application\/pdf/);
+    expect(body.subarray(0, 4).toString('latin1'), 'PDF header').toBe('%PDF');
+    return pdfTextItems(body);
+  };
+  const xlsx = async (page: Page, route: string) =>
+    xlsxAmounts(await download(page, route, /spreadsheetml\.sheet/));
+  const q = () => `fiscalYearId=${x.fiscalYearId}`;
+  const money = (v: number | string) => rials(v);
+
+  async function postVoucherX(page: Page, v: Voucher) {
+    await send(
+      page,
+      'POST',
+      'accounting/journal-entries',
+      {
+        entryNumber: v.entryNumber,
+        date: `${v.date}T12:00:00.000Z`,
+        description: v.description,
+        lines: v.lines.map((l) => ({
+          accountCode: l.code,
+          debit: `${l.debit}.00`,
+          credit: `${l.credit}.00`,
+          ...(l.partyCode ? { partyCode: l.partyCode } : {}),
+        })),
+      },
+      201,
+    );
+  }
+
+  async function issuedAndPosted(page: Page, id: string): Promise<void> {
+    await expect
+      .poll(
+        async () => {
+          const inv = await get<{ journalEntryId: number | null; postingError: string | null }>(page, `invoicing/${id}`);
+          expect(inv.postingError, `invoice ${id} posting error`).toBeNull();
+          return inv.journalEntryId;
+        },
+        { message: `wait for the worker to post invoice ${id}`, timeout: 20_000, intervals: [250, 500, 1_000] },
+      )
+      .not.toBeNull();
+  }
+
+  test('30 fresh tenant with the sales and purchase flow: opening, sale, receipt, purchase [#1473 S11+S12]', async ({ page }) => {
+    const suffix = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const password = `${crypto.randomBytes(12).toString('base64url')}-Aa1`;
+    const orgName = `شرکت گزارش ${suffix}`;
+    const res = await page.request.post('/api/backend/auth/signup', {
+      data: {
+        email: `accountant_c_${suffix}@example.com`,
+        username: `accc_${suffix}`,
+        password,
+        displayName: 'Accountant Day C',
+        organizationName: orgName,
+      },
+    });
+    const text = await res.text();
+    expect(res.status(), `POST auth/signup: ${text.replace(password, '***')}`).toBe(201);
+    x.token = (JSON.parse(text) as { accessToken: string }).accessToken;
+    expect(x.token).toBeTruthy();
+
+    await send(page, 'POST', 'accounting/chart-templates/iran-trading/apply', {}, 200);
+    x.fiscalYearId = (await send<{ id: number }>(page, 'POST', 'accounting/fiscal-years', { ...FY }, 201)).id;
+    await postVoucherX(page, OPENING_VOUCHER);
+    await send(page, 'PUT', 'posting-rules/invoice.sale.issue/roles/revenue', { accountCode: '4020' }, 204);
+
+    const item = await send<{ id: number }>(
+      page,
+      'POST',
+      'inventory/items',
+      { sku: DAY_ITEM.sku, barcode: DAY_ITEM.barcode, name: DAY_ITEM.name },
+      201,
+    );
+    await send(
+      page,
+      'POST',
+      'inventory/movements/inbound',
+      { sku: DAY_ITEM.sku, quantity: DAY_ITEM.openingQty, unitPurchaseCost: Number(DAY_ITEM.openingCost), reference: 'S11 opening stock' },
+      201,
+    );
+    await send(page, 'POST', 'parties', { code: CUSTOMER.code, name: CUSTOMER.name, role: 'customer' }, 201);
+    await send(page, 'POST', 'parties', { code: SUPPLIER.code, name: SUPPLIER.name, role: 'supplier' }, 201);
+
+    const draft = await send<{ id: string }>(
+      page,
+      'POST',
+      'invoicing',
+      {
+        direction: 'SALE',
+        einvoiceType: 1,
+        sellerInfo: { name: orgName },
+        buyerInfo: { name: CUSTOMER.name, nationalId: CUSTOMER.nationalId, partyCode: CUSTOMER.code },
+        items: [{ itemId: item.id, sku: DAY_ITEM.sku, quantity: DAY_ITEM.saleQty, unitPrice: Number(DAY_ITEM.saleUnitPrice), vatRate: DAY_ITEM.vatRate }],
+        status: 'DRAFT',
+      },
+      201,
+    );
+    await send(page, 'PATCH', `invoicing/${draft.id}`, { status: 'ISSUED' }, 200);
+    await issuedAndPosted(page, draft.id);
+    x.saleInvoiceId = draft.id;
+
+    await postVoucherX(page, RECEIPT_VOUCHER);
+
+    const purchase = await send<{ id: string }>(
+      page,
+      'POST',
+      'invoicing',
+      {
+        direction: 'PURCHASE',
+        sellerInfo: { name: SUPPLIER.name, nationalId: SUPPLIER.nationalId, partyCode: SUPPLIER.code },
+        buyerInfo: { name: orgName },
+        items: [{ itemId: item.id, sku: DAY_ITEM.sku, quantity: DAY_ITEM.purchaseQty, unitPrice: Number(DAY_ITEM.purchaseUnitCost), vatRate: DAY_ITEM.vatRate }],
+        status: 'ISSUED',
+      },
+      201,
+    );
+    await issuedAndPosted(page, purchase.id);
+  });
+
+  // Hand-computed for this tenant: opening 1,000M + sale (revenue 100M, VAT 10M, COGS 50M) + receipt 60M + purchase (30M + VAT 3M).
+  const HAND = {
+    totalDebit: 1_143_000_000n,
+    revenue: 100_000_000n,
+    costOfSales: 50_000_000n,
+    netProfit: 50_000_000n,
+    totalAssets: 1_093_000_000n,
+    totalLiabilities: 43_000_000n,
+    totalEquity: 1_050_000_000n,
+  };
+
+  test('31 trial balance PDF and XLSX carry every row and the totals of the JSON report [#1473 S11]', async ({ page }) => {
+    const tb = await get<{
+      balanced: boolean;
+      rows: Array<Record<string, string | number>>;
+      totals: Record<string, string | number>;
+    }>(page, `accounting/reports/trial-balance?columns=6&${q()}`);
+    expect(tb.balanced).toBe(true);
+    expect(money(tb.totals.endingDebit)).toBe(HAND.totalDebit);
+    expect(money(tb.totals.endingCredit)).toBe(HAND.totalDebit);
+
+    const items = await pdf(page, `accounting/reports/export/trial-balance?format=pdf&columns=6&${q()}`);
+    const order = ['openingDebit', 'openingCredit', 'periodDebit', 'periodCredit', 'endingDebit', 'endingCredit'];
+    const isCode = (s: string) => /^[0-9A-Za-z]+$/.test(s);
+    for (const row of tb.rows) {
+      const at = items.findIndex((s) => s === String(row.code));
+      expect(at, `PDF has the row of account ${row.code}`).toBeGreaterThanOrEqual(0);
+      let end = at + 1;
+      while (end < items.length && !isCode(items[end]) && items[end] !== 'جمع') end++;
+      expect(pdfAmounts(items.slice(at + 1, end)), `PDF amounts of account ${row.code}`).toEqual(
+        order.map((k) => abs(money(row[k] as string | number))),
+      );
+    }
+    expect(amountsAfterLabel(items, 'جمع'), 'PDF totals row').toEqual(order.map((k) => abs(money(tb.totals[k]))));
+
+    const cells = await xlsx(page, `accounting/reports/export/trial-balance?format=xlsx&columns=6&${q()}`);
+    for (const k of order) expect(cells, `XLSX has the ${k} total`).toContain(abs(money(tb.totals[k])));
+    expect(cells, 'XLSX has the VAT payable balance').toContain(10_000_000n);
+  });
+
+  test('32 balance sheet PDF carries the assets, liabilities and equity totals [#1473 S11]', async ({ page }) => {
+    const bs = await get<{ totalAssets: string | number; totalLiabilities: string | number; totalEquity: string | number; totalLiabilitiesAndEquity: string | number }>(
+      page,
+      `accounting/reports/balance-sheet?${q()}`,
+    );
+    expect(money(bs.totalAssets)).toBe(HAND.totalAssets);
+    expect(money(bs.totalLiabilities)).toBe(HAND.totalLiabilities);
+    expect(money(bs.totalEquity)).toBe(HAND.totalEquity);
+    const items = await pdf(page, `accounting/reports/export/balance-sheet?format=pdf&${q()}`);
+    expect(amountsAfterLabel(items, 'جمع دارایی‌ها')[0]).toBe(HAND.totalAssets);
+    expect(amountsAfterLabel(items, 'جمع بدهی‌ها')[0]).toBe(HAND.totalLiabilities);
+    expect(amountsAfterLabel(items, 'جمع حقوق مالکانه')[0]).toBe(HAND.totalEquity);
+    expect(amountsAfterLabel(items, 'جمع بدهی‌ها و حقوق مالکانه')[0]).toBe(HAND.totalAssets);
+  });
+
+  test('33 income statement PDF carries revenue, gross profit and net profit [#1473 S11]', async ({ page }) => {
+    const pnl = await get<{ revenue: { total: string | number }; costOfSales: { total: string | number }; grossProfit: string | number; netProfit: string | number }>(
+      page,
+      `accounting/reports/income-statement?${q()}`,
+    );
+    expect(money(pnl.revenue.total)).toBe(HAND.revenue);
+    expect(money(pnl.costOfSales.total)).toBe(HAND.costOfSales);
+    expect(money(pnl.netProfit)).toBe(HAND.netProfit);
+    const items = await pdf(page, `accounting/reports/export/income-statement?format=pdf&${q()}`);
+    const all = pdfAmounts(items);
+    expect(all, 'revenue line').toContain(HAND.revenue);
+    expect(all, 'cost of sales line').toContain(HAND.costOfSales);
+    expect(amountsAfterLabel(items, 'سود (زیان) ناخالص')[0]).toBe(abs(money(pnl.grossProfit)));
+    expect(amountsAfterLabel(items, 'سود (زیان) خالص')[0]).toBe(HAND.netProfit);
+  });
+
+  test('34 party statement PDF and XLSX carry the customer debit, credit and closing balance [#1473 S11]', async ({ page }) => {
+    const ledger = await get<{ totalDebit: string | number; totalCredit: string | number; closing: string | number }>(
+      page,
+      `accounting/reports/ledger?accountCode=1020&partyCode=${encodeURIComponent(CUSTOMER.code)}&${q()}`,
+    );
+    expect(money(ledger.totalDebit)).toBe(110_000_000n);
+    expect(money(ledger.totalCredit)).toBe(60_000_000n);
+    expect(money(ledger.closing)).toBe(50_000_000n);
+    const route = `accounting/reports/export/party-statement?partyCode=${encodeURIComponent(CUSTOMER.code)}&${q()}`;
+    const items = await pdf(page, `${route}&format=pdf`);
+    expect(amountsAfterLabel(items, 'جمع و مانده پایان دوره'), 'PDF closing row: debit, credit, balance').toEqual([
+      110_000_000n,
+      60_000_000n,
+      50_000_000n,
+    ]);
+    const cells = await xlsx(page, `${route}&format=xlsx`);
+    for (const v of [110_000_000n, 60_000_000n, 50_000_000n]) expect(cells, `XLSX has ${v}`).toContain(v);
+  });
+
+  interface VatReturnBody {
+    period: { year: number; quarter: number };
+    output: { invoiceCount: number; taxableBase: string | number; vat: string | number };
+    input: { documentCount: number; taxableBase: string | number; vat: string | number };
+    netVat: string | number;
+    payable: string | number;
+    ledger: { outputAccount: string | null; inputAccount: string | null; netPayable: string | number; difference: string | number; reconciled: boolean };
+  }
+
+  test('35 seasonal output and input VAT equal the balances of the ledger VAT accounts [#1473 S12]', async ({ page }) => {
+    // The invoices carry today's date: find the one quarter of 1405 that holds them.
+    const quarters: VatReturnBody[] = [];
+    for (const quarter of [1, 2, 3, 4]) {
+      quarters.push(await get<VatReturnBody>(page, `tax-compliance/reports/vat-return?year=1405&quarter=${quarter}`));
+    }
+    const live = quarters.filter((r) => r.output.invoiceCount > 0);
+    expect(live, 'exactly one quarter holds the sale').toHaveLength(1);
+    x.vatQuarter = live[0].period.quarter;
+    const season = live[0];
+
+    expect(money(season.output.vat)).toBe(SALES_INVOICE.vat);
+    expect(money(season.input.vat)).toBe(PURCHASE_INVOICE.vat);
+    const seasonal = await get<{ sales: { vat: string | number }; purchases: { inputVat: string | number } }>(
+      page,
+      `tax-compliance/reports/vat-seasonal?year=1405&quarter=${x.vatQuarter}`,
+    );
+    expect(money(seasonal.sales.vat)).toBe(SALES_INVOICE.vat);
+    expect(money(seasonal.purchases.inputVat)).toBe(PURCHASE_INVOICE.vat);
+
+    // The ledger VAT accounts of the chart: the posting rules book VAT on 2020 (payable) and 1045 (input).
+    const tb = await get<{ rows: Array<{ code: string; endingDebit: string | number; endingCredit: string | number }> }>(
+      page,
+      `accounting/reports/trial-balance?columns=6&${q()}`,
+    );
+    const balance = (code: string) => {
+      const row = tb.rows.find((r) => r.code === code);
+      expect(row, `account ${code} is in the trial balance`).toBeDefined();
+      return money(row!.endingDebit) - money(row!.endingCredit);
+    };
+    const outputVatLedger = -balance('2020');
+    const inputVatLedger = balance('1045');
+    expect(money(season.output.vat), 'output VAT of the seasonal report equals the ledger VAT payable account').toBe(outputVatLedger);
+    expect(money(season.input.vat), 'input VAT of the seasonal report equals the ledger VAT input account').toBe(inputVatLedger);
+
+    expect(season.ledger.outputAccount, 'the return reconciles against the VAT payable account').toBe('2020');
+    expect(season.ledger.inputAccount, 'the return reconciles against the VAT input account').toBe('1045');
+    expect(money(season.ledger.netPayable)).toBe(outputVatLedger - inputVatLedger);
+    expect(season.ledger.reconciled).toBe(true);
+    expect(money(season.ledger.difference)).toBe(0n);
+  });
+
+  test('36 VAT return XLSX and PDF carry the output, input and net VAT of the season [#1473 S12]', async ({ page }) => {
+    expect(x.vatQuarter, 'step 35 found the quarter').toBeGreaterThan(0);
+    const route = `tax-compliance/reports/vat-return/export?year=1405&quarter=${x.vatQuarter}`;
+    const wanted = [
+      SALES_INVOICE.net, // taxable sales
+      SALES_INVOICE.vat,
+      PURCHASE_INVOICE.net, // taxable purchases
+      PURCHASE_INVOICE.vat,
+      SALES_INVOICE.vat - PURCHASE_INVOICE.vat, // net VAT = payable = ledger net
+    ];
+    const cells = await xlsx(page, `${route}&format=xlsx`);
+    for (const v of wanted) expect(cells, `XLSX has ${v}`).toContain(v);
+    const items = await pdf(page, `${route}&format=pdf`);
+    const all = pdfAmounts(items);
+    for (const v of wanted) expect(all, `PDF has ${v}`).toContain(v);
+    expect(amountsAfterLabel(items, 'مالیات قابل پرداخت')[0], 'payable').toBe(7_000_000n);
+  });
+
+  test('37 e-invoice packet: sign the sales invoice, the packet and the JWS agree with the invoice and the signature verifies [#1473 S12]', async ({ page }) => {
+    // Ad-hoc signing key sent with the request: the stored tenant key needs MOADIAN_KEY_ENCRYPTION_KEY, which the
+    // gate stack does not set. The JWS is verified here with the matching public key.
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKeyPem = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+    const signed = await send<{ id: string; taxId: string; invoiceId: string }>(
+      page,
+      'POST',
+      'tax-compliance/sign-invoice',
+      { invoiceId: x.saleInvoiceId, privateKeyPem },
+      201,
+    );
+    expect(signed.invoiceId).toBe(x.saleInvoiceId);
+
+    const packet = await get<{
+      taxId: string;
+      packetType: string;
+      signature: { jws: string; algorithm: string };
+    }>(page, `tax-compliance/signatures/${signed.id}/packet`);
+    expect(packet.packetType).toBe('TAX_INVOICE');
+    expect(packet.taxId).toBe(signed.taxId);
+
+    const payload = JSON.parse(Buffer.from(packet.signature.jws.split('.')[1], 'base64url').toString('utf8')) as {
+      sub: string;
+      invoiceId: string;
+      totals: { totalAmount: string | number; totalTax: string | number; finalPayable: string | number };
+    };
+    expect(payload.sub, 'the JWS subject is the tax id').toBe(packet.taxId);
+    expect(payload.invoiceId).toBe(x.saleInvoiceId);
+    expect(money(payload.totals.totalAmount)).toBe(SALES_INVOICE.net);
+    expect(money(payload.totals.totalTax)).toBe(SALES_INVOICE.vat);
+    expect(money(payload.totals.finalPayable)).toBe(SALES_INVOICE.payable);
+
+    const [header, body, signature] = packet.signature.jws.split('.');
+    expect(
+      crypto.verify('sha256', Buffer.from(`${header}.${body}`), keys.publicKey, Buffer.from(signature, 'base64url')),
+      'the RS256 signature of the packet verifies with the public key',
+    ).toBe(true);
+    const tampered = Buffer.from(JSON.stringify({ ...payload, totals: { ...payload.totals, totalTax: '1.00' } })).toString('base64url');
+    expect(
+      crypto.verify('sha256', Buffer.from(`${header}.${tampered}`), keys.publicKey, Buffer.from(signature, 'base64url')),
+      'a changed total no longer verifies',
+    ).toBe(false);
+
+    const again = await page.request.post(url('tax-compliance/sign-invoice'), { headers: auth(), data: { invoiceId: x.saleInvoiceId } });
+    expect(again.status(), 'an invoice is signed once').toBe(409);
   });
 });
