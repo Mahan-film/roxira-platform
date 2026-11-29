@@ -190,7 +190,9 @@ export default function ApiTokensPage() {
       setCopied(true);
       setTimeout(() => setCopied(false), 3000);
     } catch {
-      // Fallback
+      rawTokenRef.current = null;
+      setNewlyCreatedToken((prev) => (prev ? { ...prev, token: "••••" } : null));
+      setError("دسترسی به کلیپ‌بورد امکان‌پذیر نیست؛ کلید پاک شد.");
     }
   }
 
