@@ -4,8 +4,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * افزودن روش ارزش‌گذاری (`costing_method`) و بهای تمام‌شده استاندارد (`standard_cost`)
  * به جدول کالاهای انبار (`erp_stock_items`).
  */
-export class AddCostingMethodToStockItems1789900051000 implements MigrationInterface {
-  name = 'AddCostingMethodToStockItems1789900051000';
+export class AddCostingMethodToStockItems1789900064000 implements MigrationInterface {
+  name = 'AddCostingMethodToStockItems1789900064000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
