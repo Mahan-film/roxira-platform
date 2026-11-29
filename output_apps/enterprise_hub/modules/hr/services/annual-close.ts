@@ -301,6 +301,18 @@ export function buildAnnualPayrollCloseSummary(
     (a, b) => a.employeeId - b.employeeId,
   );
 
+function bigintToSafeExportInt(value: bigint): number {
+  if (
+    value > BigInt(Number.MAX_SAFE_INTEGER) ||
+    value < BigInt(Number.MIN_SAFE_INTEGER)
+  ) {
+    throw new RangeError(
+      `Annual close export integer exceeds safe range: ${value.toString()}`,
+    );
+  }
+  return Number(value); // money-ok: checked safe-integer boundary for legacy WP/DSK export APIs
+}
+
   const wageTaxExport = buildWageTaxFiles(
     year,
     12,
@@ -316,20 +328,20 @@ export function buildAnnualPayrollCloseSummary(
         birthDate: meta.birthDate,
         isNew: false,
         workDays: meta.workDays,
-        basePay: Number(meta.baseSalary), // money-ok: integer rial export preview
-        overtimePay: Number(meta.overtimeAmount), // money-ok: integer rial export preview
-        allowances: Number(meta.allowances), // money-ok: integer rial export preview
+        basePay: bigintToSafeExportInt(meta.baseSalary),
+        overtimePay: bigintToSafeExportInt(meta.overtimeAmount),
+        allowances: bigintToSafeExportInt(meta.allowances),
         nonCash: 0,
         eidi: 0,
-        grossPay: Number(row.grossPay), // money-ok: integer rial export preview
-        employeeInsurance: Number(ins.employeeShare), // money-ok: integer rial export preview
-        taxableIncome: Number(row.taxableBase), // money-ok: integer rial export preview
-        incomeTax: Number(row.taxWithheld), // money-ok: integer rial export preview
+        grossPay: bigintToSafeExportInt(row.grossPay),
+        employeeInsurance: bigintToSafeExportInt(ins.employeeShare),
+        taxableIncome: bigintToSafeExportInt(row.taxableBase),
+        incomeTax: bigintToSafeExportInt(row.taxWithheld),
       };
     }),
     {
-      totalGross: Number(payslipGrossTotal), // money-ok: integer rial export preview
-      totalTax: Number(payslipTaxTotal), // money-ok: integer rial export preview
+      totalGross: bigintToSafeExportInt(payslipGrossTotal),
+      totalTax: bigintToSafeExportInt(payslipTaxTotal),
     },
   );
 
@@ -355,12 +367,12 @@ export function buildAnnualPayrollCloseSummary(
             endDate: '',
             // DSK_DD is a 2-digit monthly field (0..31); cap annual aggregate for preview DBF
             workDays: Math.min(meta.workDays, 31),
-            dailyWage: Number(dailyWage), // money-ok: integer rial DBF export preview
-            insurableWage: Number(row.insurableWage), // money-ok: integer rial DBF export preview
-            grossPay: Number(wt.grossPay), // money-ok: integer rial DBF export preview
-            employeeInsurance: Number(row.employeeShare), // money-ok: integer rial DBF export preview
-            employerInsurance: Number(row.employerShare), // money-ok: integer rial DBF export preview
-            unemploymentInsurance: Number(row.unemploymentShare), // money-ok: integer rial DBF export preview
+            dailyWage: bigintToSafeExportInt(dailyWage),
+            insurableWage: bigintToSafeExportInt(row.insurableWage),
+            grossPay: bigintToSafeExportInt(wt.grossPay),
+            employeeInsurance: bigintToSafeExportInt(row.employeeShare),
+            employerInsurance: bigintToSafeExportInt(row.employerShare),
+            unemploymentInsurance: bigintToSafeExportInt(row.unemploymentShare),
           };
         }),
         insuranceOptions.employerRatePercent,
