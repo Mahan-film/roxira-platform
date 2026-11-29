@@ -113,8 +113,21 @@ def build_prompt(block: str) -> str:
     return block.replace(OLD_START, NEW_START, 1) + "\n\n" + HEADLESS_PARAGRAPH + "\n"
 
 
+def pack_text(root: Path) -> str:
+    """The pack from $ROXIRA_AGY_PACK, else origin/main (the main checkout may be dirty), else the working tree."""
+    override = os.environ.get("ROXIRA_AGY_PACK", "").strip()
+    if override:
+        return Path(override).read_text(encoding="utf-8")
+    shown = subprocess.run(
+        ["git", "show", f"origin/main:{PACK_REL}"], cwd=str(root), capture_output=True, text=True
+    )
+    if shown.returncode == 0 and shown.stdout:
+        return shown.stdout
+    return (root / PACK_REL).read_text(encoding="utf-8")
+
+
 def load_prompt(lane: str, root: Path) -> str:
-    blocks = extract_blocks((root / PACK_REL).read_text(encoding="utf-8"))
+    blocks = extract_blocks(pack_text(root))
     if lane not in blocks:
         raise DispatchError(f"no prompt block for lane {lane}")
     return build_prompt(blocks[lane])
