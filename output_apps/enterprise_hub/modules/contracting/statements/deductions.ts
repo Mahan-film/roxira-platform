@@ -83,6 +83,8 @@ export interface DeductionInput {
   advancePosted: bigint;
   advanceRecovered: bigint;
   terms: ContractTerms;
+  /** True when the statement/contract is VAT-exempt (skips VAT calculation with 0). */
+  vatExempt?: boolean;
 }
 
 export interface Deductions {
@@ -91,13 +93,30 @@ export interface Deductions {
   insurance: bigint;
   advance: bigint;
   used: TermUse[];
+  warnings: string[];
 }
 
-/** All deductions and VAT of one statement from the store's figures. Throws UnclearTermError before returning anything partial. */
+/**
+ * All deductions and VAT of one statement from the store's figures.
+ * Missing/unclear VAT rate skips VAT with a warning instead of throwing;
+ * missing retention/insurance rates still throw UnclearTermError.
+ */
 export function computeDeductions(i: DeductionInput): Deductions {
   const used: TermUse[] = [];
-  const vat = percentOf(i.period, requireRate(i.terms.vatRate));
-  used.push(termUse(i.terms.vatRate));
+  const warnings: string[] = [];
+  let vat = 0n;
+  if (!i.vatExempt) {
+    const vatTerm = i.terms.vatRate;
+    if (!vatTerm || vatTerm.unclear || vatTerm.rate === null) {
+      warnings.push(
+        'vat_general_rate is missing or unclear for statement date; skipping VAT (0).',
+      );
+    } else {
+      const rate = parseScaled(vatTerm.rate, RATE_SCALE);
+      vat = rate <= 0n ? 0n : percentOf(i.period, rate);
+      used.push(termUse(vatTerm));
+    }
+  }
   const retention = percentOf(i.period, requireRate(i.terms.retention));
   used.push(termUse(i.terms.retention));
   let insurance = 0n;
@@ -107,5 +126,5 @@ export function computeDeductions(i: DeductionInput): Deductions {
     used.push(termUse(base), termUse(i.terms.unemploymentAddon));
   }
   const advance = advanceRecovery(i.advancePosted, i.contractAmount, i.cumulative, i.advanceRecovered, i.period);
-  return { vat, retention, insurance, advance, used };
+  return { vat, retention, insurance, advance, used, warnings };
 }

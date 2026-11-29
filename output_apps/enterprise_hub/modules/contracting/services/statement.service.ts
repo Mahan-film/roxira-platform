@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { fromDb, fromMinor, minorToDecimal } from '../../accounting/money';
 import { PostingRuleError } from '../../posting_rules/domain/posting-error';
 import { StatutoryService } from '../../hr/statutory/statutory.service';
@@ -51,6 +51,8 @@ export function toStatementResponse(s: ProgressStatementEntity, replayed?: boole
 
 @Injectable()
 export class StatementService {
+  private readonly logger = new Logger(StatementService.name);
+
   constructor(
     private readonly repository: StatementRepository,
     private readonly contracts: ContractRepository,
@@ -137,6 +139,9 @@ export class StatementService {
       } catch (error) {
         if (error instanceof UnclearTermError) throw new UnprocessableEntityException(error.message);
         throw error;
+      }
+      for (const warning of d.warnings) {
+        this.logger.warn(`statement ${id} (tenant ${tenantId}): ${warning}`);
       }
       const approved = await this.repository.approveWith(
         tenantId,

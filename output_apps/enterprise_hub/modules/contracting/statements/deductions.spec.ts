@@ -85,10 +85,27 @@ describe('computeDeductions', () => {
     const d = computeDeductions({ ...base, insuranceType: null, terms: terms({ unemploymentAddon: T(null, 'contract_unemployment_addon_fraction') }) });
     expect(d.insurance).toBe(0n);
   });
-  it('an unclear figure blocks: civil executive rate, unemployment addon, retention, or VAT', () => {
+  it('an unclear figure blocks: civil executive rate, unemployment addon, or retention', () => {
     expect(() => computeDeductions({ ...base, insuranceType: 'CIVIL_EXECUTIVE', terms: terms() })).toThrow('ضریب بیمه پیمان عمرانی اجرایی');
     expect(() => computeDeductions({ ...base, insuranceType: 'MECHANICAL', terms: terms({ unemploymentAddon: T(null, 'contract_unemployment_addon_fraction') }) })).toThrow('کسر بیمه بیکاری');
     expect(() => computeDeductions({ ...base, insuranceType: null, terms: terms({ retention: T(null, 'contract_retention_rate') }) })).toThrow('سپرده حسن انجام کار');
-    expect(() => computeDeductions({ ...base, insuranceType: null, terms: terms({ vatRate: T(null, 'vat_general_rate') }) })).toThrow('مالیات بر ارزش افزوده');
+  });
+  it('missing/unclear VAT rate does not throw: skips VAT with 0 and a warning', () => {
+    const d = computeDeductions({ ...base, insuranceType: null, terms: terms({ vatRate: T(null, 'vat_general_rate') }) });
+    expect(d.vat).toBe(0n);
+    expect(d.warnings.length).toBe(1);
+    expect(d.warnings[0]).toContain('vat_general_rate');
+    expect(d.used.some((u) => u.key === 'vat_general_rate')).toBe(false);
+  });
+  it('vatExempt skips VAT with 0 and no warning, even when vatRate is unclear', () => {
+    const d = computeDeductions({ ...base, insuranceType: null, vatExempt: true, terms: terms({ vatRate: T(null, 'vat_general_rate') }) });
+    expect(d.vat).toBe(0n);
+    expect(d.warnings).toEqual([]);
+  });
+  it('zero-rate VAT computes 0n and records the statutory term use', () => {
+    const d = computeDeductions({ ...base, insuranceType: null, terms: terms({ vatRate: T('0', 'vat_general_rate') }) });
+    expect(d.vat).toBe(0n);
+    expect(d.warnings).toEqual([]);
+    expect(d.used.some((u) => u.key === 'vat_general_rate' && u.rate === '0')).toBe(true);
   });
 });

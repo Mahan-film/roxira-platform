@@ -3,8 +3,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 /**
  * افزودن ستون مبلغ مالیات بر ارزش افزوده (`vat_amount`) به جدول صورت وضعیت‌ها (`erp_progress_statements`).
  */
-export class AddVatToProgressStatements1789900050000 implements MigrationInterface {
-  name = 'AddVatToProgressStatements1789900050000';
+export class AddVatToProgressStatements1789900063000 implements MigrationInterface {
+  name = 'AddVatToProgressStatements1789900063000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
