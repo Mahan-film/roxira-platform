@@ -121,11 +121,6 @@ as_runner() {
     DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" DOCKER_HOST="unix://$RT/docker.sock" "$@"
 }
 busy_jobs() { pgrep -f 'Runner\.Worker' 2>/dev/null | wc -l; }
-proxy_log_count() { # proxy_log_count <since>: count only (never lines) of proxy journal lines naming public.ecr.aws
-  local n
-  n="$(journalctl -q -u xray.service --since "$1" -o cat 2>/dev/null | grep -c 'public\.ecr\.aws' || true)"
-  echo "${n:-0}"
-}
 
 echo "== prerequisites"
 for b in socat nsenter runuser; do
@@ -228,7 +223,6 @@ as_runner docker info --format '{{.HTTPSProxy}}' 2>/dev/null | grep -q ":$RELAY_
   && ok "dockerd reports the relay as its HTTPS proxy" || fail "dockerd does not report the relay proxy"
 
 echo "== 4. pull test through the daemon (evidence for #965)"
-since="$(date '+%Y-%m-%d %H:%M:%S')"
 for img in $PULL_TEST; do
   t0=$(date +%s)
   if as_runner docker pull --quiet "$img" >/dev/null 2>&1; then
@@ -237,6 +231,4 @@ for img in $PULL_TEST; do
     fail "pull $img failed"
   fi
 done
-sleep 1
-echo "INFO  proxy journal lines naming public.ecr.aws during the pull test: $(proxy_log_count "$since")"
 echo "== done. Revert: sudo bash $0 --revert"
