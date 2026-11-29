@@ -119,7 +119,7 @@ export function PasswordAuthPanel({ locale, onSession, initialMode = "login", in
           password,
           organizationName: inviteToken ? undefined : organization.trim() || undefined,
           inviteToken,
-          acceptTerms: true,
+          acceptTerms,
           termsVersion: TERMS_VERSION,
           privacyVersion: PRIVACY_VERSION,
         });

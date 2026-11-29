@@ -84,3 +84,5 @@ export type UiLocale = 'fa' | 'en';
 export const CURRENT_TERMS_VERSION = '2026-11-24-placeholder';
 export const CURRENT_PRIVACY_VERSION = '2026-11-24-placeholder';
 export const TERMS_ACCEPTANCE_REQUIRED_ERROR = 'You must accept the terms and privacy policy.';
+export const TERMS_VERSION_MISMATCH_ERROR =
+  'The terms or privacy policy version is outdated. Please refresh and try again.';

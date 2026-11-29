@@ -3,10 +3,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 /**
  * T342: Store accepted terms & privacy policy versions and timestamps per user at sign-up.
  */
-export class AddUserTermsAndPrivacyAcceptance1789900041000
+export class AddUserTermsAndPrivacyAcceptance1789900063000
   implements MigrationInterface
 {
-  name = 'AddUserTermsAndPrivacyAcceptance1789900041000';
+  name = 'AddUserTermsAndPrivacyAcceptance1789900063000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`SET LOCAL lock_timeout = '3s'`);
