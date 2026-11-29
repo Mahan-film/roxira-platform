@@ -661,23 +661,30 @@ export class InventoryService {
         warehouseId: dto.warehouseId ?? null,
       }, manager);
 
-      const layers: MovementLayerDto[] = result.layers.map((layer) => ({
-        batchId: layer.batchId,
-        batchNumber: layer.batchNumber,
-        quantity: this.roundQuantity(layer.quantity),
-        unitPurchaseCost: this.roundMoney(Number(layer.unitPurchaseCost)), // money-ok: legacy DTO number response boundary
-        value: this.roundMoney(layer.quantity * Number(layer.unitPurchaseCost)), // money-ok: legacy DTO number response boundary
-        warehouseId: layer.warehouseId,
-      }));
-
-      const totalCost = layers.reduce((sum, layer) => sum + layer.value, 0);
+      const qtyFactorNum = 10 ** QUANTITY_SCALE;
+      const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
+      let totalCostMinor = 0n;
+      const layers: MovementLayerDto[] = result.layers.map((layer) => {
+        const unitCostMinor = toMinor(layer.unitPurchaseCost);
+        const qtyH = BigInt(Math.round(layer.quantity * qtyFactorNum));
+        const valueMinor = (qtyH * unitCostMinor) / qtyFactorBig;
+        totalCostMinor += valueMinor;
+        return {
+          batchId: layer.batchId,
+          batchNumber: layer.batchNumber,
+          quantity: this.roundQuantity(layer.quantity),
+          unitPurchaseCost: fromMinor(unitCostMinor) as number,
+          value: fromMinor(valueMinor) as number,
+          warehouseId: layer.warehouseId,
+        };
+      });
 
       return {
         type: StockMovementType.OUTBOUND,
         sku: result.item.sku,
         quantity: this.roundQuantity(dto.quantity),
         quantityAfter: this.roundQuantity(Number(result.item.quantity)),
-        totalCost: this.roundMoney(totalCost),
+        totalCost: fromMinor(totalCostMinor) as number,
         layers,
         processedAt: new Date(),
         warning: result.warning,

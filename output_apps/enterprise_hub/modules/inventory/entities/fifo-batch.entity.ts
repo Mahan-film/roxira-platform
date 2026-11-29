@@ -65,7 +65,7 @@ export class FifoBatchEntity {
     name: 'unit_purchase_cost',
     transformer: {
       to: (value: Money) => minorToDecimal(toMinor(value ?? 0)),
-      from: (value: string | null) => (value === null ? 0n : fromMinor(fromDb(value))),
+      from: (value: string | null) => (value === null ? 0 : fromMinor(fromDb(value))),
     },
   })
   unitPurchaseCost: Money;
