@@ -338,7 +338,9 @@ def opencode_result(out: str, rc: int) -> dict:
 def run_opencode(prompt: str, model: str, wt: Path, timeout_min: int) -> tuple[str, str, int]:
     cmd = [opencode_bin(), "run", "-m", model, prompt]
     try:
-        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=gateway_env(),
+        env = gateway_env()
+        env["PWD"] = str(wt)  # tools that trust $PWD over getcwd() must see the lane worktree
+        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=env,
                            timeout=timeout_min * 60 + 120)
         return p.stdout, p.stderr, p.returncode
     except subprocess.TimeoutExpired as e:
@@ -369,6 +371,7 @@ def run_lane(lane: str, args, root: Path, stamp: str) -> str | None:
             try:
                 p = subprocess.run(
                     cmd, cwd=wt, capture_output=True, text=True,
+                    env={**os.environ, "PWD": str(wt)},
                     timeout=args.timeout_min * 60 + 120,
                 )
                 out, err, rc = p.stdout, p.stderr, p.returncode
