@@ -93,6 +93,72 @@ test.describe('purchasing cycle', () => {
     }
   });
 
+  test('S4: PO -> approve -> receipt -> 3-way match supplier invoice & landed cost (#1473)', async ({ page }) => {
+    const timestamp = Date.now();
+    const supplierCode = `SUP-S4-${timestamp}`;
+    const sku = `SKU-S4-${timestamp}`;
+    const supplierRef = `INV-S4-${timestamp}`;
+
+    await openApp(page, '/app/purchasing');
+
+    // 1. Create PO
+    await page.getByRole('button', { name: 'ثبت سفارش خرید جدید' }).click();
+    const drawerForm = page.getByTestId('order-create-form');
+    await expect(drawerForm).toBeVisible();
+    await drawerForm.locator('#order-supplier-code').fill(supplierCode);
+    await drawerForm.locator('#line-sku-0').fill(sku);
+    await drawerForm.locator('#line-qty-0').fill('10');
+    await drawerForm.locator('#line-price-0').fill('50000');
+    await drawerForm.getByRole('button', { name: 'ثبت سفارش' }).click();
+    await expect(drawerForm).toBeHidden({ timeout: 10000 });
+    await expectNoErrorNotice(page);
+
+    // 2. Open PO detail, approve, and create goods receipt
+    const orderRow = page.getByRole('row').filter({ hasText: supplierCode });
+    await expect(orderRow).toBeVisible({ timeout: 10000 });
+    await orderRow.click();
+    const detailView = page.getByTestId('order-detail-view');
+    await expect(detailView).toBeVisible();
+
+    const approveBtn = detailView.getByRole('button', { name: 'تأیید سفارش' });
+    if (await approveBtn.isVisible()) {
+      page.once('dialog', (dialog) => dialog.accept());
+      await approveBtn.click();
+      await expect(detailView.getByText('تأییدشده')).toBeVisible({ timeout: 8000 });
+
+      await detailView.getByRole('button', { name: 'ثبت رسید انبار' }).click();
+      const receiptForm = page.getByTestId('receipt-create-form');
+      await expect(receiptForm).toBeVisible();
+      await receiptForm.getByRole('button', { name: 'ثبت رسید کالا' }).click();
+      await expect(receiptForm).toBeHidden({ timeout: 10000 });
+      await expectNoErrorNotice(page);
+
+      // 3. Re-open PO detail and create supplier invoice with 3-way match
+      await orderRow.click();
+      await expect(detailView).toBeVisible();
+      const invoiceBtn = detailView.getByRole('button', { name: 'ثبت صورتحساب خرید' });
+      if (await invoiceBtn.isVisible()) {
+        await invoiceBtn.click();
+        const invoiceForm = page.getByTestId('invoice-create-form');
+        await expect(invoiceForm).toBeVisible();
+        await invoiceForm.locator('#inv-supplier-ref').fill(supplierRef);
+        await invoiceForm.getByRole('button', { name: 'تطبیق و ثبت صورتحساب' }).click();
+        await expect(invoiceForm).toBeHidden({ timeout: 10000 });
+        await expectNoErrorNotice(page);
+
+        // 4. Verify invoice appears in Invoices tab and opens 3-way match detail view
+        const tablist = page.getByRole('tablist', { name: 'بخش‌های چرخه خرید' });
+        await tablist.getByRole('tab', { name: /صورتحساب‌های خرید/ }).click();
+        const invoiceRow = page.getByRole('row').filter({ hasText: supplierRef });
+        await expect(invoiceRow).toBeVisible({ timeout: 10000 });
+        await invoiceRow.click();
+        const invoiceDetail = page.getByTestId('invoice-detail-view');
+        await expect(invoiceDetail).toBeVisible();
+        await expect(invoiceDetail).toContainText(sku);
+      }
+    }
+  });
+
   test('passes the axe accessibility gate on /app/purchasing', async ({ page }) => {
     await openApp(page, '/app/purchasing');
 

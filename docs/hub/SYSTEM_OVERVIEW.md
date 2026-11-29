@@ -51,3 +51,12 @@ Numbers and next steps live in `docs/STATE.md` (curated) and `scripts/dev/live_s
 ## 7. Where things are
 `docs/STATE.md` (now), `docs/STRATEGY_NOW.md`, `docs/ARCHITECTURE.md`, `docs/SYSTEM_MAP.md`, `docs/hub/HUB_START.md`, `docs/hub/BOX_INFRA_MISSION_PROMPT.md`,
 `docs/hub/HUB_ROLE.md`, `docs/ops/BOX_LANE_RUNNER.md`, `docs/ops/ORCH.md`, `docs/ops/BUILDER_EGRESS.md`, `docs/antigravity/LANE_RULES.md`, `docs/agents/LESSONS.md`, `docs/strategy/research/`.
+
+## 8. Future-proof operating principles (BOX-HANDBACK 2026-11-29)
+1. **No single path:** CI, alerts and upstream access keep a fallback path (for example, `pick_runner.sh` falls back to hosted runners when the box is down or registry pulls fail).
+2. **Self-healing first:** automated checks detect, flag and recover degraded paths with deduped alerts instead of waiting on manual checks.
+3. **Proof over liveness:** heartbeats and health checks prove the dependencies the work actually needs (registries, package indexes, proxies), not only that a process runs.
+4. **One machine-readable state per machine:** each host exposes a single deterministic, secret-free health/state line or view rather than prose scattered across docs.
+5. **Reversible dry-run-first root changes:** privileged/box changes validate with `--dry-run` first, keep rollback notes/backups, and apply one surgical command at a time.
+6. **Compliant unattended AI:** automated/unattended loops never use interactive consumer logins; they run through approved free/gateway keys with explicit spend and data-policy guards.
+7. **Swap-ready:** pin image digests and tool versions, isolate runtime interfaces, and avoid lock-in so hosts, runners or model providers can be swapped cleanly.

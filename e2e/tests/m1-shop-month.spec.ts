@@ -1446,6 +1446,399 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     await expect(balance).not.toContainText('ناتراز');
   });
 
+  // ---- S5 POS and S6 treasury over HTTP (#1473 gaps) --------------------------------------------------
+  // Steps 17a-17h run after the month-end checks 13-17 on purpose: they use items, invoices, cheques and
+  // funds of their own, but they post vouchers that move 1201/1301/valuation/1102, which steps 13-16 pin to
+  // the README closing. Steps 18+ read their own baselines, so nothing after this block changes.
+  const today = (): string => new Date().toISOString().slice(0, 10);
+  type AccountBalances = Array<{ code: string; balance: number | string }>;
+  /** Like `balanceOf`, but 0 for an account the tenant does not have yet (created on first use by the product). */
+  const balanceOrZero = (accounts: AccountBalances, code: string): bigint =>
+    accounts.some((a) => a.code === code) ? balanceOf(accounts, code) : 0n;
+  const s5 = {
+    sku: 'M1-S5-POS',
+    barcode: '6260000M1S50001',
+    unitCost: 600_000,
+    inbound: 10,
+    minQuantity: 6,
+  };
+  type StockRow = { id: number; sku: string; barcode: string; quantity: number; minQuantity: number; isLowStock: boolean };
+  const stockRows = async (page: Page, query: string): Promise<StockRow[]> =>
+    (await apiGet<{ data: StockRow[] }>(page, `inventory/items?${query}`)).data;
+  const rawPost = async (page: Page, route: string, data: unknown) =>
+    page.request.post(`/api/backend/enterprise-hub/${route}`, {
+      headers: { Authorization: `Bearer ${await sessionToken(page)}` },
+      data,
+    });
+
+  test('17a POS barcode lookup: the item is found by its barcode, 10 units, above its reorder point [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    await apiPost(page, 'inventory/items', {
+      sku: s5.sku,
+      barcode: s5.barcode,
+      name: 'کالای آزمون صندوق S5',
+      minQuantity: s5.minQuantity,
+    });
+    await apiPost(page, 'inventory/movements/inbound', {
+      sku: s5.sku,
+      quantity: s5.inbound,
+      unitPurchaseCost: s5.unitCost,
+      batchNumber: 'M1-S5-L1',
+    });
+
+    // The counter finds the item by its barcode (the search box of the POS screen).
+    const found = await stockRows(page, `search=${encodeURIComponent(s5.barcode)}`);
+    expect(found, 'the barcode finds exactly the one item').toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      sku: s5.sku,
+      barcode: s5.barcode,
+      quantity: s5.inbound,
+      minQuantity: s5.minQuantity,
+      isLowStock: false,
+    });
+    const lowBefore = await stockRows(page, `lowStockOnly=true&search=${s5.sku}`);
+    expect(lowBefore, '10 units are above the reorder point of 6: not on the reorder list yet').toHaveLength(0);
+
+    // The sale endpoint takes the same code; one that matches no item is refused.
+    const unknown = await rawPost(page, 'invoicing/pos-sales', {
+      idempotencyKey: 'm1-s5-unknown-barcode',
+      lines: [{ code: '0000000000000', quantity: 1, unitPrice: 1000, vatRate: 10 }],
+      payments: [{ method: 'CASH', amount: 1100 }],
+    });
+    expect(unknown.status(), 'an unknown barcode is refused with 404').toBe(404);
+  });
+
+  test('17b POS sale with a line and an invoice discount: VAT on the discounted base, revenue posted net [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    // 2 x 1,000,000 = 2,000,000; line 10% -> 200,000 off; invoice discount 180,000 spread before VAT:
+    // taxable 1,620,000; VAT 10% = 162,000; payable 1,782,000; revenue (4101) 1,620,000; FIFO cost 2 x 600,000.
+    const sale = (key: string, cash: number) => ({
+      idempotencyKey: `m1-s5-${key}`,
+      lines: [{ code: s5.barcode, quantity: 2, unitPrice: 1_000_000, discountPercent: 10, vatRate: 10 }],
+      invoiceDiscount: 180_000,
+      payments: [{ method: 'CASH', amount: cash }],
+    });
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const created = await apiPost<{
+      invoice: {
+        id: string;
+        items: Array<{ sku?: string; discount: number }>;
+        totalDiscount: number;
+        invoiceDiscount: number;
+        totalTax: number;
+        finalPayable: number;
+      };
+      replayed: boolean;
+    }>(page, 'invoicing/pos-sales', sale('discount', 1_782_000));
+    expect(created.replayed).toBe(false);
+    expect(created.invoice.items[0].sku, 'the barcode resolved to the item').toBe(s5.sku);
+    expect(created.invoice.items[0].discount, 'the line carries its own 10% discount').toBe(200_000);
+    expect(created.invoice.totalDiscount, 'line 200,000 + invoice 180,000').toBe(380_000);
+    expect(created.invoice.invoiceDiscount).toBe(180_000);
+    expect(created.invoice.totalTax, 'VAT on the discounted base 1,620,000').toBe(162_000);
+    expect(created.invoice.finalPayable).toBe(1_782_000);
+
+    const invoice = await waitForInvoice(page, created.invoice.id, { paid: true });
+    expect(invoice.status, 'a cash POS sale is PAID at once').toBe('PAID');
+    const issue = await journalVoucher(page, invoice.journalEntryId!);
+    test.info().annotations.push({ type: 'voucher', description: `POS discount sale: ${voucherLineText(issue)}` });
+    expect(creditOf(issue.lines, '4101'), 'revenue is posted net of both discounts').toBe(1_620_000n);
+    expect(creditOf(issue.lines, '2201'), 'output VAT on the discounted base').toBe(162_000n);
+    expect(debitOf(issue.lines, '1201'), 'receivable = payable').toBe(1_782_000n);
+    expect(debitOf(issue.lines, '5101'), 'COGS at FIFO cost').toBe(1_200_000n);
+    expect(creditOf(issue.lines, '1301')).toBe(1_200_000n);
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const moved = (code: string) => balanceOf(accountsAfter, code) - balanceOf(accountsBefore, code);
+    expect(moved('4101'), 'revenue (credit) 1,620,000').toBe(-1_620_000n);
+    expect(moved('2201'), 'VAT payable (credit) 162,000').toBe(-162_000n);
+    expect(moved('1102'), 'cash up by the discounted payable').toBe(1_782_000n);
+    expect(moved('1201'), 'issued then settled: net zero').toBe(0n);
+
+    // Paying the undiscounted amount (2,200,000 incl. VAT) is refused with 400.
+    const undiscounted = await rawPost(page, 'invoicing/pos-sales', sale('discount-bad', 2_200_000));
+    expect(undiscounted.status(), 'payments must equal the discounted payable').toBe(400);
+  });
+
+  test('17c POS card settlement: the card part clears to the POS clearing account, the cash part to petty cash [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    // The 18-account chart has no POS clearing account: create it through the chart API and pin the card role
+    // of the card-first sale settlement to it, as step 07 does for cash.
+    const chart = await apiGet<Array<{ code: string }>>(page, 'accounting/accounts');
+    if (!chart.some((a) => a.code === '1015')) {
+      await apiPost(page, 'accounting/accounts', { code: '1015', name: 'حساب واسط پوز', accountType: 'ASSET' });
+    }
+    const pinned = await apiPut(page, 'posting-rules/invoice.sale.settle_card_first/roles/pos_clearing', { accountCode: '1015' });
+    expect(pinned, 'PUT posting-rules invoice.sale.settle_card_first pos_clearing -> 1015').toBe(204);
+
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    // 3 x 1,000,000 + 10% VAT = 3,300,000, paid 2,000,000 by card and 1,300,000 in cash.
+    const created = await apiPost<{ invoice: { id: string; finalPayable: number } }>(page, 'invoicing/pos-sales', {
+      idempotencyKey: 'm1-s5-card',
+      lines: [{ code: s5.barcode, quantity: 3, unitPrice: 1_000_000, vatRate: 10 }],
+      payments: [
+        { method: 'CARD', amount: 2_000_000 },
+        { method: 'CASH', amount: 1_300_000 },
+      ],
+    });
+    expect(created.invoice.finalPayable).toBe(3_300_000);
+    const invoice = await waitForInvoice(page, created.invoice.id, { paid: true });
+    expect(invoice.status, 'card plus cash settles the whole payable').toBe('PAID');
+
+    const settle = await journalVoucher(page, invoice.paidJournalEntryId!);
+    test.info().annotations.push({ type: 'voucher', description: `POS card settlement: ${voucherLineText(settle)}` });
+    expect(debitOf(settle.lines, '1015'), 'card part to the POS clearing account').toBe(2_000_000n);
+    expect(debitOf(settle.lines, '1102'), 'cash part to petty cash').toBe(1_300_000n);
+    expect(creditOf(settle.lines, '1201'), 'the receivable is cleared in full').toBe(3_300_000n);
+    const issue = await journalVoucher(page, invoice.journalEntryId!);
+    expect(debitOf(issue.lines, '5101'), 'COGS 3 x 600,000').toBe(1_800_000n);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const moved = (code: string) => balanceOf(accountsAfter, code) - balanceOf(accountsBefore, code);
+    expect(moved('1015')).toBe(2_000_000n);
+    expect(moved('1102')).toBe(1_300_000n);
+    expect(moved('1101'), 'the bank 1101 does not move').toBe(0n);
+    expect(moved('1201'), 'issued then settled: net zero').toBe(0n);
+  });
+
+  test('17d low-stock reorder list: the item that fell below its reorder point is listed [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/inventory');
+    // 10 units - 2 (17b) - 3 (17c) = 5, below the reorder point of 6.
+    const listed = await stockRows(page, `lowStockOnly=true&search=${s5.sku}`);
+    expect(listed, 'the item is on the reorder list').toHaveLength(1);
+    expect(listed[0]).toMatchObject({ sku: s5.sku, quantity: 5, minQuantity: s5.minQuantity, isLowStock: true });
+    const batches = await apiGet<Array<{ remainingValue: number | string }>>(page, `inventory/items/${s5.sku}/batches`);
+    expect(
+      batches.reduce((sum, batch) => sum + rials(batch.remainingValue), 0n),
+      '5 units left at 600,000',
+    ).toBe(3_000_000n);
+  });
+
+  // ---- S6 treasury over HTTP ---------------------------------------------------------------------------
+  const s6 = {
+    partyCode: '',
+    partyName: '',
+    invoiceA: { id: '', total: 6_600_000n },
+    invoiceB: { id: '', total: 4_400_000n },
+  };
+
+  test('17e cheque bounce: a received cheque bounces, the receivable is restored and the ledger reverses [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/cheques');
+    const amount = 5_000_000n;
+    // Step 11 pinned the creation roles; the direct bounce (registered -> bounced) has its own posting rule.
+    const receivablePin = await apiPut(page, 'posting-rules/cheque.received.bounce_direct/roles/receivable', { accountCode: '1201' });
+    expect(receivablePin, 'PUT posting-rules cheque.received.bounce_direct receivable -> 1201').toBe(204);
+    const notesPin = await apiPut(page, 'posting-rules/cheque.received.bounce_direct/roles/cheques_receivable', { accountCode: '1110' });
+    expect(notesPin, 'PUT posting-rules cheque.received.bounce_direct cheques_receivable -> 1110').toBe(204);
+
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const created = await apiPost<{ id: number; status: string }>(page, 'cheques', {
+      direction: 'received',
+      chequeNumber: 'M1-CHQ-0002',
+      amount: Number(amount),
+      issueDate: '2024-05-03',
+      dueDate: '2026-05-01',
+      partyName: 'مشتری آزمون چک برگشتی',
+      partyCode: 'CUST-003',
+      bankName: 'بانک ملت نمونه',
+    });
+    expect(created.status).toBe('registered');
+    const registered = await apiGet<{ events: Array<{ toStatus: string; journalEntryId: number | null }> }>(
+      page,
+      `cheques/${created.id}`,
+    );
+    const creationEntry = registered.events.find((e) => e.journalEntryId !== null)?.journalEntryId;
+    expect(creationEntry, 'the creation posted a voucher').toBeTruthy();
+    const creation = await journalVoucher(page, creationEntry!);
+    expect(debitOf(creation.lines, '1110'), 'creation: notes receivable in hand').toBe(amount);
+    expect(creditOf(creation.lines, '1201'), 'creation: receivable credited').toBe(amount);
+
+    const bounced = await apiPost<{ status: string; events: Array<{ toStatus: string; journalEntryId: number | null }> }>(
+      page,
+      `cheques/${created.id}/transition`,
+      { status: 'bounced', note: 'برگشت در آزمون M1' },
+      200,
+    );
+    expect(bounced.status, 'the cheque is bounced').toBe('bounced');
+    const bounceEntry = bounced.events.find((e) => e.toStatus === 'bounced')?.journalEntryId;
+    expect(bounceEntry, 'the bounce posted a voucher').toBeTruthy();
+    const reversal = await journalVoucher(page, bounceEntry!);
+    test.info().annotations.push({ type: 'voucher', description: `cheque bounce: ${voucherLineText(reversal)}` });
+    expect(debitOf(reversal.lines, '1201'), 'bounce: the receivable is restored').toBe(amount);
+    expect(creditOf(reversal.lines, '1110'), 'bounce: notes receivable leave the hand').toBe(amount);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(balanceOf(accountsAfter, '1201') - balanceOf(accountsBefore, '1201'), 'created then bounced: 1201 net zero').toBe(0n);
+    expect(balanceOf(accountsAfter, '1110') - balanceOf(accountsBefore, '1110'), 'created then bounced: 1110 net zero').toBe(0n);
+
+    const report = await apiGet<{ items: Array<{ id: number; status: string }> }>(page, 'cheques/bounced');
+    expect(report.items.find((c) => c.id === created.id)?.status, 'the bounced-cheques report lists it').toBe('bounced');
+  });
+
+  test('17f two issued sales invoices for the receipt: 6,600,000 and 4,400,000 incl. VAT [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/invoicing');
+    const originalId = await findInvoiceIdByNumber(page, M1_MONTH_OPERATIONS.salesReturn.invoiceNumber);
+    const original = await apiGet<{ sellerInfo: unknown; buyerInfo: { name: string; partyCode?: string }; currency: string }>(
+      page,
+      `invoicing/${originalId}`,
+    );
+    s6.partyCode = original.buyerInfo.partyCode ?? M1_MONTH_OPERATIONS.salesReturn.partyCode;
+    s6.partyName = original.buyerInfo.name;
+    // Service lines (no stock item): the invoices move receivables, revenue and VAT only.
+    const issue = async (description: string, unitPrice: number, total: bigint): Promise<string> => {
+      const created = await apiPost<{ id: string }>(page, 'invoicing', {
+        direction: 'SALE',
+        sellerInfo: original.sellerInfo,
+        buyerInfo: original.buyerInfo,
+        currency: original.currency,
+        items: [{ description, quantity: 1, unitPrice, vatRate: 10 }],
+        status: 'ISSUED',
+      });
+      const posted = await waitForInvoice(page, created.id);
+      expect(posted.status, `${description} stays ISSUED (unpaid)`).toBe('ISSUED');
+      expect(rials(posted.finalPayable), `${description} payable`).toBe(total);
+      return created.id;
+    };
+    s6.invoiceA.id = await issue('خدمات آزمون خزانه الف', 6_000_000, s6.invoiceA.total);
+    s6.invoiceB.id = await issue('خدمات آزمون خزانه ب', 4_000_000, s6.invoiceB.total);
+  });
+
+  test('17g receipt of 7,000,000 allocated partially across two invoices: exact remaining balances, overpayment refused [E1]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/treasury');
+    // The treasury module posts a receipt to its own default accounts (cash box 1011, receivable 1020).
+    // 1011 is created on first use; 1020 is not in the 18-account chart, so the owner adds it first.
+    const chart = await apiGet<Array<{ code: string }>>(page, 'accounting/accounts');
+    if (!chart.some((a) => a.code === '1020')) {
+      await apiPost(page, 'accounting/accounts', { code: '1020', name: 'دریافتنی‌های خزانه', accountType: 'ASSET' });
+    }
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+
+    const receipt = (cash: string, allocations: Array<{ invoiceId: string; amount: string }>) => ({
+      kind: 'receipt',
+      partyType: 'customer',
+      partyCode: s6.partyCode,
+      partyName: s6.partyName,
+      docDate: today(),
+      methods: [{ method: 'cash', amount: cash }],
+      allocations,
+    });
+    const created = await apiPost<{
+      id: number;
+      docNumber: string;
+      total: number | string;
+      advanceRemaining: number | string;
+      journalEntryId: number | null;
+      allocations: Array<{ invoiceId: string; amount: number | string }>;
+    }>(
+      page,
+      'treasury/documents',
+      receipt('7000000', [
+        { invoiceId: s6.invoiceA.id, amount: '6000000' },
+        { invoiceId: s6.invoiceB.id, amount: '1000000' },
+      ]),
+    );
+    expect(rials(created.total)).toBe(7_000_000n);
+    expect(rials(created.advanceRemaining), 'everything is allocated: no advance').toBe(0n);
+    expect(created.allocations.map((a) => [a.invoiceId, rials(a.amount)])).toEqual([
+      [s6.invoiceA.id, 6_000_000n],
+      [s6.invoiceB.id, 1_000_000n],
+    ]);
+    expect(created.journalEntryId, 'the receipt posted a voucher').not.toBeNull();
+    const voucher = await journalVoucher(page, created.journalEntryId!);
+    test.info().annotations.push({ type: 'voucher', description: `receipt ${created.docNumber}: ${voucherLineText(voucher)}` });
+    expect(rials(voucher.totalDebit), 'the receipt voucher carries the 7,000,000 received').toBe(7_000_000n);
+
+    const open = async () =>
+      (
+        await apiGet<Array<{ invoiceId: string; outstanding: number | string }>>(
+          page,
+          `treasury/open-invoices?kind=receipt&ids=${s6.invoiceA.id},${s6.invoiceB.id}`,
+        )
+      ).map((row) => [row.invoiceId, rials(row.outstanding)]);
+    const expectedOpen = [
+      [s6.invoiceA.id, 600_000n], // 6,600,000 - 6,000,000
+      [s6.invoiceB.id, 3_400_000n], // 4,400,000 - 1,000,000
+    ];
+    expect(await open(), 'remaining balances are exact').toEqual(expectedOpen);
+
+    // One rial more than what is left on A, then on B: both are refused with 400 and change nothing.
+    const overA = await rawPost(page, 'treasury/documents', receipt('600001', [{ invoiceId: s6.invoiceA.id, amount: '600001' }]));
+    expect(overA.status(), 'overpaying invoice A is refused').toBe(400);
+    const overB = await rawPost(page, 'treasury/documents', receipt('3400001', [{ invoiceId: s6.invoiceB.id, amount: '3400001' }]));
+    expect(overB.status(), 'overpaying invoice B is refused').toBe(400);
+    expect(await open(), 'a refused receipt leaves the balances untouched').toEqual(expectedOpen);
+    const documents = await apiGet<Array<{ id: number }>>(page, `treasury/documents?kind=receipt&partyCode=${s6.partyCode}`);
+    expect(documents.map((d) => d.id), 'only the accepted receipt exists').toEqual([created.id]);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(
+      balanceOrZero(accountsAfter, '1011') - balanceOrZero(accountsBefore, '1011'),
+      'the cash box is up by the receipt',
+    ).toBe(7_000_000n);
+  });
+
+  test('17h petty cash: charge, receipt, settlement and refill post balanced vouchers [E3]', async ({ page }) => {
+    await loginAsTestTenant(page, '/app/accounting');
+    const imprest = 10_000_000n;
+    const expense = 2_500_000n;
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const fundRoute = 'accounting/petty-cash/funds';
+
+    const fund = await apiPost<{ id: number; ledgerAccountCode: string; status: string }>(page, fundRoute, {
+      name: 'تنخواه فروشگاه M1',
+      custodianName: 'مسئول صندوق نمونه',
+      imprestAmount: Number(imprest),
+    });
+    expect(fund.status).toBe('ACTIVE');
+    const fundCode = fund.ledgerAccountCode;
+
+    const charge = await apiPost<{ kind: string; status: string; journalEntryId: number | null }>(
+      page,
+      `${fundRoute}/${fund.id}/charge`,
+      { amount: Number(imprest), date: today(), accountCode: '1102' },
+    );
+    expect(charge).toMatchObject({ kind: 'CHARGE', status: 'POSTED' });
+    const chargeVoucher = await journalVoucher(page, charge.journalEntryId!);
+    test.info().annotations.push({ type: 'voucher', description: `petty cash charge: ${voucherLineText(chargeVoucher)}` });
+    expect(debitOf(chargeVoucher.lines, fundCode), 'charge debits the fund').toBe(imprest);
+    expect(creditOf(chargeVoucher.lines, '1102'), 'charge credits the source account').toBe(imprest);
+
+    const receipt = await apiPost<{ id: number; status: string; journalEntryId: number | null }>(
+      page,
+      `${fundRoute}/${fund.id}/expenses`,
+      { amount: Number(expense), date: today(), accountCode: '6101', description: 'لوازم مصرفی فروشگاه', receiptNumber: 'M1-R-1' },
+    );
+    expect(receipt.status, 'a receipt waits for settlement').toBe('PENDING');
+    expect(receipt.journalEntryId, 'and posts nothing yet').toBeNull();
+
+    const settled = await apiPost<{
+      fund: { balance: number | string; pending: number | string };
+      transactions: Array<{ id: number; kind: string; status: string; journalEntryId: number | null }>;
+    }>(
+      page,
+      `${fundRoute}/${fund.id}/settle`,
+      { expenseIds: [receipt.id], date: today(), replenishFromAccountCode: '1102' },
+      200,
+    );
+    const settledReceipt = settled.transactions.find((t) => t.id === receipt.id)!;
+    expect(settledReceipt.status).toBe('SETTLED');
+    const settleVoucher = await journalVoucher(page, settledReceipt.journalEntryId!);
+    test.info().annotations.push({ type: 'voucher', description: `petty cash settlement: ${voucherLineText(settleVoucher)}` });
+    expect(debitOf(settleVoucher.lines, '6101'), 'settlement books the expense').toBe(expense);
+    expect(creditOf(settleVoucher.lines, fundCode), 'settlement credits the fund').toBe(expense);
+    const refill = settled.transactions.find((t) => t.kind === 'CHARGE' && t.journalEntryId !== charge.journalEntryId)!;
+    const refillVoucher = await journalVoucher(page, refill.journalEntryId!);
+    expect(debitOf(refillVoucher.lines, fundCode), 'the refill restores the fund').toBe(expense);
+    expect(creditOf(refillVoucher.lines, '1102')).toBe(expense);
+    expect(rials(settled.fund.balance), 'the fund is back at its imprest').toBe(imprest);
+    expect(rials(settled.fund.pending)).toBe(0n);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const moved = (code: string) => balanceOrZero(accountsAfter, code) - balanceOrZero(accountsBefore, code);
+    expect(moved(fundCode), 'ledger balance of the fund = its imprest').toBe(imprest);
+    expect(moved('6101'), 'expense account up by the receipt').toBe(expense);
+    expect(moved('1102'), 'source account down by the charge plus the refill').toBe(-(imprest + expense));
+  });
+
   // ---- Sales cycle gate (#227 T1 slice 6): quote -> order -> 2 deliveries -> 1 invoice -> partial return ------
   // One synthetic item and customer of their own; the figures are derived by hand in m1/sales-cycle-expected.ts.
   // These steps run last and alone on this tenant, so account deltas over the whole run are exact.

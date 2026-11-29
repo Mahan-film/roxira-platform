@@ -65,14 +65,17 @@ export function shouldShowBanner(state: Pick<OnboardingState, "completed" | "dis
 
 /**
  * The one-time redirect of a brand-new organisation to the wizard. Only an administrator of an
- * organisation that has the accounting module and no accounts yet is sent; everyone else is
- * marked as handled by the caller so the redirect never fires later.
+ * organisation that has the accounting module and has not handled its first visit nor finished
+ * the wizard is sent; everyone else is marked as handled by the caller so the redirect never
+ * fires later. The decision must NOT depend on the account count: listing accounts seeds the
+ * default chart lazily, so a new company always looks non-empty (#1610). Companies that existed
+ * before the wizard were backfilled as handled by migration 1789900004800.
  */
 export function shouldRedirectToWizard(
   state: Pick<OnboardingState, "completed" | "firstVisit">,
-  context: { isAdmin: boolean; hasAccounting: boolean; accountCount: number },
+  context: { isAdmin: boolean; hasAccounting: boolean },
 ): boolean {
-  return state.firstVisit && !state.completed && context.isAdmin && context.hasAccounting && context.accountCount === 0;
+  return state.firstVisit && !state.completed && context.isAdmin && context.hasAccounting;
 }
 
 /** Persian and Arabic-Indic digits to Latin; spaces and dashes removed. */
