@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Fo
 import Link from "next/link";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
   Printer,
   RefreshCw,
+  RotateCcw,
   ShoppingBag,
   Trash2,
   Wifi,
@@ -17,6 +19,7 @@ import {
 
 import { PageHeader } from "@/components/app/app-ui";
 import { useAccess } from "@/components/app/access-provider";
+import { PosReturnPanel } from "@/components/invoicing/pos-return-panel";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -151,6 +154,7 @@ export default function PosCounterPage() {
     items: [],
   });
   const [lastInvoice, setLastInvoice] = useState<InvoiceResponseDto | null>(null);
+  const [showReturnPanel, setShowReturnPanel] = useState(false);
   const queuedSales = tenantId && canRead && queuedSalesState.tenantId === tenantId ? queuedSalesState.items : [];
 
   const refreshQueue = useCallback(async (activeTenantId = tenantId) => {
@@ -494,6 +498,23 @@ export default function PosCounterPage() {
               همگام‌سازی صف ({pendingCount})
             </Button>
 
+            <Button
+              variant={showReturnPanel ? "secondary" : "outline"}
+              size="sm"
+              data-testid="pos-return-toggle"
+              onClick={() => setShowReturnPanel((prev) => !prev)}
+            >
+              <RotateCcw className="h-4 w-4" />
+              برگشت از فروش
+            </Button>
+
+            <Link href="/app/inventory/reports">
+              <Button variant="outline" size="sm" data-testid="pos-reorder-alerts-link">
+                <AlertTriangle className="h-4 w-4" />
+                هشدار نقطه سفارش
+              </Button>
+            </Link>
+
             <Link href="/app/invoicing">
               <Button variant="ghost" size="sm">
                 صورتحساب‌ها
@@ -503,6 +524,20 @@ export default function PosCounterPage() {
           </div>
         }
       />
+
+      {showReturnPanel && (
+        <PosReturnPanel
+          warehouseId={warehouseId ? Number(warehouseId) : undefined}
+          isOnline={isOnline}
+          onSuccess={(inv) => {
+            setLastInvoice(inv);
+            setNotice({
+              type: "success",
+              message: `برگشت از فروش با شماره «${toFaDigits(inv.taxInvoiceNumber)}» ثبت شد.`,
+            });
+          }}
+        />
+      )}
 
       {notice && (
         <div
