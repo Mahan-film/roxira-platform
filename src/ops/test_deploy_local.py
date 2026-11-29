@@ -556,3 +556,39 @@ exit 0
     assert "compose -f docker-compose.prod.yml build enterprise_app" in log_lines
     assert "compose -f docker-compose.prod.yml up -d --no-deps --no-build enterprise_app" in log_lines
 
+
+def test_ghcr_prefix_rejects_shell_injection(tmp_path: Path) -> None:
+    docker_script = "#!/usr/bin/env bash\nexit 0\n"
+    sb = _setup_deploy_sandbox(
+        tmp_path,
+        {"Dockerfile.prod": "FROM python:3.13-slim\n# edit\n"},
+        docker_script,
+    )
+    env = {**sb["env"], "DEPLOY_GHCR_PREFIX": "ghcr.io/evil; reboot; #"}
+    res = subprocess.run(
+        ["bash", str(script_path()), "plan"],
+        cwd=sb["operator"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res.returncode != 0
+    assert "invalid DEPLOY_GHCR_PREFIX" in (res.stdout + res.stderr)
+
+
+def test_validate_git_sha_rejects_shell_injection(tmp_path: Path) -> None:
+    lines = script_path().read_text(encoding="utf-8").splitlines()
+    cutoff = next(i for i, line in enumerate(lines) if line.startswith('[ "$#" -ge 1 ]'))
+    funcs_file = tmp_path / "funcs.sh"
+    funcs_file.write_text("\n".join(lines[:cutoff]) + "\n", encoding="utf-8")
+    res = subprocess.run(
+        ["bash", "-c", f"source '{funcs_file}'; ghcr_image_exists enterprise_app \"abc'def\""],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode != 0
+    assert "invalid git SHA" in (res.stdout + res.stderr)
+
+

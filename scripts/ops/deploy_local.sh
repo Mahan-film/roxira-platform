@@ -292,7 +292,16 @@ cmd_check() {
   return 0
 }
 
+validate_ghcr_prefix() {
+  [[ "${1:-}" =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)*$ ]] || die "invalid DEPLOY_GHCR_PREFIX: must match ^[a-z0-9.-]+(/[a-z0-9._-]+)*$"
+}
+
+validate_git_sha() {
+  [[ "${1:-}" =~ ^[a-f0-9]{7,40}$ ]] || die "invalid git SHA: must match ^[a-f0-9]{7,40}$"
+}
+
 ghcr_image_for_service() {
+  validate_ghcr_prefix "$GHCR_PREFIX"
   case "$1" in
     enterprise_app) printf '%s/roxira-app\n' "$GHCR_PREFIX" ;;
     roxira_enterprise_backend) printf '%s/roxira-backend\n' "$GHCR_PREFIX" ;;
@@ -303,6 +312,8 @@ ghcr_image_for_service() {
 
 ghcr_image_exists() {  # ghcr_image_exists <service> <sha>
   [ "$GHCR_PULL" = "1" ] || return 1
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "${2:-}"
   local repo
   repo="$(ghcr_image_for_service "$1")" || return 1
   rsh "docker manifest inspect '${repo}:${2}' >/dev/null 2>&1"
@@ -310,6 +321,8 @@ ghcr_image_exists() {  # ghcr_image_exists <service> <sha>
 
 resolve_deploy_modes() {  # sets PULL_SERVICES and BUILD_SERVICES for <sha> <services...>
   local sha="$1"; shift
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "$sha"
   local s
   PULL_SERVICES=()
   BUILD_SERVICES=()
@@ -442,6 +455,8 @@ cmd_deploy() {
     done" || die "pre-deploy snapshot failed (nothing changed except state files)"
 
   local deploy_t0 deploy_s rc=0
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "$TARGET_SHA"
   deploy_t0="$(date +%s)"
   rsh "set -euo pipefail; cd '$REMOTE_DIR'
     git fetch origin main
@@ -468,14 +483,14 @@ cmd_deploy() {
           local_repo=\"\${prev_ref%:prev}\"
         fi
         [ -n \"\$local_repo\" ] || local_repo=\"\${compose_proj}-\$s\"
-        if [ -n \"\$ghcr_repo\" ] && docker manifest inspect \"\${ghcr_repo}:$TARGET_SHA\" >/dev/null 2>&1 && docker pull \"\${ghcr_repo}:$TARGET_SHA\"; then
+        if [ -n \"\$ghcr_repo\" ] && docker manifest inspect \"\${ghcr_repo}:\$GIT_SHA\" >/dev/null 2>&1 && docker pull \"\${ghcr_repo}:\$GIT_SHA\"; then
           if [ ! -s '$STATE_DIR/image_'\$s ] && docker image inspect \"\${local_repo}:latest\" >/dev/null 2>&1; then
             docker tag \"\${local_repo}:latest\" \"\${local_repo}:prev\"
             printf '%s' \"\${local_repo}:prev\" > '$STATE_DIR/image_'\$s
           fi
           # Local tag convenience only (never pushed to GHCR); compose reads \${local_repo}:latest.
-          docker tag \"\${ghcr_repo}:$TARGET_SHA\" \"\${ghcr_repo}:latest\"
-          docker tag \"\${ghcr_repo}:$TARGET_SHA\" \"\${local_repo}:latest\"
+          docker tag \"\${ghcr_repo}:\$GIT_SHA\" \"\${ghcr_repo}:latest\"
+          docker tag \"\${ghcr_repo}:\$GIT_SHA\" \"\${local_repo}:latest\"
           pull_ok+=(\"\$s\")
         else
           build_svcs+=(\"\$s\")
