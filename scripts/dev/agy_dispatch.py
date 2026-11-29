@@ -299,6 +299,53 @@ def agy_command(prompt: str, model: str, timeout_min: int, log_file: Path) -> li
     ]
 
 
+QUOTA_SIGNS = ("credits balance is too low", "RESOURCE_EXHAUSTED", "No capacity available")
+OC_STRONG = "pool/agent-strong-free"  # model-ok: OpenCode key-pool route, not a product model
+OC_LIGHT = "pool/agent-light-free"  # model-ok: OpenCode key-pool route, not a product model
+
+
+def opencode_bin() -> str:
+    return (os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
+            or str(Path.home() / ".opencode" / "bin" / "opencode"))
+
+
+def oc_model_for(lane: str) -> str:
+    return OC_STRONG if model_for(lane) == HIGH else OC_LIGHT
+
+
+def gateway_env() -> dict:
+    """Process env plus KEY=VALUE lines from the key-pool gateway env file (values never printed)."""
+    env = dict(os.environ)
+    f = Path(os.environ.get("ROXIRA_GATEWAY_ENV", str(Path.home() / "Secrets" / "roxira" / "llm-gateway.env")))
+    if f.exists():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+def quota_hit(err: str) -> bool:
+    return any(sig in (err or "") for sig in QUOTA_SIGNS)
+
+
+def opencode_result(out: str, rc: int) -> dict:
+    return {"status": "SUCCESS" if rc == 0 else f"EXIT_{rc}", "duration": "", "turns": "",
+            "tokens": "", "marker": find_marker(out or "")}
+
+
+def run_opencode(prompt: str, model: str, wt: Path, timeout_min: int) -> tuple[str, str, int]:
+    cmd = [opencode_bin(), "run", "-m", model, prompt]
+    try:
+        p = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=gateway_env(),
+                           timeout=timeout_min * 60 + 120)
+        return p.stdout, p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return out, "hard timeout", -1
+
+
 def run_lane(lane: str, args, root: Path, stamp: str) -> str | None:
     """Run one lane. Returns the summary row, or None if skipped."""
     if kill_active():
@@ -315,21 +362,33 @@ def run_lane(lane: str, args, root: Path, stamp: str) -> str | None:
         base = log_dir() / f"{lane}-{stamp}"
         base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
         create_worktree(root, wt)
-        cmd = agy_command(prompt, model, args.timeout_min, base.with_suffix(".agy.log"))
-        try:
-            p = subprocess.run(
-                cmd, cwd=wt, capture_output=True, text=True,
-                timeout=args.timeout_min * 60 + 120,
-            )
-            out, err, rc = p.stdout, p.stderr, p.returncode
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            err, rc = "hard timeout", -1
-        base.with_suffix(".json").write_text(out, encoding="utf-8")
-        base.with_suffix(".err").write_text(err or "", encoding="utf-8")
-        res = parse_result(out)
-        if res["status"] == "NO_JSON" and rc != 0:
-            res["status"] = f"EXIT_{rc}"
+        engine = getattr(args, "engine", "agy")
+        res = None
+        if engine in ("agy", "auto"):
+            cmd = agy_command(prompt, model, args.timeout_min, base.with_suffix(".agy.log"))
+            try:
+                p = subprocess.run(
+                    cmd, cwd=wt, capture_output=True, text=True,
+                    timeout=args.timeout_min * 60 + 120,
+                )
+                out, err, rc = p.stdout, p.stderr, p.returncode
+            except subprocess.TimeoutExpired as e:
+                out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+                err, rc = "hard timeout", -1
+            base.with_suffix(".json").write_text(out, encoding="utf-8")
+            base.with_suffix(".err").write_text(err or "", encoding="utf-8")
+            res = parse_result(out)
+            if res["status"] == "NO_JSON" and rc != 0:
+                res["status"] = f"EXIT_{rc}"
+            if engine == "auto" and quota_hit(err) and res["marker"] == "none":
+                print(f"{lane}: Antigravity quota hit, falling back to OpenCode (key pool)")
+                res = None
+        if res is None:
+            model = oc_model_for(lane)
+            out, err, rc = run_opencode(prompt, model, wt, args.timeout_min)
+            base.with_suffix(".opencode.txt").write_text(out, encoding="utf-8")
+            base.with_suffix(".opencode.err").write_text(err or "", encoding="utf-8")
+            res = opencode_result(out, rc)
         row = summary_row(lane, model, res)
         append_summary(row)
         print(row)
@@ -379,6 +438,8 @@ def parse_args(argv=None):
     ap.add_argument("--parallel", type=int, default=8)
     ap.add_argument("--timeout-min", type=int, default=150)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--engine", choices=("agy", "opencode", "auto"), default="auto",
+                    help="auto = agy, then OpenCode on the key pool when the Antigravity quota is exhausted")
     return ap.parse_args(argv)
 
 

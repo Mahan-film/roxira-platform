@@ -175,3 +175,14 @@ def test_dry_run_creates_nothing(d, capsys):
     assert "agy-P1-" in out and "gemini-4-hydrogen-high" in out
     assert not d.worktree_root().exists()
     assert not d.log_dir().exists()
+
+
+def test_quota_fallback_helpers(d):
+    assert d.quota_hit("error: Your AI credits balance is too low to continue.")
+    assert d.quota_hit('AGY_ERROR: {"status":"RESOURCE_EXHAUSTED"}')
+    assert not d.quota_hit("some other failure")
+    assert d.opencode_result("... ROUND DONE", 0) == {
+        "status": "SUCCESS", "duration": "", "turns": "", "tokens": "", "marker": "ROUND DONE"}
+    assert d.opencode_result("", 1)["status"] == "EXIT_1"
+    assert d.oc_model_for("L5") == d.OC_STRONG
+    assert d.oc_model_for("L9") == d.OC_LIGHT
