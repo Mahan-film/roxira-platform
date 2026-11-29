@@ -120,7 +120,9 @@ as_runner() {
   runuser -u "$RUNNER" -- env HOME="$RHOME" XDG_RUNTIME_DIR="$RT" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" DOCKER_HOST="unix://$RT/docker.sock" "$@"
 }
-busy_jobs() { pgrep -f 'Runner\.Worker' 2>/dev/null | wc -l; }
+# pgrep exits 1 when nothing matches; under pipefail that would fail the caller's n="$(busy_jobs)" and set -e
+# would end the script silently half-way (seen in the first owner --dry-run).
+busy_jobs() { { pgrep -f 'Runner\.Worker' 2>/dev/null || true; } | wc -l; }
 
 echo "== prerequisites"
 for b in socat nsenter runuser; do

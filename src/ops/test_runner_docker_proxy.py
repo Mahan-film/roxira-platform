@@ -43,6 +43,13 @@ class UnitText(unittest.TestCase):
         for f in (SCRIPT, HELPER):
             subprocess.run(["bash", "-n", str(f)], check=True)
 
+    def test_idle_box_does_not_end_the_script(self) -> None:
+        # With no job running, pgrep exits 1; under set -euo pipefail the old busy_jobs ended the script silently.
+        fn = next(ln for ln in SCRIPT.read_text().splitlines() if ln.startswith("busy_jobs()"))
+        prog = f"set -euo pipefail\n{fn}\npgrep() {{ return 1; }}\nn=\"$(busy_jobs)\"\necho \"n=$n\""
+        r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["n=0"]), r.stderr)
+
     def test_dockerd_uses_relay_for_every_registry(self) -> None:
         d = units()["docker.service.d/roxira-proxy.conf"]
         self.assertIn("Environment=HTTPS_PROXY=http://127.0.0.1:13128\n", d)
