@@ -34,7 +34,9 @@ ci.yml "Pick runner" (hosted ubuntu-slim) reads CI_RUNNER_MODE + CI_BOX_HEARTBEA
   and are never logged.
 - Launcher code lives root-owned in `/usr/local/lib/roxira-jit`, so a job cannot change it.
 - A busy slot stays "ok" in the heartbeat, so jobs queue on the box instead of spending hosted
-  minutes; a dead launcher or `HOLD` flips the slot to hosted within one tick (auto mode).
+  minutes; a dead launcher, `HOLD`, or a failed reachability probe (10 s `HEAD` via proxy env on
+  pinned `public.ecr.aws` and `ghcr.io` manifests for both slots, plus PyPI and npm for `light`)
+  flips the affected slot to `0` (`hosted` in `auto`/`main` mode) within one tick.
 - `hp` is never a JIT label: the old persistent runner keeps `hp` until it is retired.
 
 ## Install (once)
