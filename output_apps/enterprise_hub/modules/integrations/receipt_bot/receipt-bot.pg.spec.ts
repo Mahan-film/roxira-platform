@@ -188,4 +188,57 @@ describePg('ReceiptBot RLS isolation (NOSUPERUSER NOBYPASSRLS)', () => {
     );
     expect(pub[0]).toEqual({ lookup_p: false, consume_p: false, claim_p: false });
   });
+
+  it('proves receipt_bot_processed_updates has ENABLE RLS with zero policies and fails closed on direct app-role access', async () => {
+    const [tbl] = await ownerDs.query(`
+      SELECT c.relrowsecurity
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'receipt_bot_processed_updates'
+    `);
+    expect(tbl?.relrowsecurity).toBe(true);
+
+    const policies = await ownerDs.query(`
+      SELECT policyname
+      FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'receipt_bot_processed_updates'
+    `);
+    expect(policies).toHaveLength(0);
+
+    // Seed a claimed update via the SECURITY DEFINER function
+    expect(await repository.claimUpdate('bot-rls', 990001)).toBe(true);
+
+    // Direct SELECT as non-superuser NOBYPASSRLS role sees 0 rows
+    const selected = await appDs.query(
+      'SELECT bot_id, update_id FROM public.receipt_bot_processed_updates WHERE bot_id = $1',
+      ['bot-rls'],
+    );
+    expect(selected).toHaveLength(0);
+
+    // Direct UPDATE and DELETE affect 0 rows
+    const updated = await appDs.query(
+      'UPDATE public.receipt_bot_processed_updates SET update_id = 990002 WHERE bot_id = $1 RETURNING bot_id',
+      ['bot-rls'],
+    );
+    expect(updated[0]).toHaveLength(0);
+    expect(updated[1]).toBe(0);
+
+    const deleted = await appDs.query(
+      'DELETE FROM public.receipt_bot_processed_updates WHERE bot_id = $1 RETURNING bot_id',
+      ['bot-rls'],
+    );
+    expect(deleted[0]).toHaveLength(0);
+    expect(deleted[1]).toBe(0);
+
+    // Direct INSERT is refused by RLS
+    await expect(
+      appDs.query(
+        'INSERT INTO public.receipt_bot_processed_updates (bot_id, update_id) VALUES ($1, $2)',
+        ['bot-rls', 990003],
+      ),
+    ).rejects.toThrow(/row-level security policy/);
+
+    // Original claimed row remains intact and deduplicated
+    expect(await repository.claimUpdate('bot-rls', 990001)).toBe(false);
+  });
 });
