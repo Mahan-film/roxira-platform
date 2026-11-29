@@ -48,7 +48,8 @@ class UnitText(unittest.TestCase):
         fn = next(ln for ln in SCRIPT.read_text().splitlines() if ln.startswith("busy_jobs()"))
         prog = f"set -euo pipefail\n{fn}\npgrep() {{ return 1; }}\nn=\"$(busy_jobs)\"\necho \"n=$n\""
         r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout.split()), (0, ["n=0"]), r.stderr)
+        # BSD wc (macOS) pads the count with spaces; the box (GNU wc) does not. Compare without whitespace.
+        self.assertEqual((r.returncode, "".join(r.stdout.split())), (0, "n=0"), r.stderr)
 
     def test_dockerd_uses_relay_for_every_registry(self) -> None:
         d = units()["docker.service.d/roxira-proxy.conf"]
