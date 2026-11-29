@@ -25,6 +25,7 @@ import {
 import { EntityPreviewResponseDto } from '../dto/entity-preview-response.dto';
 import { parseCsv, ParsedCsv } from '../parsers/csv.parser';
 import { parseXlsx } from '../parsers/xlsx.parser';
+import { dbfReader } from '../readers/dbf.reader';
 import {
   DataImportBatchRepository,
   hashImportMapping,
@@ -123,7 +124,7 @@ export class EntityImportService {
     forcedEntity?: string,
   ): Promise<EntityPreviewResponseDto> {
     await this.quota.assertWithinQuota(tenantId);
-    const parsed = this.parseFile(file);
+    const parsed = await this.parseFile(file);
     const rowLimit = maxImportRows();
     if (parsed.rows.length > rowLimit) {
       throw new BadRequestException(
@@ -445,7 +446,7 @@ export class EntityImportService {
     return /^\d+$/.test(ownerId) ? Number(ownerId) : ownerId;
   }
 
-  private parseFile(file?: UploadedFilePayload): ParsedCsv {
+  private async parseFile(file?: UploadedFilePayload): Promise<ParsedCsv> {
     if (!file || !file.buffer) {
       throw new BadRequestException('فایلی بارگذاری نشده است.');
     }
@@ -456,7 +457,7 @@ export class EntityImportService {
       ) &&
       !(file.mimetype ?? '').toLowerCase().includes('spreadsheetml')
     ) {
-      throw new BadRequestException('فقط فایل‌های CSV و XLSX پذیرفته می‌شوند.');
+      throw new BadRequestException('فقط فایل‌های CSV، XLSX و DBF پذیرفته می‌شوند.');
     }
 
     const sizeLimit = maxSheetBytes();
@@ -473,6 +474,9 @@ export class EntityImportService {
       if (this.isXlsxFile(file)) {
         return parseXlsx(file.buffer, locateHeader);
       }
+      if (this.isDbfFile(file)) {
+        return await this.parseDbf(file);
+      }
       return parseCsv(file.buffer.toString('utf8'), maxImportRows(), locateHeader);
     } catch (error) {
       throw new BadRequestException(
@@ -487,6 +491,29 @@ export class EntityImportService {
       return true;
     }
     return (file.mimetype ?? '').toLowerCase().includes('spreadsheetml');
+  }
+
+  private isDbfFile(file: UploadedFilePayload): boolean {
+    const extension = path.extname(file.originalname ?? '').toLowerCase();
+    if (extension === '.dbf') {
+      return true;
+    }
+    return dbfReader.detect(file.buffer, file.originalname ?? 'import.dbf') > 0;
+  }
+
+  private async parseDbf(file: UploadedFilePayload): Promise<ParsedCsv> {
+    const pkg = await dbfReader.read(file.buffer, {
+      fileName: file.originalname ?? 'import.dbf',
+      depth: 0,
+    });
+    const table = pkg.tables[0];
+    if (!table) {
+      throw new BadRequestException('فایل DBF هیچ جدول داده‌ای ندارد.');
+    }
+    const headers = table.columns.map((c) => c.name);
+    const records = table.readPage(0, table.rowCount);
+    const rows = records.map((rec) => headers.map((h) => String(rec[h] ?? '')));
+    return { headers, rows };
   }
 
   private async resolveEntity(
