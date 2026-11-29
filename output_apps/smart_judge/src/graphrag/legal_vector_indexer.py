@@ -3,7 +3,6 @@ from __future__ import annotations
 import psycopg
 from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct
-from sentence_transformers import SentenceTransformer
 from src.roxira_config import postgres_dsn
 
 
@@ -15,6 +14,13 @@ COLLECTION = "roxira_legal_memory"
 class LegalVectorIndexer:
 
     def __init__(self):
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise RuntimeError(
+                "sentence-transformers is not installed; install the optional 'ingest' dependency group "
+                "(uv sync --group ingest) or use TEI embeddings."
+            ) from exc
 
         self.qdrant = QdrantClient(
             host="localhost",
