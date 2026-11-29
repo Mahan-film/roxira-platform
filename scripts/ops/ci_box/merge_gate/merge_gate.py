@@ -10,11 +10,11 @@ A PR is merged (squash, guarded by its head SHA) only when ALL hold:
   3. every required check is green on the exact head SHA;
   4. a review-desk comment for that exact head SHA says `Verdict: no blocker`, or a human APPROVED
      review on that head from an allowlisted numeric user id, or a hub/owner comment line
-     `DESK-OVERRIDE #<PR> <head sha>: <reason>` (id in approver_ids | owner_approver_ids,
+     `DESK-OVERRIDE #<PR> <head sha>: <reason>` (id in approver_ids | hub_ids | owner_approver_ids,
      exact head);
   4b. no hold: label `needs-human` / `do-not-merge` (block_labels), no `[needs owner]` in the title, and
-     no unresolved `BLOCKER:` comment from an allowlisted human (numeric id; cleared by a later
-     `UNBLOCK:`), and no unresolved hub/owner `Verdict: blocker` line posted after the head commit
+     no unresolved `BLOCKER:` comment from an allowlisted human / hub / owner (numeric id; cleared by a
+     later `UNBLOCK:`), and no unresolved hub/owner `Verdict: blocker` line posted after the head commit
      (cleared by a later `UNBLOCK:`, or a later OWNER-OK / DESK-OVERRIDE for the exact head);
   5. protected paths (decision B7: migrations, payment, auth, Dockerfile.prod, deploy scripts, workflows and
      the gate itself; `protected_globs`) are untouched, unless an owner wrote `OWNER-OK #<PR> <head sha7>` in a
@@ -140,6 +140,7 @@ DEFAULTS = {
     "desk_retry_minutes": 90,
     "desk_max_dispatches_per_head": 2,
     "approver_ids": [],
+    "hub_ids": [],
     "owner_approver_ids": [],
 }
 GREEN = {"success", "skipped", "neutral"}
@@ -369,6 +370,14 @@ class Gate:
             return user.get("id") in ids
         return user.get("login") in set(self.cfg["review_comment_authors"])
 
+    def _hold_and_override_ids(self) -> set[int]:
+        """Numeric user ids allowed to hold/unblock a PR or post DESK-OVERRIDE."""
+        return (
+            set(self.cfg["approver_ids"])
+            | set(self.cfg["hub_ids"])
+            | set(self.cfg["owner_approver_ids"])
+        )
+
     def hold_reason(self, pr: dict, labels: set[str]) -> str:
         """Explicit human holds: labels, title marker, unresolved BLOCKER: comment (allowlisted id).
 
@@ -381,7 +390,7 @@ class Gate:
         for m in self.cfg["block_title_markers"]:
             if m.lower() in title:
                 return f"title contains `{m}`"
-        humans = set(self.cfg["approver_ids"]) | set(self.cfg["owner_approver_ids"])
+        humans = self._hold_and_override_ids()
         if not humans:
             return ""
         owners = set(self.cfg["owner_approver_ids"])
@@ -439,7 +448,7 @@ class Gate:
         comments = self.api("GET", self.p(f"issues/{n}/comments?per_page=100"), paginate=True)
         if self.latest_desk_verdict(comments, head) == "no blocker":
             return True, "review desk: no blocker"
-        humans = set(self.cfg["approver_ids"]) | set(self.cfg["owner_approver_ids"])
+        humans = self._hold_and_override_ids()
         for c in comments:
             uid = (c.get("user") or {}).get("id")
             if uid in humans and self.marker_for(DESK_OVERRIDE_RE, c.get("body") or "", n, head):

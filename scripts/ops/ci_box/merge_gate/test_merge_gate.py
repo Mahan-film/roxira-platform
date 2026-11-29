@@ -906,3 +906,45 @@ def test_legacy_dispatch_entry_counts_once_but_undispatched_head_is_not_counted(
     clock["t"] += 91 * 60
     g.tick()
     assert len(dispatches(api)) == 2
+
+
+# ---- hub_ids (#1557) ----------------------------------------------------------------------
+def test_hub_ids_default_empty():
+    assert mg.DEFAULTS["hub_ids"] == []
+
+
+def test_hub_ids_can_hold_unblock_and_override_even_with_approver_ids_empty(tmp_path):
+    cfg = {"approver_ids": [], "hub_ids": [555], "owner_approver_ids": [1]}
+    # BLOCKER: holds and UNBLOCK: clears
+    (st, code, why), _ = evaluate(tmp_path, [review("no blocker"), hub("BLOCKER: wait", uid=555)], cfg_over=cfg)
+    assert (st, code) == (mg.REFUSE, "hold") and "BLOCKER:" in why
+    (st, _, _), _ = evaluate(tmp_path, [review("no blocker"), hub("BLOCKER: wait", uid=555), hub("UNBLOCK: ok", uid=555)],
+                             cfg_over=cfg)
+    assert st == mg.MERGE
+
+    # Verdict: blocker after head holds; cleared by UNBLOCK:, hub DESK-OVERRIDE, or owner OWNER-OK (not hub OWNER-OK)
+    (st, code, _), _ = evaluate(tmp_path, [review("no blocker"), hub("Verdict: blocker", uid=555)], cfg_over=cfg)
+    assert (st, code) == (mg.REFUSE, "hold")
+    for clear in (hub("UNBLOCK: fixed", uid=555),
+                  hub(f"DESK-OVERRIDE #7 {HEAD[:7]}: checked", uid=555),
+                  hub(f"OWNER-OK #7 {HEAD[:7]}", uid=1)):
+        (st, _, why), _ = evaluate(tmp_path, [review("no blocker"), hub("Verdict: blocker", uid=555), clear],
+                                   cfg_over=cfg)
+        assert st == mg.MERGE, (clear, why)
+    (st, code, _), _ = evaluate(tmp_path,
+                                [review("no blocker"), hub("Verdict: blocker", uid=555),
+                                 hub(f"OWNER-OK #7 {HEAD[:7]}", uid=555)],
+                                cfg_over=cfg)
+    assert (st, code) == (mg.REFUSE, "hold")
+
+    # DESK-OVERRIDE from hub_ids releases rule 4 when no desk verdict exists
+    g, _ = make(tmp_path, cfg_over=cfg, comments=[review("blocker"), hub(f"DESK-OVERRIDE #7 {HEAD[:7]}: hub ok", uid=555)])
+    assert g.tick() == "7"
+
+
+def test_hub_ids_approved_review_never_counts_as_approval(tmp_path):
+    cfg = {"approver_ids": [], "hub_ids": [555], "owner_approver_ids": [1]}
+    rv = [{"user": {"id": 555}, "state": "APPROVED", "commit_id": HEAD}]
+    (st, code, _), _ = evaluate(tmp_path, comments=[], reviews=rv, cfg_over=cfg)
+    assert (st, code) == (mg.REFUSE, "review")
+
