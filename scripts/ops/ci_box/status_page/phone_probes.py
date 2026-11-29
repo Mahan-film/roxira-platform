@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-from decimal import Decimal, ROUND_HALF_UP
 import math
 import os
 import re
@@ -38,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 # image substring -> role (first match wins; "livekit/sip" must come before "redis" etc.)
@@ -694,10 +694,12 @@ def render_section(phone: dict | None, e, dot, now: float) -> str:
         t += f"<tr><td>SIP-port firewall drops (1 h / 24 h)</td><td>{dot('ok' if not u.get('drops_1h') else 'failed', txt)}</td></tr>"
     costs = phone.get("costs") or {}
     if costs.get("state") == "ok":
-        spend_cents = costs.get("spend_cents", 0.0)
-        cap_cents = costs.get("cap_cents", 100000)
-        pct = costs.get("ratio", 0.0) * 100
-        txt = f"${spend_cents / 100:.2f} / ${cap_cents / 100:.2f} ({pct:.1f}%)"
+        spend_cents = int(costs.get("spend_cents", 0))
+        cap_cents = int(costs.get("cap_cents", 100000))
+        spend_d, spend_c = divmod(spend_cents, 100)
+        cap_d, cap_c = divmod(cap_cents, 100)
+        ratio_tenths = (spend_cents * 1000) // cap_cents if cap_cents > 0 else 0
+        txt = f"${spend_d}.{spend_c:02d} / ${cap_d}.{cap_c:02d} ({ratio_tenths // 10}.{ratio_tenths % 10}%)"
         st = "failed" if costs.get("cap_exceeded") else ("warning" if costs.get("alert_80") else "ok")
         t += f"<tr><td>phone monthly spend</td><td>{dot(st, txt)}</td></tr>"
     return t + "</table>"
