@@ -30,8 +30,8 @@ test.describe('S7 · hash-chained audit verify (#1473)', () => {
     return JSON.parse(text) as T;
   }
 
-  async function apiGet<T>(page: Page, token: string, route: string): Promise<T> {
-    const res = await page.request.get(`/api/backend/enterprise-hub/${route}`, {
+  async function apiGetRoot<T>(page: Page, token: string, route: string): Promise<T> {
+    const res = await page.request.get(`/api/backend/${route}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     const text = await res.text();
@@ -87,7 +87,7 @@ test.describe('S7 · hash-chained audit verify (#1473)', () => {
     );
     expect(reversed.status).toBe('POSTED');
 
-    const auditList = await apiGet<{ items: Array<{ id: string; action: string }> }>(
+    const auditList = await apiGetRoot<{ items: Array<{ id: string; action: string }> }>(
       page,
       token,
       'org/audit?limit=50',
@@ -95,7 +95,7 @@ test.describe('S7 · hash-chained audit verify (#1473)', () => {
     const actions = auditList.items.map((item) => item.action);
     expect(actions).toEqual(expect.arrayContaining(['ledger.entry.posted', 'ledger.entry.reversed']));
 
-    const verdict = await apiGet<{
+    const verdict = await apiGetRoot<{
       ok: boolean;
       checked: number;
       brokenAtId: string | null;
