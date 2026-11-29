@@ -10,8 +10,8 @@ You are a fresh session with no memory. Everything you need is in git, GitHub an
 ## 0. Start (once per run)
 1. `git fetch origin && git checkout main && git pull`.
 2. `source scripts/dev/lane_env.sh`, then `bash scripts/dev/lane_preflight.sh {LANE}`. On any `FAIL`: post BLOCKED on issue 592 (format in `docs/antigravity/LANE_RULES.md`) and stop.
-3. Read `docs/agents/LESSONS.md` and `docs/antigravity/LANE_RULES.md` once. Read the newest `## WAVE` comment on issue 592 once. Do not re-read them per row.
-4. `bash scripts/dev/whoswhat.sh` once.
+3. `python3 scripts/dev/live_state.py --lane {LANE}`: one short brief with your open PRs (WIP count, the ones to repair), your lane issues, your section of the newest `## WAVE`, newer `HUB -> LANES` lines for you, and rows claimed in the last 2 h. Use it instead of reading the whole WAVE thread or listing PRs by hand (saves tokens). Open the full WAVE comment only if the brief says "not found".
+4. Read `docs/agents/LESSONS.md` and `docs/antigravity/LANE_RULES.md` once per run, not per row.
 5. `bash scripts/dev/install_hooks.sh` once.
 
 ## 1. Queue
@@ -23,13 +23,14 @@ Rows, in this order:
 Lane M1 has no build queue: it only runs step 6 for every open PR. M2/L8 only repair existing PRs. P1 only plans.
 
 ## 2. WIP cap
-Count your open PRs (branch `agent/antigravity-{lane}/*`, plus "taking" lines on issue 592). Do not count `WAITING-OWNER` PRs. If the count is 8 or more, start no new row: fix blockers, rebase, then stop with a report.
+Count your open PRs (branch `agent/antigravity-{lane}/*` or `agent/antigravity-{lane}-<login>/*`, plus "taking" lines on issue 592; `python3 scripts/dev/live_state.py --lane {LANE}` counts them for you). Do not count `WAITING-OWNER` PRs. If the count is 8 or more, start no new row: fix blockers, rebase, then stop with a report.
 
 ## 3. Loop (one row at a time)
 1. Pick the top unclaimed row. Skip anything another lane claimed on issue 592 in the last 2 hours.
 2. Claim: `bash scripts/dev/claim.sh <issue> --agent antigravity-{lane}`. This creates the worktree (on the work disk after `lane_env.sh`), branch and draft PR (the lock). Post `taking #<issue> ({LANE})` on issue 592. Work only in that worktree.
 3. Protected path check before editing. If the row touches migrations, payment, auth, `Dockerfile.prod`, deploy scripts, `.github/workflows`, nginx, production compose, or B1 core (Smart Judge core prompts/algorithms, billing, pricing, tax rules, any `country_packs/**`): add label `needs-human` (`gh pr edit <n> --add-label needs-human`), post the Handoff block, do NOT add `merge-queue`, take the next row. Write only files in your lane's slice.
 4. Put a 5-line plan in the PR body. Implement the smallest change that meets "Done when" (about 400 lines and 8 files at most; split larger rows into independent PRs). Reuse open-source code per `docs/strategy/research/R19_REUSE_MAP.md`. Follow `.agents/rules/roxira-always.md`.
+   Run `python3 scripts/dev/repo_map.py --module <path>` for the module you touch before opening files.
 5. Test only what CI collects (`.github/workflows/ci.yml`, `src/ci_quarantine.py`), only for touched files: backend `npx jest <touched specs>`; frontend `npm run lint` then `npm run build` in the frontend folder; Python only the CI-listed test files. NEVER run `pytest` over `src/` or the repo root. Run `python3 scripts/ci/check_agent_guards.py` before pushing.
 6. Push once: `LOCAL_CI_SKIP_PYTEST=1 FRESH_DB_PORT=<unique port> git push`. Never `--no-verify`. Wait once, long, for the hook; do not poll. Then `gh pr view <n> --json mergeable,headRefOid` must say MERGEABLE.
 7. Ready: `gh pr ready <n>`. Fill "Coordinator must add" and "What was NOT checked" in the PR body. If the PR is not draft, not `needs-human`, not `do-not-merge`, has no `[needs owner]` in the title, and local tests passed: `gh pr edit <n> --add-label merge-queue`. Never run `gh pr merge` or `--auto`. Never write `Cross-family review` or `Verdict:` comments.

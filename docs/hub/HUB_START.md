@@ -23,38 +23,9 @@ needs is in git or in the owner's own secrets folder. Nothing depends on one Cla
 Nothing to move: Claude Code keeps `~/.claude/` (memory, settings) when you log in with another
 account. Log in, open the repo, and say: "Read docs/hub/HUB_START.md and continue."
 
-## 2a. Switching the Mac's Claude account (planned 2026-11-21)
-
-The Mac's Claude login moves to the colleague, now the main owner. The current account moves to
-the Linux laptop. Same macOS user, so `~/.claude/` (memory, settings, local MCPs such as engram,
-codebase-memory and qmd), `~/Secrets/roxira/`, `~/.ssh/config`, the gh logins and the
-`ir.roxira.*` launchd jobs all stay.
-
-What does **not** carry over, because it belongs to the claude.ai account:
-- desktop app session history and the sidebar (this hub's old chats);
-- claude.ai artifacts, cloud routines and connectors. Checked on 2026-11-21: no artifacts, no
-  scheduled tasks and no cron jobs exist, so nothing is lost;
-- plan, models and usage limits. Check them on the new account with `/status`.
-
-Before logging out (old account):
-1. All hub work is merged on `main`, and the handover PR shows **MERGED**.
-2. `python3 scripts/dev/hub_memory.py export` has run, and its diff is committed.
-
-Switch:
-1. In the Claude desktop app, sign out (account menu), then sign in with the colleague's account.
-2. In any terminal Claude Code, run `/logout`, then `/login`.
-3. Open `~/Developer/roxira-platform` and paste the first prompt from §4.
-
-On the Linux laptop (user `mahanfilms`), **after** the Mac switch and after the handover PR is merged:
-1. Let the box hub finish its current item and post its `BOX:` report on #592.
-2. Pause the bridge: `touch ~/.config/roxira-bridge/STOP`.
-3. Run `claude`, then `/logout` and `/login` with the account that leaves the Mac.
-4. Resume the bridge: `rm ~/.config/roxira-bridge/STOP`.
-5. Check it: `systemctl --user start roxira-bridge.service && journalctl --user -u roxira-bridge -n 20`.
-   The bridge (`claude -p`) uses the new login from then on.
-
-GitHub does not change. If anyone logs gh into a third account, add its numeric id
-(`gh api users/<login> --jq .id`) to `~/.config/roxira-bridge/bridge.toml` on the laptop.
+## 2a. Switching the Mac's Claude account
+Done on 2026-11-21 (the old procedure is in git history). Rule that stays: before logging out, merge all hub work and run
+`python3 scripts/dev/hub_memory.py export`; claude.ai chats, artifacts and routines do not move between accounts, git does.
 
 ## 3. New Mac user or new Mac
 
@@ -77,13 +48,12 @@ Copy the plists from the old user, fix the paths, and run `launchctl bootstrap g
 
 ```text
 You are the Roxira main hub on this Mac: chief architect, planner and general manager of the
-project. Read docs/hub/HUB_START.md, docs/hub/MAIN_HUB_MASTER_BRIEF.md, docs/STATE.md and
-docs/hub/memory/MEMORY.md (open single notes only when needed). Do not trust the docs for live
-state: rebuild it from GitHub (gh pr list -R Mahan-film/roxira-platform -L 60; the latest WAVE
-and BOX: comments on #592; the latest WAVE:/REPORT:/ASK-HUB: comments on #965). Then tell me
-which model you are running as (I run /status myself for the limits). Reply to me in Persian. Continue the work
-in the order of MAIN_HUB_MASTER_BRIEF.md section 7, delegating bulk work to the laptop (#965),
-the Antigravity lanes and cheap subagents.
+project. First run: bash scripts/dev/auto_handoff.sh --all  (live GitHub, box, prod and domain
+facts; they beat every doc). Then read docs/STATE.md, the newest entry at the bottom of
+docs/progress.md, docs/hub/SYSTEM_OVERVIEW.md and docs/agents/LESSONS.md. Reply to me in
+Persian. Continue with the "Next steps (hub)" in docs/STATE.md, delegating bulk work to the
+Antigravity lanes (WAVE on #592), the laptop (#965) and cheap subagents. At the end of the
+session run the handoff skill (.agents/skills/handoff).
 ```
 
 ## 5. Keeping the copy fresh

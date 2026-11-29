@@ -78,3 +78,12 @@ legal-graph = [
 research-mcp = [
     "mcp>=1.2.0",
 ]
+
+# ── آفلاین/بلع اسناد و مدل‌های برداری محلی (خارج از ایمیج API تولید) ─────────
+# نصب فقط برای اسکریپت‌های CLI آفلاین؛ در ایمیج API از TEI و pypdfium2 استفاده می‌شود.
+ingest = [
+    "docling>=2.5.0",
+    "sentence-transformers>=6.1.0",
+    "torch>=2.14.1",
+    "torchvision>=0.29.1",
+]

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Model-free handoff: print a compact state block to stdout.
-#   - current branch and the count of `git status --short` lines
-#   - the 10 newest open PRs by the current gh user (number, title, mergeStateStatus),
-#     only if gh works; time-limited, failures ignored
-#   - the first 40 lines of docs/STATE.md
-# Used as a Claude Code SessionStart hook (matcher "compact"), so the state comes
-# back after every compaction without a model call. Any agent can run it by hand.
+# Model-free handoff: print a compact state block to stdout for a new or compacted session.
+#   1. branch and the count of uncommitted files
+#   2. live facts from GitHub (scripts/dev/live_state.py: main, CI, open PRs, merge queue,
+#      box runners/heartbeat, newest hub notes); time-limited, failures ignored
+#   3. docs/STATE.md (curated current truth, first 60 lines)
+#   4. the newest entry of docs/progress.md (the session journal)
+# Used as the Claude Code SessionStart hook (startup, resume, compact). Any agent or tool
+# (Antigravity, OpenCode, a person) can run it by hand: bash scripts/dev/auto_handoff.sh
+# Add --all to also probe production and the public domains (Mac hub only).
 # It never fails: it always exits 0.
 
 set -u
@@ -16,38 +18,34 @@ if [ -z "$root" ]; then
 fi
 cd "$root" 2>/dev/null || exit 0
 
-GH_TIMEOUT="${AUTO_HANDOFF_GH_TIMEOUT:-8}"
+LIVE_TIMEOUT="${AUTO_HANDOFF_TIMEOUT:-25}"
 
 # macOS has no `timeout`; perl's alarm kills the child after N seconds.
 run_limited() {
-  perl -e 'alarm shift; exec @ARGV' "$GH_TIMEOUT" "$@"
+  perl -e 'alarm shift; exec @ARGV' "$LIVE_TIMEOUT" "$@"
 }
 
 echo "=== auto handoff (no model call) ==="
 branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 changes="$(git status --short 2>/dev/null | wc -l | tr -d ' ')"
-echo "branch: $branch"
-echo "uncommitted changes (git status --short): ${changes:-unknown}"
+echo "branch: $branch; uncommitted files: ${changes:-unknown}"
 
-echo "--- my open PRs (newest 10) ---"
-if command -v gh >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
-  prs="$(run_limited gh pr list --author @me --state open --limit 10 \
-    --json number,title,mergeStateStatus \
-    --template '{{range .}}#{{.number}} [{{.mergeStateStatus}}] {{.title}}{{"\n"}}{{end}}' 2>/dev/null)" || prs=""
-  if [ -n "$prs" ]; then
-    printf '%s\n' "$prs"
-  else
-    echo "(none, or gh unavailable)"
-  fi
+if command -v python3 >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && [ -f scripts/dev/live_state.py ]; then
+  run_limited python3 scripts/dev/live_state.py "$@" 2>/dev/null || echo "(live state unavailable: gh offline or timed out)"
 else
-  echo "(gh not installed)"
+  echo "(live state skipped: python3/perl missing)"
 fi
 
-echo "--- docs/STATE.md (first 40 lines) ---"
+echo "--- docs/STATE.md (first 60 lines; live facts above win) ---"
 if [ -f docs/STATE.md ]; then
-  head -n 40 docs/STATE.md
+  head -n 60 docs/STATE.md
 else
   echo "(docs/STATE.md not found)"
+fi
+
+echo "--- newest docs/progress.md entry ---"
+if [ -f docs/progress.md ]; then
+  awk '/^## 20[0-9][0-9]-/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' docs/progress.md | head -n 25
 fi
 echo "=== end auto handoff ==="
 exit 0

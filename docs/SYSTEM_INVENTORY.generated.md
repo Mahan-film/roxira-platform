@@ -39,6 +39,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent-automerge.yml | Agent auto-merge | workflow_dispatch, workflow_run |
 | agent-review.yml | Agent review | pull_request_target, workflow_dispatch |
 | agent-task.yml | Agent task | issues, workflow_dispatch |
+| box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
 | build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
@@ -70,7 +71,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 ## Python
 
 - pyproject requires-python: `>=3.13`
-- Dockerfile.prod base image: `python:3.11-slim`
+- Dockerfile.prod base image: `python:3.13-slim`
 - pyproject.toml: fastapi >=0.115.0, httpx >=0.28.1, pydantic >=2.13.4
 - Dockerfile.prod: fastapi ==0.143.0, httpx (unpinned), pydantic (unpinned)
 
