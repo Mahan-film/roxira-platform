@@ -18,7 +18,7 @@ export class TotpRepository {
   find(userId: string): Promise<UserTotpEntity | null> {
     return this.withUserScope(userId, (r) => r.findOne({ where: { userId } }));
   }
-  save(entity: Partial<UserTotpEntity>): Promise<UserTotpEntity> {
+  async save(entity: Partial<UserTotpEntity>): Promise<UserTotpEntity> {
     if (!entity.userId) {
       throw new Error('TotpRepository.save requires userId for RLS scope');
     }
