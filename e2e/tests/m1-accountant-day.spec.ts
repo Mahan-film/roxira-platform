@@ -448,6 +448,259 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     );
   });
 
+  // ---------------------------------------------------------------------------
+  // [#1473 S1] Sign-up chart, built-in role matrix and cross-tenant refusal.
+  // These steps use their own company (signed up below), so the shared tenant's chart stays empty until
+  // step 02 applies the template. The shared tenant's token only plays "tenant B" in the refusal step.
+  // ---------------------------------------------------------------------------
+
+  interface S1Account {
+    code: string;
+    level?: string | null;
+    parentCode?: string | null;
+  }
+
+  const s1 = {
+    ownerToken: '',
+    tenantId: '',
+    accounts: [] as S1Account[],
+    viewerToken: '',
+    viewerUsername: '',
+    accountantToken: '',
+    voucherId: 0,
+    voucherNumber: '',
+  };
+
+  /** Request with an explicit bearer token (the shared helpers always use the shared tenant's token). */
+  async function s1Request(
+    page: Page,
+    method: 'GET' | 'POST',
+    route: string,
+    token: string | null,
+    data?: unknown,
+  ): Promise<{ status: number; text: string; json: () => unknown }> {
+    const res = await page.request.fetch(`/api/backend/${route}`, {
+      method,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      ...(data === undefined ? {} : { data }),
+    });
+    const text = await res.text();
+    return { status: res.status(), text, json: () => JSON.parse(text) as unknown };
+  }
+
+  const s1Password = () => `${crypto.randomBytes(12).toString('base64url')}-Aa1`;
+
+  /** A balanced two-line voucher on accounts that both the lazy default seed and the template have. */
+  const s1VoucherBody = (entryNumber: string) => ({
+    entryNumber,
+    date: new Date().toISOString(),
+    description: '[#1473 S1] role matrix',
+    lines: [
+      { accountCode: '1010', debit: '1000000.00', credit: '0.00' },
+      { accountCode: '3010', debit: '0.00', credit: '1000000.00' },
+    ],
+  });
+
+  test('01b [#1473 S1] sign up a second fresh company over HTTP, the way the sign-up page does', async ({ page }) => {
+    const suffix = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const password = s1Password();
+    // Same body as password-auth-panel.tsx sends in sign-up mode (email, password, organizationName).
+    const signup = await s1Request(page, 'POST', 'auth/signup', null, {
+      email: `s1_${suffix}@example.com`,
+      username: `s1_${suffix}`,
+      password,
+      displayName: 'S1 Owner',
+      organizationName: `شرکت اس‌یک ${suffix}`,
+    });
+    expect(signup.status, `POST auth/signup must return 201: ${signup.text.replace(password, '***').slice(0, 300)}`).toBe(
+      201,
+    );
+    const body = signup.json() as { accessToken?: string; mfaRequired?: boolean };
+    expect(body.mfaRequired).toBeUndefined();
+    expect(body.accessToken, 'sign-up returned an access token').toBeTruthy();
+    s1.ownerToken = body.accessToken!;
+    s1.tenantId = tenantIdOfToken(s1.ownerToken);
+    expect(s1.tenantId, 'the sign-up created an organisation').toBeTruthy();
+    expect(s1.tenantId, 'not the shared tenant of this gate').not.toBe(state.tenantId);
+
+    // No template is applied here: this is exactly what a new company sees.
+    const list = await s1Request(page, 'GET', 'enterprise-hub/accounting/accounts', s1.ownerToken);
+    expect(list.status, `GET accounting/accounts: ${list.text.slice(0, 300)}`).toBe(200);
+    s1.accounts = list.json() as S1Account[];
+    expect(Array.isArray(s1.accounts)).toBe(true);
+  });
+
+  test('01c [#1473 S1] a new company has the 4-level default chart without applying a template', async () => {
+    // GAP: sign-up creates no chart; the first accounts call seeds 11 flat accounts without levels or parents,
+    // and the 4-level chart exists only behind POST accounting/chart-templates/:key/apply (issue #1614).
+    // The expected-failure marker lives only on this step, so sign-up (01b), roles and refusal run as normal tests.
+    // When #1614 is fixed this step passes unexpectedly: remove the marker then.
+    test.fail(true, 'GAP #1614: sign-up does not create the 4-level default chart of accounts');
+
+    const byLevel = (level: string) => s1.accounts.filter((a) => a.level === level);
+    const parentOf = (code: string) => s1.accounts.find((a) => a.code === code)?.parentCode;
+    const levelOf = (code: string) => s1.accounts.find((a) => a.code === code)?.level;
+
+    // Counts of the iran-trading template (the one the M1 figures rely on: 1030, 4020, 5110).
+    expect(
+      {
+        GROUP: byLevel('GROUP').length,
+        KOL: byLevel('KOL').length,
+        MOEIN: byLevel('MOEIN').length,
+        TAFSILI: byLevel('TAFSILI').length,
+      },
+      'accounts per level of the default chart',
+    ).toEqual({ GROUP: 6, KOL: 12, MOEIN: 65, TAFSILI: 2 });
+
+    // Parent chains: moein -> kol -> group, and tafsili -> moein -> kol -> group.
+    expect([levelOf('1020'), parentOf('1020')], 'receivables is a moein under kol 10').toEqual(['MOEIN', '10']);
+    expect([levelOf('10'), parentOf('10')], 'current assets is a kol under group 1').toEqual(['KOL', '1']);
+    expect([levelOf('1'), parentOf('1')], 'assets is a group without parent').toEqual(['GROUP', null]);
+    expect([levelOf('2010'), parentOf('2010')]).toEqual(['MOEIN', '20']);
+    expect([levelOf('101101'), parentOf('101101')], 'central cash box is a tafsili under cash moein 1011').toEqual([
+      'TAFSILI',
+      '1011',
+    ]);
+    expect([levelOf('1011'), parentOf('1011')]).toEqual(['MOEIN', '10']);
+    for (const code of ['1030', '4020', '5110']) {
+      expect(levelOf(code), `account ${code} used by the M1 figures`).toBe('MOEIN');
+    }
+  });
+
+  test('01d [#1473 S1] role matrix: built-in roles exist; a read-only user is refused posting, an accountant is not', async ({
+    page,
+  }) => {
+    // The built-in roles and their permissions, as the owner sees them (org/roles lists SYSTEM_ROLES).
+    const rolesRes = await s1Request(page, 'GET', 'org/roles', s1.ownerToken);
+    expect(rolesRes.status, `GET org/roles: ${rolesRes.text.slice(0, 300)}`).toBe(200);
+    const roles = (rolesRes.json() as { system: Array<{ key: string; deprecated: boolean; permissions: string[] }> })
+      .system;
+    const role = (key: string) => {
+      const found = roles.find((r) => r.key === key);
+      expect(found, `built-in role ${key} exists`).toBeTruthy();
+      return found!;
+    };
+    expect(roles.map((r) => r.key).sort()).toEqual(
+      [
+        'accountant',
+        'admin',
+        'cheque_reviewer',
+        'hr',
+        'legacy_member',
+        'owner',
+        'partner_advisor',
+        'read_only',
+        'sales',
+      ].sort(),
+    );
+    expect(role('legacy_member').deprecated, 'legacy_member is kept for migrated staff only').toBe(true);
+    expect(role('owner').permissions).toEqual(expect.arrayContaining(['accounting:post', 'members:admin', 'security:admin']));
+    expect(role('admin').permissions).toContain('members:admin');
+    expect(role('admin').permissions, 'admin cannot hand out security administration').not.toContain('security:admin');
+    expect(role('accountant').permissions).toEqual(expect.arrayContaining(['accounting:read', 'accounting:post']));
+    expect(role('accountant').permissions).not.toContain('members:admin');
+    expect(role('read_only').permissions).toContain('accounting:read');
+    for (const forbidden of ['accounting:create', 'accounting:post', 'members:admin']) {
+      expect(role('read_only').permissions, `read_only has no ${forbidden}`).not.toContain(forbidden);
+    }
+    expect(role('sales').permissions).not.toContain('accounting:read');
+
+    // Two staff accounts created through the real member API, each signs in with its own password.
+    const suffix = `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
+    async function createStaff(roleKey: string, tag: string): Promise<string> {
+      const username = `s1${tag}_${suffix}`;
+      const password = s1Password();
+      const created = await s1Request(page, 'POST', 'org/members', s1.ownerToken, {
+        username,
+        password,
+        displayName: `S1 ${roleKey}`,
+        roleKey,
+      });
+      expect(created.status, `POST org/members (${roleKey}): ${created.text.replace(password, '***').slice(0, 300)}`).toBe(
+        201,
+      );
+      const login = await s1Request(page, 'POST', 'auth/login', null, { identifier: username, password });
+      expect(login.status, `POST auth/login (${roleKey}): ${login.text.replace(password, '***').slice(0, 300)}`).toBe(200);
+      const session = login.json() as { accessToken?: string; mfaRequired?: boolean };
+      expect(session.mfaRequired).toBeUndefined();
+      expect(session.accessToken, `${roleKey} signed in`).toBeTruthy();
+      expect(tenantIdOfToken(session.accessToken!), `${roleKey} works inside the owner's company`).toBe(s1.tenantId);
+      if (roleKey === 'read_only') s1.viewerUsername = username;
+      return session.accessToken!;
+    }
+    s1.viewerToken = await createStaff('read_only', 'v');
+    s1.accountantToken = await createStaff('accountant', 'a');
+
+    const me = await s1Request(page, 'GET', 'org/me', s1.viewerToken);
+    expect(me.status).toBe(200);
+    expect((me.json() as { organization: { roleKey: string } }).organization.roleKey).toBe('read_only');
+
+    // The read-only user can read but not post: same route, same body.
+    const read = await s1Request(page, 'GET', 'enterprise-hub/accounting/accounts', s1.viewerToken);
+    expect(read.status, `read_only reads the chart: ${read.text.slice(0, 200)}`).toBe(200);
+    const stamp = `S1-${suffix}`;
+    const refused = await s1Request(
+      page,
+      'POST',
+      'enterprise-hub/accounting/journal-entries',
+      s1.viewerToken,
+      s1VoucherBody(`${stamp}-V`),
+    );
+    expect(refused.status, `read_only must not post a voucher: ${refused.text.slice(0, 300)}`).toBe(403);
+
+    // The accountant and the owner post the same voucher shape and get 201.
+    const byAccountant = await s1Request(
+      page,
+      'POST',
+      'enterprise-hub/accounting/journal-entries',
+      s1.accountantToken,
+      s1VoucherBody(`${stamp}-A`),
+    );
+    expect(byAccountant.status, `accountant posts a voucher: ${byAccountant.text.slice(0, 300)}`).toBe(201);
+    s1.voucherNumber = `${stamp}-O`;
+    const byOwner = await s1Request(
+      page,
+      'POST',
+      'enterprise-hub/accounting/journal-entries',
+      s1.ownerToken,
+      s1VoucherBody(s1.voucherNumber),
+    );
+    expect(byOwner.status, `owner posts a voucher: ${byOwner.text.slice(0, 300)}`).toBe(201);
+    s1.voucherId = (byOwner.json() as { id: number }).id;
+    expect(s1.voucherId).toBeGreaterThan(0);
+  });
+
+  test('01e [#1473 S1] cross-tenant refusal: another company cannot read this company\'s voucher', async ({ page }) => {
+    expect(s1.voucherId, 'step 01d posted a voucher in the second company').toBeGreaterThan(0);
+    const route = `enterprise-hub/accounting/journal-entries/${s1.voucherId}`;
+
+    // Control: the owner of the company that holds the voucher can read it.
+    const own = await s1Request(page, 'GET', route, s1.ownerToken);
+    expect(own.status, `owner reads own voucher: ${own.text.slice(0, 200)}`).toBe(200);
+    expect((own.json() as { entryNumber: string }).entryNumber).toBe(s1.voucherNumber);
+
+    // The shared tenant of this gate is "tenant B": 403 or 404, and never the voucher.
+    const other = await s1Request(page, 'GET', route, state.accessToken);
+    expect([403, 404], `tenant B reading tenant A's voucher: ${other.status} ${other.text.slice(0, 200)}`).toContain(
+      other.status,
+    );
+    expect(other.text, 'the refusal does not leak the voucher').not.toContain(s1.voucherNumber);
+
+    const search = await s1Request(
+      page,
+      'GET',
+      `enterprise-hub/accounting/journal-entries?entryNumber=${encodeURIComponent(s1.voucherNumber)}`,
+      state.accessToken,
+    );
+    expect(search.status).toBe(200);
+    expect(search.text, "tenant B's voucher list does not contain tenant A's voucher").not.toContain(s1.voucherNumber);
+
+    // Members of tenant A are not visible to tenant B either.
+    const members = await s1Request(page, 'GET', 'org/members', state.accessToken);
+    expect(members.status).toBe(200);
+    expect(members.text).not.toContain(s1.viewerUsername);
+  });
+
   test('02 chart from template: apply the iran-trading chart and open fiscal year 1405 [T91]', async ({ page }) => {
     // POST accounting/chart-templates/:key/apply answers 200 (not 201) and is additive.
     const applied = await postApi<{ added: number; classified: number }>(
