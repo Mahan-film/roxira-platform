@@ -137,3 +137,61 @@ def test_render_lane_flags_wip_cap(ls):
         }
     )
     assert "AT CAP" in out and "repair #0 [DIRTY]" in out
+
+
+def test_render_parses_ci_box_health_and_handles_malformed(ls):
+    now_epoch = int(dt.datetime.now(dt.UTC).timestamp())
+    valid_health = (
+        f"v1 t={now_epoch - 300} proxy=ok reg=ok pypi=fail disk=42 srv=38 ram=24 "
+        "phone=up sip=yes gate=run mirror=2026-11-29 restic=2026-11-28 "
+        "export=2026-11-29 drill=2026-11-25"
+    )
+    res = {
+        "vars": [
+            {
+                "name": "CI_RUNNER_MODE",
+                "value": "main",
+                "updated_at": _iso(dt.timedelta(minutes=5)),
+            },
+            {
+                "name": "CI_BOX_HEARTBEAT",
+                "value": f"{now_epoch - 60} 2 0",
+                "updated_at": _iso(dt.timedelta(minutes=1)),
+            },
+            {
+                "name": "CI_BOX_HEALTH",
+                "value": valid_health,
+                "updated_at": _iso(dt.timedelta(minutes=5)),
+            },
+        ],
+        "runners": [{"name": "box-1", "status": "online"}],
+    }
+    out = ls.render(res, want_prod=False, want_sites=False)
+    assert "health 5m: proxy=ok reg=ok pypi=fail disk=42% srv=38% ram=24G" in out
+    assert "phone=up sip=yes gate=run mirror=2026-11-29 restic=2026-11-28" in out
+    assert "health invalid" not in out
+
+    bad_res = {
+        "vars": [
+            {
+                "name": "CI_RUNNER_MODE",
+                "value": "main",
+                "updated_at": _iso(dt.timedelta(minutes=5)),
+            },
+            {
+                "name": "CI_BOX_HEALTH",
+                "value": "corrupt; payload",
+                "updated_at": _iso(dt.timedelta(minutes=5)),
+            },
+        ],
+        "runners": [],
+    }
+    bad_out = ls.render(bad_res, want_prod=False, want_sites=False)
+    assert "health invalid" in bad_out
+
+
+def test_src_vars_queries_box_health_variable(ls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ls, "gh_json", lambda args: seen.append(args) or [])
+    ls.src_vars()
+    assert seen and "BOX_HEALTH" in " ".join(seen[0])
