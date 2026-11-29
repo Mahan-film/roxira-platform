@@ -1,6 +1,6 @@
 # Current state (read this first)
 
-> **Last update: 2026-11-28 ~22:00 UTC (main hub, Claude Opus 5.5 on the Mac).**
+> **Last update: 2026-11-29 ~15:30 UTC (main hub, Claude Opus 5.5 on the Mac).**
 > **Start of every session, any tool:** `bash scripts/dev/auto_handoff.sh --all` (Mac hub; others without `--all`).
 > It prints live facts (main, CI, PRs, merge queue, box runners, prod, domains) from `scripts/dev/live_state.py`. **Live facts beat this file.**
 > Then this file, then the newest entry at the bottom of `docs/progress.md` (the journal). Role docs: `docs/hub/HUB_START.md` (Mac hub), `docs/hub/BOX_HUB_MASTER_BRIEF.md` (laptop), `GEMINI.md` + `.agents/skills/process-queue` (Antigravity lanes).
@@ -63,11 +63,12 @@ Source files: `docs/strategy/research/` (R1-R36 digests win over RAW/GEMINI), `d
 - Box CI port 5432 collisions until #1524 lands. Mac: many worktrees; clean per branch only, never bulk.
 
 ## Next steps (hub)
-1. Finish draining the verified `merge-queue` PRs (34 passed the gate dry-run and the lesson 37 check on 2026-11-28; batches of 5 with main CI + prod deploy checks).
-2. After the drain: post `HUB: box gate may resume` on #965; review and merge #1552 and #1524 after desk `no blocker`; set `CI_RUNNER_MODE=main` once the box reports registry pulls OK.
-3. Hub review of B1/`needs-human` PRs (#1531 #1437 #1443 #1432 #1439 #1438 #1445 #728) and the `[needs owner]` list above.
-4. New WAVE for the lanes focused on #1473 S1-S12 gaps; L8 rebases DIRTY PRs.
-5. Infra: build off prod (#1529), Valkey, Qdrant 1.20.2, heartbeat-stale Telegram alert, phone stack off the laptop.
+1. Done 2026-11-29: drain finished (17 merged), `HUB: box gate may resume` posted on #965, round-2 pack (#1591, round-agnostic) and notes g/h on #592; cross-family review of ~40 held PRs: hub `BLOCKER:` comments on #868 #1410 #1428 #831 #963 #1229 #1514 #1517 #1521 #1531 #1532 #1578.
+2. Owner sentence pending (protected, reviewed as correct): #1446 #1495 #1522 #1524 #1525 #1500 #1452 #1536 #1573 #1574 #1565 #1570 #1513. Merge one at a time in that order with deploy checks; #1568 after #1565 + fresh desk; #1427 after a Qdrant snapshot.
+3. Mac LaunchAgent `ir.roxira.reviewdesk` (hourly, `~/Library/Application Support/roxira-hub/hourly.sh`) dispatches the review desk and enqueues green data-only `relay/*` PRs (GitHub cron fired only every 6-9 h: that was the review bottleneck). Durable fix in repo: relay_publish.sh should update one open relay PR instead of opening supersets.
+4. Set `CI_RUNNER_MODE=main` once the box reports registry pulls OK; tick #1473 boxes only from the L11 coverage map.
+5. Infra: build off prod (#1565/#1568), image diet (#1570), Valkey, Qdrant 1.20.2, phone stack off the laptop.
+- Antigravity: Claude never drives `agy` (official FAQ: wrapping agy in Claude Code/OpenCode on consumer plans is a ToS breach; account risk). Hand work over via #592 notes + the pack.
 
 ## Key documents
 `docs/hub/SYSTEM_OVERVIEW.md` (map), `docs/SYSTEM_MAP.md` (inventory), `docs/antigravity/LANE_RULES.md`, `docs/agents/LESSONS.md`, `docs/ops/PRIVATE_FLIP_CHECKLIST.md`, `docs/strategy/research/R36_DIGEST.md`.
