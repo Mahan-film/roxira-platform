@@ -16,7 +16,7 @@ describePg('user_totp FORCE RLS under roxira_app', () => {
 
   beforeAll(async () => {
     testDb = await createTestDatabase('user_totp_rls');
-    repo = new TotpRepository(testDb.appDataSource.getRepository(UserTotpEntity));
+    repo = new TotpRepository(testDb.app.getRepository(UserTotpEntity));
   }, 120000);
 
   afterAll(async () => {
@@ -40,7 +40,7 @@ describePg('user_totp FORCE RLS under roxira_app', () => {
     expect(found2).toBeNull();
 
     // Fail-closed: direct query without app.user_id sees 0 rows
-    const rawRows = await testDb.appDataSource.query(
+    const rawRows = await testDb.app.query(
       'SELECT user_id FROM public.user_totp WHERE user_id = $1',
       [USER_1],
     );
