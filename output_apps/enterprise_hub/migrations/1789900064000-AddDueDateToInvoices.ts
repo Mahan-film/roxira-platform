@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddDueDateToInvoices1789900050000 implements MigrationInterface {
-  name = 'AddDueDateToInvoices1789900050000';
+export class AddDueDateToInvoices1789900064000 implements MigrationInterface {
+  name = 'AddDueDateToInvoices1789900064000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
