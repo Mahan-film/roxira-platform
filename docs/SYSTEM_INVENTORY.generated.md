@@ -39,6 +39,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent-automerge.yml | Agent auto-merge | workflow_dispatch, workflow_run |
 | agent-review.yml | Agent review | pull_request_target, workflow_dispatch |
 | agent-task.yml | Agent task | issues, workflow_dispatch |
+| box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
 | deploy-prod.yml | Deploy prod | workflow_dispatch, workflow_run |
