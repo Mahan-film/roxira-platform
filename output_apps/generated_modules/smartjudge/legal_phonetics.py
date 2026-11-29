@@ -98,6 +98,19 @@ _PERSIAN_HUNDREDS = {
 _ALL_NUMBER_WORDS = {**_PERSIAN_ONES, **_PERSIAN_TEENS, **_PERSIAN_TENS, **_PERSIAN_HUNDREDS}
 _PERSIAN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
+# Minimum Jaccard token overlap required for fuzzy_match_statute to accept a candidate.
+STATUTE_MATCH_MIN_OVERLAP = 0.4
+
+
+def _word_rank(word: str) -> int:
+    if word in _PERSIAN_HUNDREDS:
+        return 3
+    if word in _PERSIAN_TENS:
+        return 2
+    if word in _PERSIAN_TEENS or word in _PERSIAN_ONES:
+        return 1
+    return 0
+
 
 def normalize_spoken_numbers(text: str) -> str:
     """Convert Persian spoken number phrases (e.g. 'ماده پانصد و بیست و دو') into ASCII digits."""
@@ -111,19 +124,32 @@ def normalize_spoken_numbers(text: str) -> str:
         if tok in _ALL_NUMBER_WORDS or tok == "هزار":
             total = 0
             current = 0
+            last_rank = 5
             consumed = False
             while i < len(tokens):
                 w = tokens[i]
-                if w == "و" and i + 1 < len(tokens) and (tokens[i + 1] in _ALL_NUMBER_WORDS or tokens[i + 1] == "هزار"):
-                    i += 1
-                    continue
+                if w == "و" and i + 1 < len(tokens):
+                    nxt = tokens[i + 1]
+                    nxt_rank = _word_rank(nxt)
+                    # Only join across "و" when the next number word has a strictly smaller
+                    # place value than the previous component; otherwise "و" coordinates
+                    # separate numbers (e.g. "ماده دو و سه" -> "ماده 2 و 3").
+                    if nxt in _ALL_NUMBER_WORDS and nxt_rank < last_rank:
+                        i += 1
+                        continue
+                    break
                 if w in _ALL_NUMBER_WORDS:
+                    rank = _word_rank(w)
+                    if consumed and rank >= last_rank:
+                        break
                     current += _ALL_NUMBER_WORDS[w]
+                    last_rank = rank
                     consumed = True
                     i += 1
                 elif w == "هزار":
                     total += (current if current > 0 else 1) * 1000
                     current = 0
+                    last_rank = 4
                     consumed = True
                     i += 1
                 else:
@@ -136,7 +162,11 @@ def normalize_spoken_numbers(text: str) -> str:
     return " ".join(out)
 
 
-def fuzzy_match_statute(query: str, candidates: list[str]) -> str | None:
+def fuzzy_match_statute(
+    query: str,
+    candidates: list[str],
+    min_overlap: float = STATUTE_MATCH_MIN_OVERLAP,
+) -> str | None:
     """Return the best matching statute title from candidates using normalized token overlap."""
     if not query or not candidates:
         return None
@@ -150,7 +180,7 @@ def fuzzy_match_statute(query: str, candidates: list[str]) -> str | None:
         if not c_tokens:
             continue
         overlap = len(q_tokens & c_tokens) / max(len(q_tokens | c_tokens), 1)
-        if overlap > best_score and overlap >= 0.4:
+        if overlap > best_score and overlap >= min_overlap:
             best_score = overlap
             best_cand = cand
     return best_cand
