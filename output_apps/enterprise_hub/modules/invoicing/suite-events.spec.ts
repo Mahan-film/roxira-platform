@@ -511,6 +511,8 @@ describe('InvoicingService — enqueues suite events', () => {
       queue as unknown as Queue,
       undefined,
       fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
     return { service, repo, queue };
   };
@@ -600,6 +602,8 @@ describe('InvoicingService — enqueues suite events', () => {
       undefined,
       undefined,
       fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
 
     await expect(

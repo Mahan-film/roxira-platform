@@ -6,6 +6,7 @@
  *   ROXIRA_TEST_PG_HOST=127.0.0.1 ROXIRA_TEST_PG_PORT=55441 npx jest modules/invoicing/invoicing.period-lock.pg.spec.ts
  */
 import 'reflect-metadata';
+import { ConfigService } from '@nestjs/config';
 import { CurrencyService } from '../currency/services/currency.service';
 import { PeriodLockedException } from '../accounting/exceptions/ledger.exceptions';
 import { AccountingRepository } from '../accounting/repositories/accounting.repository';
@@ -31,8 +32,12 @@ describePg('invoice issue in a locked period (PostgreSQL, roxira_app)', () => {
   const queued: Array<{ job: string; event: { invoiceId: string; status: string } }> = [];
   let n = 0;
 
-  const year = new Date().getUTCFullYear();
-  const lockRange = { periodStart: `${year}-01-01`, periodEnd: `${year}-12-31`, reason: 'year close' };
+  // The service dates an invoice "now" (issuedAt/paidAt). Lock a window around a single `now` taken
+  // once, so the range surely contains the invoice date and does not depend on the calendar year.
+  const now = new Date();
+  const day = (offsetDays: number) =>
+    new Date(now.getTime() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+  const lockRange = { periodStart: day(-30), periodEnd: day(30), reason: 'period close' };
 
   const draft = (tenantId = T1) =>
     invoicing.create(tenantId, {
@@ -48,7 +53,10 @@ describePg('invoice issue in a locked period (PostgreSQL, roxira_app)', () => {
 
   beforeAll(async () => {
     testDb = await createTestDatabase('inv_lock');
-    const currency = { convert: (v: number) => v, round: (v: number) => v, getRate: () => 1 } as unknown as CurrencyService;
+    // The real CurrencyService (same rounding and rate signatures as production), not a hand mock.
+    const currency = new CurrencyService({
+      get: (_key: string, defaultVal: string) => defaultVal,
+    } as unknown as ConfigService);
     accounting = new AccountingService(new AccountingRepository(testDb.scope), currency);
     repo = new InvoicingRepository(testDb.app.getRepository(InvoiceEntity), testDb.app, testDb.scope);
     const queue = {

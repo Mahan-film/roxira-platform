@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -567,11 +568,15 @@ export class InvoicingService {
     entity: { issuedAt?: Date | null; paidAt?: Date | null; journalEntryId?: number | null },
     status: InvoiceStatus,
   ): Promise<void> {
-    if (!this.accountingService) {
-      return;
-    }
     if (status !== InvoiceStatus.ISSUED && status !== InvoiceStatus.PAID) {
       return;
+    }
+    // Fail closed: without the accounting service the lock cannot be checked, so refuse rather than
+    // let an invoice into a possibly closed period (the module always provides it).
+    if (!this.accountingService) {
+      throw new ServiceUnavailableException(
+        'سرویس حسابداری برای بررسی دورهٔ قفل‌شده در دسترس نیست؛ صدور یا تسویه انجام نشد.',
+      );
     }
     const now = new Date();
     const issueDate = entity.issuedAt ? new Date(entity.issuedAt) : now;
@@ -1391,7 +1396,15 @@ export class InvoicingService {
     }
     if (dto.status !== undefined) {
       if (dto.status !== previousStatus && entity.subject !== InvoiceSubject.CANCEL) {
-        await this.assertPostingDatesOpen(tenantId, entity, dto.status);
+        // Validate the dates that will actually be stored: apply the timestamps to a copy first, so
+        // a refusal leaves the entity untouched.
+        const effective = {
+          issuedAt: entity.issuedAt,
+          paidAt: entity.paidAt,
+          journalEntryId: entity.journalEntryId,
+        };
+        this.applyStatusTimestamps(effective, dto.status);
+        await this.assertPostingDatesOpen(tenantId, effective, dto.status);
       }
       entity.status = dto.status;
       this.applyStatusTimestamps(entity, dto.status);
@@ -1493,11 +1506,17 @@ export class InvoicingService {
       };
     }
 
-    await this.assertPostingDatesOpen(tenantId, entity, InvoiceStatus.PAID);
+    const paidAt = new Date();
+    // Checked on the dates that will be stored; the entity is untouched when it throws.
+    await this.assertPostingDatesOpen(
+      tenantId,
+      { issuedAt: entity.issuedAt ?? paidAt, paidAt, journalEntryId: entity.journalEntryId },
+      InvoiceStatus.PAID,
+    );
     entity.status = InvoiceStatus.PAID;
-    entity.paidAt = new Date();
+    entity.paidAt = paidAt;
     if (!entity.issuedAt) {
-      entity.issuedAt = entity.paidAt;
+      entity.issuedAt = paidAt;
     }
 
     const saved = await this.invoicingRepository.save(tenantId, entity);

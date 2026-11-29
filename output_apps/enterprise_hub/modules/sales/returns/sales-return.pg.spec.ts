@@ -194,6 +194,8 @@ describePg('Sales returns of delivery invoices on PostgreSQL (non-superuser, rea
       undefined,
       undefined,
       vatRates,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
     posting = new InvoicePostingService(invoicingRepository, inventory, accounting, postingRules, stockDocsRepository);
     const fromDeliveries = new SalesInvoiceFromDeliveryService(
