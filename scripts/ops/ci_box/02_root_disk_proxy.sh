@@ -72,7 +72,7 @@ case "${1:-status}" in
   on)  [ -s /etc/xray/config.json ] || { echo "no /etc/xray/config.json"; exit 1; }
        systemctl start xray
        mkdir -p "$(dirname $DROP)"
-       printf '[Service]\nEnvironment=HTTP_PROXY=http://127.0.0.1:10809\nEnvironment=HTTPS_PROXY=http://127.0.0.1:10809\nEnvironment=NO_PROXY=localhost,127.0.0.1,192.168.0.0/16,ghcr.io,quay.io,public.ecr.aws\n' > $DROP
+       printf '[Service]\nEnvironment=HTTP_PROXY=http://127.0.0.1:10809\nEnvironment=HTTPS_PROXY=http://127.0.0.1:10809\nEnvironment=NO_PROXY=localhost,127.0.0.1,192.168.0.0/16,ghcr.io,quay.io\n' > $DROP
        systemctl daemon-reload; systemctl restart docker; echo "proxy ON";;
   off) rm -f $DROP; systemctl daemon-reload; systemctl restart docker; systemctl stop xray || true; echo "proxy OFF";;
   status) systemctl is-active xray || true; [ -f $DROP ] && echo "docker via proxy" || echo "docker direct";;
