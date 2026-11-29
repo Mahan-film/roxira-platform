@@ -203,7 +203,7 @@ export default function PurchasingCyclePage() {
         description="سفارش‌های خرید، رسید انبار، تطبیق ۳-طرفه صورتحساب و تخصیص هزینه‌های سربار خرید"
         icon={<ShoppingBag className="size-6 text-indigo-600" />}
         actions={
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Button
               variant="outline"
               size="sm"
@@ -211,6 +211,7 @@ export default function PurchasingCyclePage() {
               disabled={loading}
               className="gap-1.5"
               aria-label="به‌روزرسانی داده‌ها"
+              data-testid="purchasing-refresh-btn"
             >
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
               به‌روزرسانی
@@ -220,6 +221,7 @@ export default function PurchasingCyclePage() {
                 size="sm"
                 onClick={() => setIsCreatingOrder(true)}
                 className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                data-testid="purchasing-create-order-btn"
               >
                 <Plus className="size-4" />
                 ثبت سفارش خرید جدید
@@ -248,6 +250,7 @@ export default function PurchasingCyclePage() {
         <button
           role="tab"
           type="button"
+          data-testid="purchasing-tab-orders"
           aria-selected={activeTab === "orders"}
           onClick={() => setActiveTab("orders")}
           className={cn(
@@ -264,6 +267,7 @@ export default function PurchasingCyclePage() {
         <button
           role="tab"
           type="button"
+          data-testid="purchasing-tab-receipts"
           aria-selected={activeTab === "receipts"}
           onClick={() => setActiveTab("receipts")}
           className={cn(
@@ -280,6 +284,7 @@ export default function PurchasingCyclePage() {
         <button
           role="tab"
           type="button"
+          data-testid="purchasing-tab-invoices"
           aria-selected={activeTab === "invoices"}
           onClick={() => setActiveTab("invoices")}
           className={cn(
@@ -296,6 +301,7 @@ export default function PurchasingCyclePage() {
         <button
           role="tab"
           type="button"
+          data-testid="purchasing-tab-settings"
           aria-selected={activeTab === "settings"}
           onClick={() => setActiveTab("settings")}
           className={cn(
