@@ -17,7 +17,7 @@ describePg('auth_passkey_credentials FORCE RLS under roxira_app', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('passkey_rls');
     repo = new PasskeyRepository(
-      testDb.appDataSource.getRepository(PasskeyCredentialEntity),
+      testDb.app.getRepository(PasskeyCredentialEntity),
     );
   }, 120000);
 
@@ -47,7 +47,7 @@ describePg('auth_passkey_credentials FORCE RLS under roxira_app', () => {
     expect(byCred?.userId).toBe(USER_1);
 
     // Direct table query without app.user_id fails closed (0 rows)
-    const rawRows = await testDb.appDataSource.query(
+    const rawRows = await testDb.app.query(
       'SELECT id FROM public.auth_passkey_credentials WHERE credential_id = $1',
       ['cred-user-1'],
     );
