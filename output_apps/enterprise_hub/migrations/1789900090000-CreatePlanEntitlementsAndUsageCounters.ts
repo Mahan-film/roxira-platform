@@ -8,8 +8,8 @@ import { disableTenantRls, enableTenantRls } from './data/tenant-rls';
  * - usage_counters: per-tenant, per-meter, per-period usage counter with atomic updates.
  * Both tables have tenant_id, FORCE RLS, and grants to roxira_app.
  */
-export class CreatePlanEntitlementsAndUsageCounters1789900032000 implements MigrationInterface {
-  name = 'CreatePlanEntitlementsAndUsageCounters1789900032000';
+export class CreatePlanEntitlementsAndUsageCounters1789900090000 implements MigrationInterface {
+  name = 'CreatePlanEntitlementsAndUsageCounters1789900090000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`
@@ -26,8 +26,6 @@ export class CreatePlanEntitlementsAndUsageCounters1789900032000 implements Migr
         CONSTRAINT "CHK_tenant_plans_rollover_day" CHECK ("rollover_day" BETWEEN 1 AND 28)
       )
     `);
-
-    await enableTenantRls(q, 'tenant_plans');
 
     await q.query(`
       CREATE TABLE IF NOT EXISTS "usage_counters" (
@@ -48,8 +46,6 @@ export class CreatePlanEntitlementsAndUsageCounters1789900032000 implements Migr
         ON "usage_counters" ("tenant_id", "period_key")
     `);
 
-    await enableTenantRls(q, 'usage_counters');
-
     await q.query(`
       DO $$
       BEGIN
@@ -60,11 +56,21 @@ export class CreatePlanEntitlementsAndUsageCounters1789900032000 implements Migr
            GROUP BY "tenant_id"
           ON CONFLICT ("tenant_id", "meter", "period_key") DO NOTHING;
         END IF;
+        -- Owner decision 2026-11-30: every existing company gets the FULL plan so chat and OCR keep
+        -- working after deploy (a tenant without a plan row is refused with 403). New sign-ups get
+        -- config/plans.json "defaultPlan" from OrganizationsService. Idempotent.
+        INSERT INTO "tenant_plans" ("tenant_id", "plan_key")
+        SELECT "id", 'enterprise' FROM "tenants"
+        ON CONFLICT ("tenant_id") DO NOTHING;
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'roxira_app') THEN
           GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "tenant_plans", "usage_counters" TO roxira_app;
         END IF;
       END $$;
     `);
+
+    // RLS goes on after the backfills: FORCE RLS would otherwise block the owner role's own inserts.
+    await enableTenantRls(q, 'tenant_plans');
+    await enableTenantRls(q, 'usage_counters');
   }
 
   public async down(q: QueryRunner): Promise<void> {

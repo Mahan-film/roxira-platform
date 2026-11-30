@@ -92,6 +92,11 @@ export class EntitlementService implements OnModuleInit {
     return this.planConfig;
   }
 
+  /** Plan a brand-new organisation starts on (config/plans.json "defaultPlan"). */
+  getDefaultPlanKey(): string {
+    return this.getPlanConfig().defaultPlan;
+  }
+
   private assertMeter(meter: string): asserts meter is UsageMeter {
     if (!USAGE_METERS.includes(meter as UsageMeter)) {
       throw new BadRequestException(`Unknown usage meter: ${meter}`);
