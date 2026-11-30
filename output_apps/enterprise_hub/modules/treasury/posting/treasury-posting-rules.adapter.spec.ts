@@ -12,16 +12,26 @@ import { TreasuryPostingRulesAdapter } from './treasury-posting-rules.adapter';
 const T = '11111111-1111-4111-8111-111111111111';
 const manager = {} as never;
 
-const account = (code: string, accountType: AccountType) => ({ code, name: `n${code}`, accountType, level: AccountLevel.MOEIN });
+const account = (code: string, accountType: AccountType, name = `n${code}`) => ({ code, name, accountType, level: AccountLevel.MOEIN });
 
 type MappingRow = { docType: string; role: string; accountCode: string };
 
 /** Real engine, stateful fake repository and accounting: exercises end-to-end posting, provisioning, and replay. */
-function setup(options: { missingTreasuryAccounts?: boolean; mappings?: MappingRow[] } = {}) {
+function setup(options: { missingTreasuryAccounts?: boolean; mappings?: MappingRow[]; partyChart?: 'iran' | 'default' | 'none' } = {}) {
+  const partyChart = options.partyChart ?? 'iran';
   const accounts = [
     account(A.BANK, AccountType.ASSET),
-    account(A.RECEIVABLES, AccountType.ASSET),
-    account(A.PAYABLES, AccountType.LIABILITY),
+    ...(partyChart === 'iran'
+      ? [
+          account(A.RECEIVABLES, AccountType.ASSET, 'حساب‌های دریافتنی تجاری'),
+          account(A.PAYABLES, AccountType.LIABILITY, 'حساب‌های پرداختنی تجاری'),
+        ]
+      : partyChart === 'default'
+        ? [
+            account('1201', AccountType.ASSET, 'حساب‌های دریافتنی تجاری'),
+            account('2101', AccountType.LIABILITY, 'حساب‌های پرداختنی تجاری'),
+          ]
+        : []),
     account('1029', AccountType.ASSET),
     account('2079', AccountType.LIABILITY),
     account('4039', AccountType.REVENUE),
@@ -129,6 +139,32 @@ describe('TreasuryPostingRulesAdapter', () => {
       { accountCode: A.CASH, debit: '10.00', credit: '0.00' },
       { accountCode: A.RECEIVABLES, debit: '0.00', credit: '10.00', partyCode: 'C1' },
     ]);
+  });
+
+  it('posts to the default-chart receivable (1201) when there is no explicit mapping and no 1020 in the chart', async () => {
+    const { adapter, accounting } = setup({ partyChart: 'default' });
+    await adapter.postDocument(T, context, doc(), manager);
+
+    const dto = accounting.createJournalEntry.mock.calls[0][1];
+    expect(dto.lines).toEqual([
+      { accountCode: A.CASH, debit: '10.00', credit: '0.00' },
+      { accountCode: '1201', debit: '0.00', credit: '10.00', partyCode: 'C1' },
+    ]);
+  });
+
+  it('posts a default-chart payment and an advance allocation to 2101 / 1201 without a mapping', async () => {
+    const { adapter, accounting } = setup({ partyChart: 'default' });
+    await adapter.postDocument(T, context, doc({ kind: TreasuryDocKind.PAYMENT }), manager);
+    await adapter.postAdvanceAllocation(T, context, allocation(), manager);
+
+    expect(accounting.createJournalEntry.mock.calls[0][1].lines.map((l: { accountCode: string }) => l.accountCode)).toEqual([A.CASH, '2101']);
+    expect(accounting.createJournalEntry.mock.calls[1][1].lines.map((l: { accountCode: string }) => l.accountCode)).toEqual([A.CUSTOMER_ADVANCES, '1201']);
+  });
+
+  it('refuses (UNMAPPED_ROLE) and writes nothing when neither a mapping nor a chart receivable exists', async () => {
+    const { adapter, accounting } = setup({ partyChart: 'none' });
+    await expect(adapter.postDocument(T, context, doc(), manager)).rejects.toMatchObject({ code: 'UNMAPPED_ROLE' });
+    expect(accounting.createJournalEntry).not.toHaveBeenCalled();
   });
 
   it('posts a payment as bank.payment with the payable on the debit side', async () => {

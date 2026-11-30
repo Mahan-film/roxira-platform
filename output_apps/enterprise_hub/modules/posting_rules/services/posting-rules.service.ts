@@ -68,6 +68,11 @@ export class PostingRulesService {
     return rows.find((row) => row.role === role)?.accountCode ?? null;
   }
 
+  /** The tenant's explicit account for a role on a doc type (its own row, else the tenant-wide "*" row), no engine default. */
+  async explicitAccountForRole(tenantId: string, docType: string, role: PostingRole, manager?: EntityManager): Promise<string | null> {
+    return (await this.mappingFor(tenantId, docType, manager))[role] ?? null;
+  }
+
   /** Resolves every distinct role of a template for this tenant, flagging whether it used a default. */
   async resolveRolesForTemplate(
     tenantId: string,

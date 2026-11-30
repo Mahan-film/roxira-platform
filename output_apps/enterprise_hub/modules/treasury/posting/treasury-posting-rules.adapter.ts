@@ -3,7 +3,10 @@ import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import { AccountType } from '../../accounting/enums/accounting.enum';
 import { AccountingService } from '../../accounting/services/accounting.service';
+import { decideRoleAccount } from '../../accounting/services/role-account-resolver';
+import { PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT } from '../../invoicing/constants/suite-events.constants';
 import { VariableLineInput } from '../../posting_rules/domain/posting-engine';
+import { PostingRuleError } from '../../posting_rules/domain/posting-error';
 import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { TREASURY_ACCOUNT_DEFINITIONS } from '../constants/treasury.constants';
 import { TreasuryDocKind } from '../enums/treasury.enum';
@@ -45,6 +48,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
   ): Promise<number> {
     await this.ensureAccounts(tenantId, manager);
     const receipt = input.kind === TreasuryDocKind.RECEIPT;
+    const partyAccount = await this.partyAccount(tenantId, input.kind, manager);
     const variableLines: VariableLineInput[] = [];
 
     for (const fund of input.funds) {
@@ -72,6 +76,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
         side: receipt ? 'credit' : 'debit',
         amount: partyNet,
         partyCode: input.partyCode,
+        ...partyAccount,
       });
     } else if (partyNet < 0n) {
       variableLines.push({
@@ -79,6 +84,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
         side: receipt ? 'debit' : 'credit',
         amount: -partyNet,
         partyCode: input.partyCode,
+        ...partyAccount,
       });
     }
 
@@ -118,6 +124,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
     await this.ensureAccounts(tenantId, manager);
     const receipt = input.kind === TreasuryDocKind.RECEIPT;
     const settled = input.applied + input.writeoff;
+    const partyAccount = await this.partyAccount(tenantId, input.kind, manager);
     const variableLines: VariableLineInput[] = [];
 
     if (receipt) {
@@ -142,6 +149,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
           side: 'credit',
           amount: settled,
           partyCode: input.partyCode,
+          ...partyAccount,
         });
       }
     } else {
@@ -151,6 +159,7 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
           side: 'debit',
           amount: settled,
           partyCode: input.partyCode,
+          ...partyAccount,
         });
       }
       if (input.applied !== 0n) {
@@ -186,6 +195,34 @@ export class TreasuryPostingRulesAdapter implements TreasuryPostingPort {
       manager,
     );
     return result.entryId;
+  }
+
+  /**
+   * Same resolution as the legacy ledger adapter: the tenant's own mapping wins (left to
+   * the engine), else the tenant's trade receivable / payable found by name in its chart (1201 / 2101
+   * on the default-pack chart, 1020 / 2010 on iran-trading). Never the engine's hard-coded default
+   * code, which a tenant's chart may not contain. No mapping and no such account: refused.
+   */
+  private async partyAccount(
+    tenantId: string,
+    kind: TreasuryDocKind,
+    manager: EntityManager,
+  ): Promise<{ accountCode?: string }> {
+    const receipt = kind === TreasuryDocKind.RECEIPT;
+    return this.tenantScope.within(tenantId, manager, async () => {
+      const role = receipt ? 'receivable' : 'payable';
+      // an explicit mapping (document-type or tenant-wide) is applied by the engine itself
+      if (await this.postingRules.explicitAccountForRole(tenantId, DOC_TYPE[kind], role, manager)) return {};
+      const decision = decideRoleAccount(
+        await this.accountingService.listAccounts(tenantId),
+        receipt ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT,
+      );
+      if (decision.action === 'use') return { accountCode: decision.code };
+      throw new PostingRuleError(
+        'UNMAPPED_ROLE',
+        `برای نقش «${receipt ? 'حساب‌های دریافتنی' : 'حساب‌های پرداختنی'}» در سند ${receipt ? 'دریافت' : 'پرداخت'} حسابی تعیین نشده و در دفتر کل سازمان هم یافت نشد؛ از تنظیمات ثبت خودکار حساب را انتخاب کنید.`,
+      );
+    });
   }
 
   /** Creates any missing treasury accounts in the tenant's chart before the engine validates them. */
