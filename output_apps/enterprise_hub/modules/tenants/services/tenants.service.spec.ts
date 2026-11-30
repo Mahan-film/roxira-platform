@@ -91,4 +91,23 @@ describe('TenantsService', () => {
       service.updateSettings('missing', { countryCode: 'IR' }),
     ).rejects.toThrow('سازمانی برای حساب شما یافت نشد.');
   });
+
+  describe('buildSlug', () => {
+    const slugOf = (name: string): string => {
+      const { service } = createService();
+      return (service as unknown as { buildSlug(n: string): string }).buildSlug(name);
+    };
+
+    it('trims dashes and falls back to "org" for non-latin names', () => {
+      expect(slugOf('  --Acme  Co!! ')).toMatch(/^acme-co-[0-9a-f]+$/);
+      expect(slugOf('شرکت نمونه')).toMatch(/^org-[0-9a-f]+$/);
+    });
+
+    it('stays fast on a long adversarial name', () => {
+      const started = Date.now();
+      const slug = slugOf(`${'-'.repeat(200_000)}a${'- '.repeat(200_000)}`);
+      expect(slug).toMatch(/^a-[0-9a-f]+$/);
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+  });
 });

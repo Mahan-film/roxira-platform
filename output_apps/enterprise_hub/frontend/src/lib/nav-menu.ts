@@ -297,6 +297,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["چک", "پرتفوی چک", "چک برگشتی", "سررسید چک", "بانک"],
       },
       {
+        href: "/app/reports/party-statement",
+        label: "صورت‌حساب طرف حساب",
+        icon: "Users",
+        module: "accounting",
+        keywords: ["صورت‌حساب", "طرف حساب", "بدهکار", "بستانکار", "party statement", "ageing"],
+      },
+      {
         href: "/app/accounting/report-builder",
         label: "گزارش‌ساز",
         icon: "FileSpreadsheet",
