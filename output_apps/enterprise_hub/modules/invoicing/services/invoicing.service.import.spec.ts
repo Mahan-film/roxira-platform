@@ -80,16 +80,17 @@ function setup(options: { existingNumbers?: string[] } = {}) {
   const queue = { add: jest.fn(async () => undefined) };
   const currency = { getRate: () => 1, round: (v: number) => v } as unknown as CurrencyService;
   const service = new InvoicingService(
-    repo as unknown as InvoicingRepository,
-    currency,
-    undefined,
-    inventoryRepo as unknown as InventoryRepository,
-    tenantsRepository as unknown as TenantsRepository,
-    queue as never,
-    customerIdentity as never,
-    fixtureVatRates(),
-    partiesService as unknown as PartiesService,
-  );
+      repo as unknown as InvoicingRepository,
+      currency,
+      undefined,
+      inventoryRepo as unknown as InventoryRepository,
+      tenantsRepository as unknown as TenantsRepository,
+      queue as never,
+      customerIdentity as never,
+      fixtureVatRates(),
+      partiesService as unknown as PartiesService,
+      { isPeriodLocked: async () => false } as never,
+    );
   return { repo, service, queue, inventoryRepo, partiesService };
 }
 

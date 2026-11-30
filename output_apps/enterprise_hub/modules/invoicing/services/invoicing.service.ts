@@ -5,12 +5,14 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { EntityManager, FindOptionsWhere, ILike } from 'typeorm';
 import { AccountType } from '../../accounting/enums/accounting.enum';
 import { fromMinor } from '../../accounting/money';
+import { PeriodLockedException } from '../../accounting/exceptions/ledger.exceptions';
 import { AccountingService } from '../../accounting/services/accounting.service';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
 import { PipelineStage } from '../../crm/enums/crm.enums';
@@ -556,6 +558,42 @@ export class InvoicingService {
     };
   }
 
+  /**
+   * Refuses (423) an issue/settle whose voucher would land in a locked period. The posting worker
+   * dates the voucher with `issuedAt` (issue) and `paidAt ?? issuedAt` (settlement), so those are
+   * the dates checked (the issue date only while no issue voucher exists), before anything is saved (#1605). Cancel documents post nothing themselves.
+   */
+  private async assertPostingDatesOpen(
+    tenantId: string,
+    entity: { issuedAt?: Date | null; paidAt?: Date | null; journalEntryId?: number | null },
+    status: InvoiceStatus,
+  ): Promise<void> {
+    if (status !== InvoiceStatus.ISSUED && status !== InvoiceStatus.PAID) {
+      return;
+    }
+    // Fail closed: without the accounting service the lock cannot be checked, so refuse rather than
+    // let an invoice into a possibly closed period (the module always provides it).
+    if (!this.accountingService) {
+      throw new ServiceUnavailableException(
+        'سرویس حسابداری برای بررسی دورهٔ قفل‌شده در دسترس نیست؛ صدور یا تسویه انجام نشد.',
+      );
+    }
+    const now = new Date();
+    const issueDate = entity.issuedAt ? new Date(entity.issuedAt) : now;
+    // An issue voucher already posted (earlier, in an open period) is not posted again on payment.
+    const dates: Date[] = entity.journalEntryId ? [] : [issueDate];
+    if (status === InvoiceStatus.PAID) {
+      dates.push(entity.paidAt ? new Date(entity.paidAt) : now);
+    }
+    for (const date of dates) {
+      if (await this.accountingService.isPeriodLocked(tenantId, date)) {
+        throw new PeriodLockedException(
+          `صدور یا تسویه صورتحساب مجاز نیست: تاریخ ${date.toISOString().slice(0, 10)} در دورهٔ قفل‌شده یا سال مالی بسته قرار دارد.`,
+        );
+      }
+    }
+  }
+
   private applyStatusTimestamps(
     entity: { issuedAt?: Date | null; paidAt?: Date | null },
     status: InvoiceStatus,
@@ -747,6 +785,9 @@ export class InvoicingService {
     } as Partial<InvoiceEntity>;
 
     this.applyStatusTimestamps(entity, status);
+    if (subject !== InvoiceSubject.CANCEL) {
+      await this.assertPostingDatesOpen(tenantId, entity, status);
+    }
 
     const saved = await this.invoicingRepository.create(tenantId, entity, options.manager);
 
@@ -1354,6 +1395,17 @@ export class InvoicingService {
       entity.warehouseId = dto.warehouseId;
     }
     if (dto.status !== undefined) {
+      if (dto.status !== previousStatus && entity.subject !== InvoiceSubject.CANCEL) {
+        // Validate the dates that will actually be stored: apply the timestamps to a copy first, so
+        // a refusal leaves the entity untouched.
+        const effective = {
+          issuedAt: entity.issuedAt,
+          paidAt: entity.paidAt,
+          journalEntryId: entity.journalEntryId,
+        };
+        this.applyStatusTimestamps(effective, dto.status);
+        await this.assertPostingDatesOpen(tenantId, effective, dto.status);
+      }
       entity.status = dto.status;
       this.applyStatusTimestamps(entity, dto.status);
     }
@@ -1454,10 +1506,17 @@ export class InvoicingService {
       };
     }
 
+    const paidAt = new Date();
+    // Checked on the dates that will be stored; the entity is untouched when it throws.
+    await this.assertPostingDatesOpen(
+      tenantId,
+      { issuedAt: entity.issuedAt ?? paidAt, paidAt, journalEntryId: entity.journalEntryId },
+      InvoiceStatus.PAID,
+    );
     entity.status = InvoiceStatus.PAID;
-    entity.paidAt = new Date();
+    entity.paidAt = paidAt;
     if (!entity.issuedAt) {
-      entity.issuedAt = entity.paidAt;
+      entity.issuedAt = paidAt;
     }
 
     const saved = await this.invoicingRepository.save(tenantId, entity);
