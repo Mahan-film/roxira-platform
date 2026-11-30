@@ -241,6 +241,23 @@ def via_gateway(url: str, key: str, messages: list[dict[str, str]], group: str, 
     return None
 
 
+HEALTH_STATUS_REASONS: dict[int, str] = {
+    401: "invalid key",
+    402: "budget",
+    403: "blocked IP",
+    429: "demand",
+}
+
+
+def format_health_status(status: int) -> str:
+    if status == 200:
+        return "ok"
+    if not status:
+        return "conn (unreachable)"
+    reason = HEALTH_STATUS_REASONS.get(status)
+    return f"{status} ({reason})" if reason else f"{status} (fail)"
+
+
 def health(pool: dict[str, Any], env: dict[str, str], gateway: str | None, post: HttpPost = default_post,
            key: str | None = None) -> int:
     ping = [{"role": "user", "content": "Reply with: ok"}]
@@ -250,7 +267,7 @@ def health(pool: dict[str, Any], env: dict[str, str], gateway: str | None, post:
         for g in pool["groups"]:
             st, _ = post(gateway.rstrip("/") + "/chat/completions", {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                          {"model": g, "messages": ping, "max_tokens": 5}, 45.0)
-            print(f"group {g:12s} {'ok' if st == 200 else '429' if st == 429 else 'fail'}")
+            print(f"group {g:12s} {format_health_status(st)}")
             bad += st != 200
         return 1 if bad else 0
     seen: set[str] = set()
@@ -271,7 +288,7 @@ def health(pool: dict[str, Any], env: dict[str, str], gateway: str | None, post:
             st, _ = post(kc.fill_url(d.base_url, env, d.url_vars).rstrip("/") + "/chat/completions",
                          headers,
                          {"model": d.model, "messages": ping, "max_tokens": 5, **d.extra_body}, 30.0)
-            print(f"{d.provider:16s} {d.key_env:26s} {d.model:34s} {'ok' if st == 200 else st or 'conn'}")
+            print(f"{d.provider:16s} {d.key_env:26s} {d.model:34s} {format_health_status(st)}")
             bad += st != 200
     missing = [p for p, prov in pool["providers"].items() if kc.provider_key_names(prov) and not kc.provider_keys(prov, set(env))]
     for p in missing:
