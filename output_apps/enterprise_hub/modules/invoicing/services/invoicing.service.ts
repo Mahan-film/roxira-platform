@@ -8,9 +8,9 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { EntityManager, FindOptionsWhere, ILike } from 'typeorm';
+import { EntityManager, FindOptionsWhere, ILike, LessThan } from 'typeorm';
 import { AccountType } from '../../accounting/enums/accounting.enum';
-import { fromMinor } from '../../accounting/money';
+import { fromDb, fromMinor } from '../../accounting/money';
 import { AccountingService } from '../../accounting/services/accounting.service';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
 import { PipelineStage } from '../../crm/enums/crm.enums';
@@ -586,6 +586,19 @@ export class InvoicingService {
     );
   }
 
+  static getTehranToday(now: Date = new Date()): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(now);
+  }
+
+  static isInvoiceOverdue(
+    status: InvoiceStatus,
+    dueDate: string | null | undefined,
+    now: Date = new Date(),
+  ): boolean {
+    if (status !== InvoiceStatus.ISSUED || !dueDate) return false;
+    return dueDate < InvoicingService.getTehranToday(now);
+  }
+
   private toResponseDto(entity: InvoiceEntity): InvoiceResponseDto {
     return {
       id: entity.id,
@@ -629,6 +642,12 @@ export class InvoicingService {
       relatedInvoiceId: entity.relatedInvoiceId ?? null,
       warehouseId: entity.warehouseId ?? null,
       branchId: entity.branchId ?? null,
+      dueDate: entity.dueDate ?? null,
+      isOverdue: InvoicingService.isInvoiceOverdue(entity.status, entity.dueDate ?? null),
+      outstandingAmount:
+        entity.status === InvoiceStatus.PAID
+          ? '0'
+          : fromDb(entity.finalPayable).toString(),
     };
   }
 
@@ -739,6 +758,7 @@ export class InvoicingService {
         BASE_CURRENCY,
       ),
       status,
+      dueDate: source.dueDate ?? null,
       issuedAt: options.issuedAt ?? null,
       paidAt: null,
       idempotencyKey: options.idempotencyKey ?? null,
@@ -1093,7 +1113,7 @@ export class InvoicingService {
     page: number;
     limit: number;
   }> {
-    const { page, limit, status, taxInvoiceNumber, search, currency, direction, branchId } =
+    const { page, limit, status, taxInvoiceNumber, search, currency, direction, branchId, overdue } =
       query;
     const skip = (page - 1) * limit;
 
@@ -1146,6 +1166,13 @@ export class InvoicingService {
     }
     if (branchId) {
       where.branchId = branchId;
+    }
+    if (overdue === true) {
+      if (status && status !== InvoiceStatus.ISSUED) {
+        return { data: [], total: 0, page, limit };
+      }
+      where.status = InvoiceStatus.ISSUED;
+      where.dueDate = LessThan(InvoicingService.getTehranToday());
     }
 
     const [entities, total] = await this.invoicingRepository.findAndCount(
