@@ -225,6 +225,7 @@ export default function ApiTokensPage() {
     const clear = () => handleDismissRevealedToken();
     const startedAt = Date.now();
     window.addEventListener("beforeunload", clear);
+    window.addEventListener("pagehide", clear);
     const tick = setInterval(() => {
       const left = REVEAL_TTL_SECONDS - Math.floor((Date.now() - startedAt) / 1000);
       if (left <= 0) {
@@ -235,6 +236,7 @@ export default function ApiTokensPage() {
     }, 1000);
     return () => {
       window.removeEventListener("beforeunload", clear);
+      window.removeEventListener("pagehide", clear);
       clearInterval(tick);
     };
   }, [newlyCreatedToken]);

@@ -250,6 +250,10 @@ export default function TreasurySettlementPage() {
               <FileText className="size-4 ml-1.5" />
               پیامک‌های بانکی
             </Link>
+            <Link href="/app/treasury/petty-cash" className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <Wallet className="size-4 ml-1.5" />
+              تنخواه‌گردان
+            </Link>
             <Link href="/app/money" className={buttonVariants({ variant: "outline", size: "sm" })}>
               <Landmark className="size-4 ml-1.5" />
               مرکز نقد و بانک
