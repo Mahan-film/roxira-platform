@@ -24,8 +24,13 @@ import re
 import sys
 from dataclasses import dataclass
 
-# All prod/modern compose manifests and E2E scripts now use pinned Valkey 8 Alpine (#992/#1561).
-EXCLUDED_PENDING_MIGRATION: set[str] = set()
+# Production compose files and scripts scheduled for migration in #992 (T253 maintenance window).
+# Kept untouched in #1122 to avoid uncoordinated live container recreations on autodeploy.
+EXCLUDED_PENDING_MIGRATION = {
+    "docker-compose.prod.yml",
+    "docker-compose.modern-stack.yml",
+    "sandbox_up.sh",
+}
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
