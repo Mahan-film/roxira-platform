@@ -86,8 +86,17 @@ def alive_instances(env, slot, *instances, age=0):
         os.utime(f, (NOW - age, NOW - age))
 
 
-def run_tick(jp, env, api, now=NOW):
-    return jp.Pool(env["cfg"], api, now=now).tick()
+def ok_probe():
+    return {
+        "public.ecr.aws": (True, "http 200"),
+        "ghcr.io": (True, "http 200"),
+        "pypi": (True, "http 200"),
+        "npm": (True, "http 200"),
+    }
+
+
+def run_tick(jp, env, api, now=NOW, probe=ok_probe):
+    return jp.Pool(env["cfg"], api, now=now, probe=probe).tick()
 
 
 def mints(api):
@@ -468,3 +477,267 @@ def test_launcher_light_instance_shares_the_light_spool(launcher_env):
 @pytest.mark.parametrize("bad", ["light-1", "light-10", "light-x", "docker-2", "light2"])
 def test_launcher_rejects_bad_instances(launcher_env, bad):
     assert launch(launcher_env, bad).returncode == 2
+
+
+def test_launcher_mounts_toolcache_read_only_and_isolates_pip_venv(launcher_env):
+    put_config(launcher_env, "light")
+    r = launch(launcher_env, "light")
+    assert r.returncode == 0, r.stderr
+    log = (launcher_env["tmp"] / "log").read_text()
+    create = next(line for line in log.splitlines() if line.startswith("create "))
+    assert "roxira-jit-toolcache-light:/opt/hostedtoolcache:ro" in create
+    assert "BASH_ENV=/usr/local/share/roxira-pip-venv.sh" in create
+    assert "PIP_CACHE_DIR=/tmp/pip-cache" in create
+
+
+def test_dockerfile_light_creates_runner_temp_venv_hook(tmp_path):
+    df = (POOL_DIR / "Dockerfile.light").read_text()
+    assert "/usr/local/share/roxira-pip-venv.sh" in df
+    assert "$RUNNER_TEMP/venv" in df
+
+    # Extract the bash hook lines and run them with a read-only toolcache dir.
+    ro_cache = tmp_path / "toolcache"
+    ro_cache.mkdir()
+    ro_cache.chmod(0o555)
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    hook = tmp_path / "hook.sh"
+    hook.write_text(
+        'if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ]; then\n'
+        '  _rx_venv="$RUNNER_TEMP/venv"\n'
+        '  _rx_py="$(command -v python3 2>/dev/null || true)"\n'
+        '  if [ -n "$_rx_py" ] && [ "$_rx_py" != "$_rx_venv/bin/python3" ]; then\n'
+        '    _rx_prev="$(cat "$_rx_venv/.py_base" 2>/dev/null || true)"\n'
+        '    if [ ! -x "$_rx_venv/bin/python3" ] || [ "$_rx_prev" != "$_rx_py" ]; then\n'
+        '      rm -rf "$_rx_venv" && "$_rx_py" -m venv --system-site-packages "$_rx_venv" >/dev/null 2>&1 && printf "%s\\n" "$_rx_py" > "$_rx_venv/.py_base" || true\n'
+        '    fi\n'
+        '  fi\n'
+        '  if [ -x "$_rx_venv/bin/python3" ]; then\n'
+        '    export VIRTUAL_ENV="$_rx_venv"\n'
+        '    case ":$PATH:" in *":$_rx_venv/bin:"*) ;; *) export PATH="$_rx_venv/bin:$PATH" ;; esac\n'
+        '  fi\n'
+        '  unset _rx_venv _rx_py _rx_prev\n'
+        'fi\n',
+        encoding="utf-8",
+    )
+    env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "BASH_ENV": str(hook)}
+    res = subprocess.run(
+        ["bash", "-c", 'printf "%s|%s" "$VIRTUAL_ENV" "$(command -v python3)"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    venv_dir = str(runner_temp / "venv")
+    assert res.stdout.startswith(f"{venv_dir}|{venv_dir}/bin/python3")
+    ro_cache.chmod(0o755)
+
+
+# --- B2 (#1553): registry and index reachability probes --------------------------------------
+
+
+def _hb_values(api):
+    return [c[2]["value"] for c in api.calls if "variables" in c[1]]
+
+
+def test_heartbeat_reachability_ok_registry_down_and_index_down(jp, env):
+    alive(env, "light", "docker")
+    api = FakeApi()
+    # 1. All reachable -> 1 1
+    run_tick(jp, env, api, now=NOW, probe=ok_probe)
+    assert _hb_values(api) == [f"{NOW} 1 1"]
+
+    # 2. Registry down (public.ecr.aws) -> both slots 0 immediately (state change bypasses rate limit)
+    api.calls.clear()
+    run_tick(
+        jp,
+        env,
+        api,
+        now=NOW + 10,
+        probe=lambda: {**ok_probe(), "public.ecr.aws": (False, "TimeoutError")},
+    )
+    assert _hb_values(api) == [f"{NOW + 10} 0 0"]
+
+    # 3. Recovery back to 1 1
+    api.calls.clear()
+    run_tick(jp, env, api, now=NOW + 20, probe=ok_probe)
+    assert _hb_values(api) == [f"{NOW + 20} 1 1"]
+
+    # 4. Registry down (ghcr.io) -> both slots 0
+    api.calls.clear()
+    run_tick(
+        jp,
+        env,
+        api,
+        now=NOW + 30,
+        probe=lambda: {**ok_probe(), "ghcr.io": (False, "http 503")},
+    )
+    assert _hb_values(api) == [f"{NOW + 30} 0 0"]
+
+    # 5. Index down (PyPI) -> only light slot 0, docker stays 1
+    api.calls.clear()
+    run_tick(
+        jp,
+        env,
+        api,
+        now=NOW + 40,
+        probe=lambda: {**ok_probe(), "pypi": (False, "http 502")},
+    )
+    assert _hb_values(api) == [f"{NOW + 40} 0 1"]
+
+    # 6. Another index down within rate limit -> unchanged slot bits stay rate-limited
+    api.calls.clear()
+    run_tick(
+        jp,
+        env,
+        api,
+        now=NOW + 45,
+        probe=lambda: {**ok_probe(), "npm": (False, "URLError")},
+    )
+    assert _hb_values(api) == []
+
+    # 7. After recovery and npm down -> transitions back to 1 1 then 0 1
+    api.calls.clear()
+    run_tick(jp, env, api, now=NOW + 50, probe=ok_probe)
+    assert _hb_values(api) == [f"{NOW + 50} 1 1"]
+    api.calls.clear()
+    run_tick(
+        jp,
+        env,
+        api,
+        now=NOW + 55,
+        probe=lambda: {**ok_probe(), "npm": (False, "URLError")},
+    )
+    assert _hb_values(api) == [f"{NOW + 55} 0 1"]
+
+    # 8. Missing probe entry fails closed (0)
+    api.calls.clear()
+    run_tick(jp, env, api, now=NOW + 60, probe=ok_probe)
+    api.calls.clear()
+    run_tick(jp, env, api, now=NOW + 65, probe=lambda: {"public.ecr.aws": True, "ghcr.io": True})
+    assert _hb_values(api) == [f"{NOW + 65} 0 1"]
+
+
+def test_resolve_probe_proxies_matches_cfg_and_env(jp):
+    url = "https://public.ecr.aws/v2/docker/library/ubuntu/manifests/sha256:abc"
+    assert jp.resolve_probe_proxies(url, proxy="http://127.0.0.1:10809", env={}) == {
+        "http": "http://127.0.0.1:10809",
+        "https": "http://127.0.0.1:10809",
+    }
+    assert jp.resolve_probe_proxies(url, proxy="", env={"HTTPS_PROXY": "http://127.0.0.1:3128"}) == {
+        "https": "http://127.0.0.1:3128",
+    }
+    assert jp.resolve_probe_proxies(
+        url,
+        proxy="http://127.0.0.1:10809",
+        env={"NO_PROXY": "localhost,public.ecr.aws"},
+    ) == {}
+
+
+def test_probe_target_oci_bearer_http_and_proxy_local_server(jp):
+    import http.server
+    import json as _json
+    import threading
+
+    seen_proxy_paths = []
+    slow_delay = 0.0
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            if slow_delay:
+                time.sleep(slow_delay)
+            if self.path.startswith("http://"):
+                seen_proxy_paths.append(self.path)
+            if self.path.endswith("/v2/repo/manifests/sha256:pin"):
+                if self.headers.get("Authorization") == "Bearer tok-ok":
+                    self.send_response(200)
+                else:
+                    port = self.server.server_port
+                    self.send_response(401)
+                    self.send_header(
+                        "WWW-Authenticate",
+                        f'Bearer realm="http://127.0.0.1:{port}/token",service="reg",scope="repository:repo:pull"',
+                    )
+                self.end_headers()
+                return
+            if self.path.endswith("/index/ok"):
+                self.send_response(200)
+                self.end_headers()
+                return
+            if self.path.endswith("/index/down"):
+                self.send_response(503)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_GET(self):
+            if self.path.startswith("/token"):
+                body = _json.dumps({"token": "tok-ok"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        ok, detail = jp.probe_target(
+            "reg",
+            {"kind": "oci", "url": f"{base}/v2/repo/manifests/sha256:pin", "slots": ["docker"]},
+            timeout=3.0,
+            env={},
+        )
+        assert ok, detail
+        assert detail == "http 200"
+
+        # HTTP proxy routing via HTTP_PROXY env (with empty NO_PROXY)
+        ok_p, detail_p = jp.probe_target(
+            "idx",
+            {"kind": "http", "url": "http://example.invalid/index/ok", "slots": ["light"]},
+            timeout=3.0,
+            env={"HTTP_PROXY": base},
+        )
+        assert ok_p, detail_p
+        assert "http://example.invalid/index/ok" in seen_proxy_paths
+
+        # Down endpoint fails cleanly
+        down_ok, down_detail = jp.probe_target(
+            "idx-down",
+            {"kind": "http", "url": f"{base}/index/down", "slots": ["light"]},
+            timeout=3.0,
+            env={},
+        )
+        assert not down_ok and down_detail == "http 503"
+
+        # Timeout fails closed
+        slow_delay = 0.4
+        to_ok, _ = jp.probe_target(
+            "slow",
+            {"kind": "http", "url": f"{base}/index/ok", "slots": ["light"]},
+            timeout=0.1,
+            env={},
+        )
+        assert not to_ok
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_load_config_validates_probe_settings(jp, tmp_path):
+    p = tmp_path / "bad.toml"
+    p.write_text("probe_timeout_s = 0\n")
+    with pytest.raises(ValueError):
+        jp.load_config(str(p))
+    p.write_text('[probe_targets.x]\nkind = "ftp"\nurl = "https://example.com"\nslots = ["light"]\n')
+    with pytest.raises(ValueError):
+        jp.load_config(str(p))

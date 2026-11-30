@@ -122,6 +122,11 @@ export interface QueryJournalEntryDto {
   entryNumber?: string;
   fromDate?: string; // YYYY-MM-DD
   toDate?: string; // YYYY-MM-DD
+  accountCode?: string;
+  partyCode?: string;
+  minAmount?: string;
+  maxAmount?: string;
+  text?: string;
 }
 
 export interface PaginatedJournalEntryResponse {

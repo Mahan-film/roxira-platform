@@ -198,6 +198,9 @@ function build(moeins: readonly Moein[]): ChartTemplateAccount[] {
   ];
 }
 
+/** The chart a new company starts from: the default pack's trading chart (the 4-level template). */
+export const DEFAULT_CHART_TEMPLATE_KEY = 'iran-trading';
+
 export const CHART_TEMPLATES: readonly ChartTemplate[] = [
   {
     key: 'iran-trading',

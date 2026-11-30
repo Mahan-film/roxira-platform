@@ -81,6 +81,8 @@ but no stock movements. If the importer moves stock for historical invoices, cha
 | 15 | Stock value equals the expected closing | E2 | real test: ledger 1301 = FIFO valuation = 249,383,200,000 |
 | 16 | Bank balance equals the reconciled statement | E3 | real test: 1101 = 2,485,000,000 |
 | 17 | Trial balance is balanced | E3 | real test: trial balance debit = credit and «تراز» on the accounting page |
+| 17a-17d | POS over HTTP (#1473 S5): barcode lookup, line + invoice discount, card settlement, reorder list | E1 | real tests on an own item `M1-S5-POS`; run after 13-17 so the README closing is unchanged; card part to POS clearing 1015 (created and pinned in 17c) |
+| 17e-17h | Treasury over HTTP (#1473 S6): cheque bounce, partial receipt over two invoices, petty cash | E1, E3 | real tests on own cheque, invoices and fund; the receipt posts to the treasury defaults (cash box 1011, receivable 1020, which 17g creates) |
 
 To turn a step green, change `test.fixme(` to `test(`, write the body against the page named in it, and update the
 State column here and the M1 gate row in `docs/strategy/REQUIREMENTS_STATUS.md`. The steps run serially, in order.

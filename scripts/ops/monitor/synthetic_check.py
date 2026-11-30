@@ -29,6 +29,7 @@ import uuid
 from http.client import HTTPException
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import box_heartbeat  # noqa: E402
 import domain_expiry  # noqa: E402
 import monitor_common as mc  # noqa: E402
 
@@ -232,12 +233,12 @@ def chat_due(state: dict, now: float, interval_min: float, force: bool) -> bool:
     return force or now - state.get("last_chat_ts", 0) >= interval_min * 60 - 30
 
 
-def run(args) -> int:
+def run(args, *, clock=time.time) -> int:
     state_path = args.state or os.environ.get("MONITOR_STATE_FILE", "/var/lib/roxira-monitor/state.json")
     domains = [d.strip() for d in os.environ.get("MONITOR_DOMAINS", DEFAULT_DOMAINS).split(",") if d.strip()]
     base = os.environ.get("MONITOR_CHAT_BASE", f"https://{domains[0]}").rstrip("/")
     warn_days = env_f("MONITOR_CERT_WARN_DAYS", 21)
-    now = time.time()
+    now = clock()
     state = mc.load_state(state_path)
     results = {}
     try:
@@ -262,6 +263,12 @@ def run(args) -> int:
             results["disk:/"] = _guard(check_disk, env_f("MONITOR_DISK_WARN_PCT", 85))
             results["ram:host"] = _guard(check_ram, env_f("MONITOR_RAM_WARN_PCT", 85))
             results["containers:restarts"] = _guard(check_restarts, env_f("MONITOR_RESTART_WINDOW_MIN", 60))
+        if os.environ.get("MONITOR_CHECK_BOX_HEARTBEAT", "1") == "1":
+            hb_repo = os.environ.get("MONITOR_GITHUB_REPO", box_heartbeat.DEFAULT_REPO)
+            hb_max_min = env_f("MONITOR_BOX_HEARTBEAT_MAX_AGE_MIN", box_heartbeat.DEFAULT_MAX_AGE_MINUTES)
+            verdict = _guard(box_heartbeat.check_box_heartbeat, hb_repo, hb_max_min, now)
+            if verdict is not None:
+                results["box-heartbeat"] = verdict
 
         checks, alerts = mc.evaluate(state.get("checks", {}), results, now)
         state["checks"], state["last_run"] = checks, now
@@ -272,8 +279,10 @@ def run(args) -> int:
             # Always queue (even with no alerts): the urgent rule watches ongoing failures.
             if mc.silenced() and not args.dry_run:
                 print("alerts silenced:", ", ".join(a[1] for a in alerts))
-            else:
+            elif clock is time.time:
                 mc.queue_alerts(alerts, "synthetic", dry_run=args.dry_run)
+            else:
+                mc.queue_alerts(alerts, "synthetic", dry_run=args.dry_run, now=now)
         except Exception as exc:  # noqa: BLE001 - state must still be saved below
             print(f"alert not queued: {type(exc).__name__}")
     finally:
@@ -284,14 +293,14 @@ def run(args) -> int:
     return 1 if any(not v[0] for v in results.values()) else 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, clock=time.time) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--once", action="store_true", help="single run (default; kept for timers/launchd)")
     ap.add_argument("--dry-run", action="store_true", help="print the e-mail instead of sending; do not write state")
     ap.add_argument("--force-chat", action="store_true", help="run the chat check regardless of the interval")
     ap.add_argument("--state", help="state file path")
     try:
-        return run(ap.parse_args(argv))
+        return run(ap.parse_args(argv), clock=clock)
     except Exception as exc:  # noqa: BLE001 - exit 1 with a one-line reason, never a traceback
         print(f"FAIL monitor: unexpected {type(exc).__name__}")
         return 1
