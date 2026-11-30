@@ -1,0 +1,24 @@
+[Unit]
+Description=Roxira proxy v2: sing-box urltest [primary, hysteria2] on 127.0.0.1:10809 (HTTP+SOCKS) and 10808
+Documentation=file:///etc/roxira-proxy
+After=network-online.target xray.service
+Wants=network-online.target
+# Starting this stops the old Xray client and the other way round (rollback = start xray).
+Conflicts=xray.service
+
+[Service]
+User=xray
+StateDirectory=roxira-singbox
+WorkingDirectory=/var/lib/roxira-singbox
+ExecStartPre=/usr/local/bin/sing-box check -c /etc/roxira-proxy/sing-box.json
+ExecStart=/usr/local/bin/sing-box run -c /etc/roxira-proxy/sing-box.json -D /var/lib/roxira-singbox
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

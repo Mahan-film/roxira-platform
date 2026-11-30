@@ -107,6 +107,8 @@ describePg('POS sales on PostgreSQL', () => {
       queue as never,
       identity,
       fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
     pos = new PosSaleService(invoicing, invoicingRepo, inventoryRepo, identity, tenants);
 

@@ -7,7 +7,6 @@ import { ListChecks, X } from "lucide-react";
 
 import { useAccess } from "@/components/app/access-provider";
 import { Button } from "@/components/ui/button";
-import { listAccounts } from "@/lib/api/accounting-client";
 import { getOnboarding, updateOnboarding } from "@/lib/api/onboarding-client";
 import { formatNumber } from "@/lib/fa-format";
 import {
@@ -21,7 +20,7 @@ import type { OnboardingState } from "@/types/onboarding";
 /**
  * Dashboard entry to the setup wizard, for owners and admins only.
  *
- * - A brand-new organisation (first visit, no accounts yet) is sent to the wizard once; the visit is
+ * - A brand-new organisation (first visit, wizard not finished; existing companies were backfilled as handled) is sent to the wizard once; the visit is
  *   recorded on the server first, so it never redirects a second time, on any device.
  * - Otherwise a «complete setup» banner shows until every step is done or skipped, or it is dismissed.
  *
@@ -43,8 +42,7 @@ export function OnboardingBanner() {
         setState(loaded);
         return;
       }
-      const accountCount = hasAccounting ? (await listAccounts(controller.signal)).length : 0;
-      const redirect = shouldRedirectToWizard(loaded, { isAdmin, hasAccounting, accountCount });
+      const redirect = shouldRedirectToWizard(loaded, { isAdmin, hasAccounting });
       // Record the visit before leaving, so the redirect happens once even if the wizard is abandoned.
       const recorded = await updateOnboarding({ firstVisitHandled: true });
       if (controller.signal.aborted) return;
