@@ -107,6 +107,8 @@ export interface StockItem {
   primaryUnit?: string;
   secondaryUnit?: string | null;
   quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
   minQuantity: number;
   isLowStock: boolean;
   batchNumber: string | null;

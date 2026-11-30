@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as path from 'path';
 import { EntityRegistryService } from '../registry/entity-registry.service';
 import { EntityImportAdapter } from '../registry/import-registry.types';
 import { EntityImportService } from './entity-import.service';
@@ -316,5 +318,43 @@ describe('EntityImportService.undoBatch', () => {
     const { service, batchRepository } = makeService();
     batchRepository.findBatch.mockResolvedValue(null);
     await expect(service.undoBatch('tenant-1', 'missing')).rejects.toThrow();
+  });
+});
+
+describe('EntityImportService.preview formats (XLSX and DBF)', () => {
+  const formatsDir = path.resolve(__dirname, '../__fixtures__/formats');
+
+  it('parses .xlsx uploads and produces a preview', async () => {
+    const { service, uploadStore } = makeService();
+    const buffer = fs.readFileSync(path.join(formatsDir, 'journal.xlsx'));
+
+    const preview = await service.preview('tenant-1', {
+      originalname: 'journal.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      size: buffer.length,
+      buffer,
+    });
+
+    expect(preview.uploadId).toBeTruthy();
+    expect(preview.headers.length).toBeGreaterThan(0);
+    expect(preview.rowCount).toBeGreaterThan(0);
+    expect(uploadStore.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('parses .dbf uploads and produces a preview', async () => {
+    const { service, uploadStore } = makeService();
+    const buffer = fs.readFileSync(path.join(formatsDir, 'journal.dbf'));
+
+    const preview = await service.preview('tenant-1', {
+      originalname: 'journal.dbf',
+      mimetype: 'application/octet-stream',
+      size: buffer.length,
+      buffer,
+    });
+
+    expect(preview.uploadId).toBeTruthy();
+    expect(preview.headers.length).toBeGreaterThan(0);
+    expect(preview.rowCount).toBeGreaterThan(0);
+    expect(uploadStore.save).toHaveBeenCalledTimes(1);
   });
 });

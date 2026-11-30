@@ -173,6 +173,20 @@ export interface FiscalYear {
   closedAt: string | null;
 }
 
+export interface CloseChecklistItemResponse {
+  code: string;
+  ok: boolean;
+  count: number;
+  blocking: boolean;
+  detail: string;
+}
+
+export interface CloseChecklistResponse {
+  fiscalYearId: number;
+  closeable: boolean;
+  items: CloseChecklistItemResponse[];
+}
+
 export interface ChartTemplate {
   key: string;
   name: string;

@@ -119,6 +119,7 @@ export const ALLOWED_IMAGE_MIME_TYPES = [
 export const ALLOWED_UPLOAD_EXTENSIONS = [
   '.csv',
   '.xlsx',
+  '.dbf',
   '.pdf',
   '.jpg',
   '.jpeg',
