@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 from qdrant_client import QdrantClient
-from sentence_transformers import SentenceTransformer
 
 
 class VectorRetriever:
     def __init__(self):
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise RuntimeError(
+                "sentence-transformers is not installed; install the optional 'ingest' dependency group "
+                "(uv sync --group ingest) or use TEI embeddings."
+            ) from exc
+
         self.client = QdrantClient(
             host="localhost",
             port=6333

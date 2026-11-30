@@ -160,7 +160,7 @@ describePg('opening balances on PostgreSQL', () => {
       `SELECT a.code, l.debit, l.credit FROM fin_journal_entry_lines l JOIN fin_chart_of_accounts a ON a.id=l.account_id WHERE l.journal_entry_id=$1 ORDER BY l.id`,
       [doc.journal_entry_id],
     );
-    expect(lines.map((l) => [l.code, Number(l.debit), Number(l.credit)])).toEqual([['1030', 1102, 0], ['3030', 0, 1102]]);
+    expect(lines.map((l) => [l.code, Number(l.debit), Number(l.credit)])).toEqual([['1030', 1102, 0], ['3031', 0, 1102]]);
 
     await expect(openings.replaceLines(T, draftId, [])).rejects.toBeInstanceOf(ConflictException);
     await expect(openings.deleteDraft(T, draftId)).rejects.toBeInstanceOf(ConflictException);
