@@ -30,6 +30,8 @@ required_checks = [
   "Frontend lint + build",
   "Backend (tsc + jest + Postgres specs)",
   "Frontend gate",
+  "M1 gate (Playwright)",
+  "Smoke + axe gate (Playwright)",
 ]
 
 # Decision B7: a PR touching any of these is class "owner sentence required". The gate never merges it; it

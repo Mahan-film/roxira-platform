@@ -2,6 +2,8 @@ import { CalendarService } from '../calendar';
 import 'reflect-metadata';
 import { BadRequestException } from '@nestjs/common';
 import { CurrencyService } from '../currency/services/currency.service';
+import { Currency } from '../currency/enums/currency.enum';
+import { DEFAULT_CHART_OF_ACCOUNTS } from './constants/accounting.constants';
 import { AccountingRepository } from './repositories/accounting.repository';
 import { FiscalYearRepository } from './repositories/fiscal-year.repository';
 import { LedgerReportRepository } from './repositories/ledger-report.repository';
@@ -18,6 +20,7 @@ import {
 
 describePg('Fiscal close on PostgreSQL', () => {
   let testDb: TestDatabaseContext;
+  let repo: AccountingRepository;
   let accounting: AccountingService;
   let templates: ChartTemplateService;
   let years: FiscalYearService;
@@ -35,7 +38,7 @@ describePg('Fiscal close on PostgreSQL', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('fy');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    const repo = new AccountingRepository(testDb.scope);
+    repo = new AccountingRepository(testDb.scope);
     accounting = new AccountingService(repo, currency);
     templates = new ChartTemplateService(repo);
     years = new FiscalYearService(repo, new FiscalYearRepository(testDb.app), new LedgerReportRepository(testDb.scope), accounting, new CalendarService());
@@ -46,6 +49,11 @@ describePg('Fiscal close on PostgreSQL', () => {
   });
 
   it('applies the template additively and refuses postings to header accounts', async () => {
+    // A legacy company: it holds the old flat 11-account chart (new companies now start with the template).
+    await repo.insertMissingAccounts(
+      T1,
+      DEFAULT_CHART_OF_ACCOUNTS.map((a) => ({ code: a.code, name: a.name, accountType: a.accountType, currency: Currency.IRR, balance: '0' })),
+    );
     await post(T1, 'SEED', '2026-04-01', [
       { accountCode: '1010', debit: '1000.00' },
       { accountCode: '3010', credit: '1000.00' },

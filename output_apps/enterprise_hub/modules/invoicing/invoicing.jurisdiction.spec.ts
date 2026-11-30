@@ -101,15 +101,17 @@ const buildService = () => {
   const tenantsRepository = {} as unknown as TenantsRepository;
 
   const service = new InvoicingService(
-    repository as unknown as InvoicingRepository,
-    currencyService,
-    undefined,
-    undefined,
-    tenantsRepository,
-    undefined,
-    undefined,
-    fixtureVatRates(),
-  );
+      repository as unknown as InvoicingRepository,
+      currencyService,
+      undefined,
+      undefined,
+      tenantsRepository,
+      undefined,
+      undefined,
+      fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
 
   return { service, repository };
 };

@@ -1,4 +1,5 @@
 import { AccessModule } from '../access/access.module';
+import { TenantsModule } from '../tenants/tenants.module';
 import { TenantPolicyModule } from '../tenants/policy/policy.module';
 import { BullModule } from '@nestjs/bullmq';
 import { FixedAssetController } from './controllers/fixed-asset.controller';
@@ -97,6 +98,7 @@ import { IntercompanyService } from './intercompany/intercompany.service';
     CalendarModule,
     AccessModule,
     TenantPolicyModule,
+    TenantsModule,
     BullModule.registerQueue({ name: RECURRING_VOUCHERS_QUEUE }),
   ],
   controllers: [AccountingController, DimensionController, FixedAssetController, FiscalYearController, PettyCashController, ReportsController, RecurringVoucherController, VoucherAttachmentController],

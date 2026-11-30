@@ -51,7 +51,18 @@ describe('InvoicingRepository.summarize (assistant read model)', () => {
 
   it('service returns nothing for an empty status list without querying', async () => {
     const repository = { summarize: jest.fn() };
-    const service = new InvoicingService(repository as never, {} as never);
+    const service = new InvoicingService(
+      repository as never,
+      {} as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
     await expect(service.summarize('tenant-a', { statuses: [] })).resolves.toEqual([]);
     expect(repository.summarize).not.toHaveBeenCalled();
   });

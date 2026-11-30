@@ -126,18 +126,20 @@ describe('Salesperson on Invoices (#440)', () => {
       };
 
       service = new InvoicingService(
-        repo as any,
-        currencyService as any,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
+      repo as any,
+      currencyService as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
           generalRate: () => 0.1,
           resolve: () => 0.1,
         } as any,
-      );
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
     });
 
     it('creates an invoice with salespersonId and round-trips it', async () => {

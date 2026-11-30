@@ -73,6 +73,8 @@ DEFAULTS = {
         "Frontend lint + build",
         "Backend (tsc + jest + Postgres specs)",
         "Frontend gate",
+        "M1 gate (Playwright)",
+        "Smoke + axe gate (Playwright)",
     ],
     # Decision B7: a PR touching any of these is never merged without an owner sentence (see OWNER_OK_RE).
     # Globs: `*` = part of one path segment, `**` = any depth. The list in the live toml REPLACES this one.
