@@ -85,6 +85,8 @@ describePg('Invoice salesperson_id on PostgreSQL (NOSUPERUSER NOBYPASSRLS)', () 
         generalRate: () => 0.1,
         resolve: () => 0.1,
       } as any,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
 
     salesReportService = new SalesReportService(repo);
