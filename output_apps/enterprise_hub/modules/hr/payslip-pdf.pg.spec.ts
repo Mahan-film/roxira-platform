@@ -213,9 +213,9 @@ describePg('payslip PDF on PostgreSQL as roxira_app (#1473 S9)', () => {
         .filter((l) => l.code === code)
         .reduce((s, l) => s + fromDb(l.credit), 0n);
 
-    expect(debitOf(PAYROLL_RUN_ACCOUNTS.salaryExpense)).toBe(toMinor(slip.grossPay));
-    expect(creditOf(PAYROLL_RUN_ACCOUNTS.salariesPayable)).toBe(toMinor(slip.netPay));
-    expect(creditOf(PAYROLL_RUN_ACCOUNTS.wageTaxPayable)).toBe(toMinor(slip.incomeTax));
+    expect(debitOf(PAYROLL_RUN_ACCOUNTS.salaryExpense.code)).toBe(toMinor(slip.grossPay));
+    expect(creditOf(PAYROLL_RUN_ACCOUNTS.salariesPayable.code)).toBe(toMinor(slip.netPay));
+    expect(creditOf(PAYROLL_RUN_ACCOUNTS.wageTaxPayable.code)).toBe(toMinor(slip.incomeTax));
 
     expect(hasAmountInPdfText(extracted, slip.grossPay)).toBe(true);
     expect(hasAmountInPdfText(extracted, slip.netPay)).toBe(true);
