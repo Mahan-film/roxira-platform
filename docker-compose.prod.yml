@@ -5,11 +5,10 @@ services:
       dockerfile: Dockerfile.prod
     container_name: roxira_app_prod
     restart: always
-    # T254 (#993): Smart Judge total cap <= 4.5 GB (4512m) & <= 2.5 vCPU across
-    # enterprise_app (1200m/1.0), qdrant_prod (512m/0.5), roxira_embeddings (2800m/1.0).
-    # Rollback: remove `cpus:` and restore `roxira_embeddings` mem_limit to 3500m.
-    mem_limit: 1200m
-    mem_reservation: 600m
+    # T254 (#993) / #1561 Part (a): core ceiling kept <= 6.5 GiB (6528m).
+    # Rollback: restore mem_limit to 1200m.
+    mem_limit: 1024m
+    mem_reservation: 512m
     cpus: 1.0
     security_opt:
       - no-new-privileges:true
@@ -53,8 +52,6 @@ services:
       - POSTGRES_DB=enterprise_db
       - REDIS_HOST=redis_prod
       - REDIS_PORT=6379
-      - REDIS_CACHE_HOST=valkey_cache
-      - REDIS_CACHE_PORT=6379
       - QDRANT_HOST=qdrant_prod
       - QDRANT_PORT=6333
       # Optional read-only Qdrant Cloud replica, used only when local Qdrant is unreachable
@@ -95,8 +92,6 @@ services:
         condition: service_healthy
       redis_prod:
         condition: service_healthy
-      valkey_cache:
-        condition: service_healthy
       qdrant_prod:
         condition: service_healthy
       pgbouncer_prod:
@@ -134,7 +129,6 @@ services:
       -c effective_cache_size=512MB
       -c work_mem=4MB
       -c maintenance_work_mem=64MB
-      -c wal_buffers=8MB
       -c max_connections=100
     environment:
       POSTGRES_USER: enterprise_admin
@@ -187,8 +181,6 @@ services:
       # Prevents PgBouncer from exhausting Postgres max_connections (100) under peak load.
       - DEFAULT_POOL_SIZE=40
       - MAX_DB_CONNECTIONS=60
-      - RESERVE_POOL_SIZE=10
-      - RESERVE_POOL_TIMEOUT=3
       - IGNORE_STARTUP_PARAMETERS=extra_float_digits,options
     ports:
       - "127.0.0.1:6432:6432"
@@ -214,22 +206,23 @@ services:
       - roxira_net
 
   redis_prod:
-    # T253 (#992/#1158/#1561): Valkey 8 Alpine (BSD-3-Clause, multi-arch digest) with AOF durability.
-    # Persistent queues (BullMQ) + NestJS OTP/rate-limits keep noeviction; volatile app caches use valkey_cache.
-    image: valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+    image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
     container_name: roxira_redis_prod
+    # T217 (#931): AOF persistence for queue durability (appendfsync everysec),
+    # maxmemory 200mb with noeviction under the 256m container limit so BullMQ jobs
+    # are never silently evicted. Cache/ephemeral keys use logical DB 1 or dedicated cache.
     command: >
-      valkey-server
+      redis-server
       --appendonly yes
       --appendfsync everysec
       --no-appendfsync-on-rewrite yes
       --auto-aof-rewrite-percentage 100
       --auto-aof-rewrite-min-size 64mb
-      --maxmemory 144mb
+      --maxmemory 200mb
       --maxmemory-policy noeviction
     restart: always
-    mem_limit: 192m
-    mem_reservation: 96m
+    mem_limit: 256m
+    mem_reservation: 128m
     oom_score_adj: -500  # T205: protect queue/session state
     security_opt:
       - no-new-privileges:true
@@ -238,7 +231,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -247,35 +240,6 @@ services:
       driver: json-file
       options:
         max-size: "20m"
-        max-file: "3"
-    networks:
-      - roxira_net
-
-  valkey_cache:
-    # T253/#1561: Volatile LRU cache (embed/LLM cache keys) isolated from noeviction queues & rate-limits.
-    image: valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
-    container_name: roxira_valkey_cache
-    command: >
-      valkey-server
-      --save ""
-      --appendonly no
-      --maxmemory 48mb
-      --maxmemory-policy allkeys-lru
-    restart: always
-    mem_limit: 64m
-    mem_reservation: 32m
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
         max-file: "3"
     networks:
       - roxira_net
@@ -322,9 +286,9 @@ services:
     command: --model-id BAAI/bge-m3 --max-batch-tokens 2048 --max-client-batch-size 16 --max-concurrent-requests 8
     volumes:
       - /var/lib/roxira/tei-cache:/data
-    # T254 (#993): Capped to 2800m / 1.0 vCPU so Smart Judge total <= 4.5 GB & 2.5 vCPU.
-    # Rollback: restore mem_limit: 3500m and remove cpus: 1.0.
-    mem_limit: 2800m
+    # T254 (#993) / #1561 Part (a): Capped to 2048m / 1.0 vCPU so core stack stays <= 6.5 GiB.
+    # Rollback: restore mem_limit: 2800m.
+    mem_limit: 2048m
     mem_reservation: 1024m
     cpus: 1.0
     oom_score_adj: 500  # T205: disposable: stateless, restarts on its own, dies first
@@ -350,15 +314,15 @@ services:
         GIT_SHA: ${GIT_SHA:-unknown}
     container_name: roxira_enterprise_backend
     restart: always
-    mem_limit: 900m
-    mem_reservation: 450m
+    mem_limit: 768m
+    mem_reservation: 384m
     env_file:
       - .env
     environment:
       - NODE_ENV=production
       - PORT=3000
-      # T205: V8 old-space cap below mem_limit (900m) so Node GCs hard instead of being OOM-killed
-      - NODE_OPTIONS=--max-old-space-size=640
+      # T205 / #1561 Part (a): V8 old-space cap below mem_limit (768m) so Node GCs instead of OOM
+      - NODE_OPTIONS=--max-old-space-size=512
       - DATABASE_HOST=roxira_pgbouncer
       - DATABASE_PORT=6432
       # Restricted role once APP_DB_USER/APP_DB_PASSWORD are in .env (docs/ops/APP_DB_ROLE.md).
@@ -531,8 +495,8 @@ services:
         JUDGE_API_ORIGIN: http://roxira_app_prod:8000
     container_name: roxira_enterprise_frontend
     restart: always
-    mem_limit: 600m
-    mem_reservation: 300m
+    mem_limit: 512m
+    mem_reservation: 256m
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -540,8 +504,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3001
-      # T205: V8 old-space cap below mem_limit (600m)
-      - NODE_OPTIONS=--max-old-space-size=400
+      # T205 / #1561 Part (a): V8 old-space cap below mem_limit (512m)
+      - NODE_OPTIONS=--max-old-space-size=384
       - HOSTNAME=0.0.0.0
       - NEST_API_ORIGIN=http://roxira_enterprise_backend:3000
       - LEAD_NOTIFY_EMAIL=${LEAD_NOTIFY_EMAIL:-}
