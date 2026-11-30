@@ -231,7 +231,7 @@ smoke_test() {
           break
         fi
         case "$chat_code" in
-          5[0-9][0-9]) chat_5xx=1 ;;
+          5[0-9][0-9]|000) chat_5xx=1 ;;  # 000 = curl could not reach the service at all
           *) chat_5xx=0 ;;
         esac
         if [ "$attempt" -lt "$chat_retries" ] && [ "$chat_delay" -gt 0 ]; then
@@ -241,10 +241,10 @@ smoke_test() {
       if [ "$chat_ok" = "1" ]; then
         log "smoke ok: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH 200"
       elif [ "$chat_5xx" = "1" ]; then
-        log "smoke FAIL: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (HTTP 5xx after $chat_retries attempts)"
+        log "smoke FAIL: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (HTTP 5xx or unreachable (000) after $chat_retries attempts)"
         ok=1
       else
-        log "smoke WARN: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (non-blocking: slow/rate-limited free LLM; no rollback)"
+        log "smoke WARN: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (non-blocking: slow/rate-limited free LLM, e.g. 429/4xx; no rollback)"
       fi
     fi
   fi
