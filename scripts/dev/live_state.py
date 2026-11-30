@@ -5,7 +5,7 @@ Docs go stale; GitHub, production and DNS do not. This prints the facts a new se
 needs before it trusts docs/STATE.md:
 
   GitHub   main HEAD, merge queue, open PRs by state and hold label, last merges,
-           main CI, box runners + heartbeat age, CI_RUNNER_MODE, newest hub notes on
+           main CI, box runners + heartbeat age + CI_BOX_HEALTH, CI_RUNNER_MODE, newest hub notes on
            #592 and #965.
   --prod   production via the read-only `ssh roxira-prod` alias: deployed HEAD vs main,
            last autodeploy result, disk, memory/swap, containers, failed units.
@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import importlib.util
 import json
 import shutil
 import socket
@@ -33,6 +34,7 @@ import ssl
 import subprocess
 import sys
 import urllib.request
+from pathlib import Path
 
 REPO = "Mahan-film/roxira-platform"
 DOMAINS = ("ghazihoushmand.ir", "roxira.ir", "roxira.net")
@@ -224,7 +226,7 @@ def src_vars():
             "api",
             f"repos/{REPO}/actions/variables",
             "--jq",
-            '[.variables[]|select(.name|test("^CI_(RUNNER_MODE|BOX_HEARTBEAT)$"))|{name,value,updated_at}]',
+            '[.variables[]|select(.name|test("^CI_(RUNNER_MODE|BOX_HEARTBEAT|BOX_HEALTH)$"))|{name,value,updated_at}]',
         ]
     )
 
@@ -334,6 +336,24 @@ def site(domain: str):
 # ---------- render ----------
 
 
+def _format_box_health(raw: str | None) -> str | None:
+    try:
+        mod = sys.modules.get("_roxira_box_health")
+        if mod is None:
+            bh_path = Path(__file__).resolve().parents[1] / "ops/ci_box/box_health/box_health.py"
+            if not bh_path.exists():
+                return None
+            spec = importlib.util.spec_from_file_location("_roxira_box_health", bh_path)
+            if spec is None or spec.loader is None:
+                return None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+        return mod.format_health_summary(raw)
+    except Exception:
+        return None
+
+
 def render(res: dict, want_prod: bool, want_sites: bool) -> str:
     L: list[str] = []
     L.append(f"# Live state ({now():%Y-%m-%d %H:%M} UTC, scripts/dev/live_state.py)")
@@ -404,8 +424,14 @@ def render(res: dict, want_prod: bool, want_sites: bool) -> str:
             if hb_age.endswith("d") or (hb_age.endswith("h") and int(hb_age[:-1]) >= 2)
             else ""
         )
+        health = next((v for v in (vs or []) if v["name"] == "CI_BOX_HEALTH"), None)
+        health_part = ""
+        if health is not None:
+            summary = _format_box_health(health.get("value"))
+            health_part = f"; {summary}" if summary else "; health invalid"
         L.append(
-            f"- box: runners online {len(on)} / offline {len(off)}; heartbeat {hb_age} old; CI_RUNNER_MODE={mode}{warn}"
+            f"- box: runners online {len(on)} / offline {len(off)}; "
+            f"heartbeat {hb_age} old; CI_RUNNER_MODE={mode}{health_part}{warn}"
         )
 
     for num, key, prefixes in (

@@ -12,6 +12,7 @@ Validates the six mandatory retrieval boundary guarantees:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -35,12 +36,24 @@ from output_apps.generated_modules.smartjudge.security.vector_tenant_wrapper imp
 )
 
 
+_REPO_CANCELLATION_FILE = Path(__file__).resolve().parents[1] / "data" / "tenant_cancellations.json"
+
+
 @pytest.fixture(autouse=True)
-def clean_cancellation_registry():
-    """Ensure clean cancellation state for every test."""
+def clean_cancellation_registry(tmp_path):
+    """Ensure clean cancellation state for every test.
+
+    The registry persists to disk; point it at a per-test temp file so the tests never write
+    into the repository's immutable ./data folder.
+    """
+    existed_before = _REPO_CANCELLATION_FILE.exists()
+    TenantCancellationRegistry.set_storage_path(tmp_path / "tenant_cancellations.json")
     TenantCancellationRegistry.clear()
     yield
     TenantCancellationRegistry.clear()
+    TenantCancellationRegistry.set_storage_path(None)
+    if not existed_before:
+        assert not _REPO_CANCELLATION_FILE.exists(), "test wrote tenant_cancellations.json into repo data/"
 
 
 # ==============================================================================

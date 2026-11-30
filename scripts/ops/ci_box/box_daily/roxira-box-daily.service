@@ -1,0 +1,7 @@
+[Unit]
+Description=Roxira CI box scripted daily report on #592 (B7, zero tokens)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/roxira-box-daily/box_daily.py
+Nice=15

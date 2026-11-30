@@ -119,7 +119,7 @@ def _notify_module():
     return _NOTIFY_BOT
 
 
-def queue_alerts(alerts, source: str, dry_run: bool = False) -> None:
+def queue_alerts(alerts, source: str, dry_run: bool = False, now: float | None = None) -> None:
     """Put evaluate() alerts into the digest queue (no e-mail now). Call on EVERY run, even with
     an empty list: the urgent rule (site down > 15 min -> Telegram) needs to see ongoing failures."""
     if dry_run:
@@ -128,7 +128,7 @@ def queue_alerts(alerts, source: str, dry_run: bool = False) -> None:
         return
     mod = _notify_module()
     if mod:
-        mod.enqueue_alerts(alerts, source)
+        mod.enqueue_alerts(alerts, source, now=now)
 
 
 def queue_report(title: str, body: str, path: str = "", source: str = "report", dry_run: bool = False) -> bool:

@@ -1,0 +1,121 @@
+#!/bin/bash
+# box-proxy status|test|on|off|install: the box's local proxy and the system-Docker pull drop-in.
+#
+# Installed root-owned at /usr/local/bin/box-proxy by 02/03 (a frozen copy of this file, never run from a
+# worktree). The local proxy is HTTP 127.0.0.1:10809 / SOCKS 127.0.0.1:10808, served by one of two backends:
+#   singbox  roxira-singbox.service (proxy v2, #1582) is enabled or active. xray is never started, restarted
+#            or stopped: roxira-singbox has Conflicts=xray.service, so touching xray would stop sing-box and
+#            cut the box's egress. "off" stops roxira-singbox itself (kill switch #11). Roll the proxy
+#            back to xray with install_proxy_v2.sh rollback, not with this tool.
+#   xray     the legacy single-upstream client (anything else). Behaviour as before.
+# "on" and "off" restart system docker only when the drop-in really changes (the phone stack runs there).
+# Prints no proxy server address and no config content; only loopback ports and HTTP codes.
+set -euo pipefail
+DROP=/etc/systemd/system/docker.service.d/proxy.conf
+CFG=/etc/xray/config.json
+LOCAL=http://127.0.0.1:10809
+NO_PROXY_LIST=localhost,127.0.0.1,192.168.0.0/16,ghcr.io,quay.io
+SB=roxira-singbox.service
+
+backend() {
+  if systemctl is-enabled --quiet "$SB" 2>/dev/null || systemctl is-active --quiet "$SB" 2>/dev/null; then
+    echo singbox
+  else
+    echo xray
+  fi
+}
+
+state() { systemctl is-active "$1" 2>/dev/null || true; }
+
+dropin() {
+  printf '[Service]\nEnvironment=HTTP_PROXY=%s\nEnvironment=HTTPS_PROXY=%s\nEnvironment=NO_PROXY=%s\n' \
+    "$LOCAL" "$LOCAL" "$NO_PROXY_LIST"
+}
+
+write_dropin() { # write_dropin: (re)write the drop-in; restart docker only when it changed
+  local want; want=$(dropin)
+  if [ -f "$DROP" ] && [ "$(cat "$DROP")" = "$want" ]; then
+    echo "docker drop-in unchanged (no docker restart)"
+    return 0
+  fi
+  mkdir -p "$(dirname "$DROP")"
+  printf '%s\n' "$want" > "$DROP"
+  systemctl daemon-reload
+  systemctl restart docker
+  echo "docker drop-in written, docker restarted"
+}
+
+remove_dropin() {
+  if [ ! -f "$DROP" ]; then
+    echo "no docker drop-in (no docker restart)"
+    return 0
+  fi
+  rm -f "$DROP"
+  systemctl daemon-reload
+  systemctl restart docker
+  echo "docker drop-in removed, docker restarted"
+}
+
+probe() { # probe <port> <url>: HTTP code through a loopback proxy port, 000 on failure
+  curl -s -o /dev/null -m 15 -w '%{http_code}' -x "http://127.0.0.1:$1" "$2" 2>/dev/null || true
+}
+
+BE=$(backend)
+case "${1:-status}" in
+  status)
+    echo "backend: $BE"
+    echo "roxira-singbox: $(state "$SB")"
+    echo "xray: $(state xray.service)"
+    if [ -f "$DROP" ]; then echo "docker via proxy"; else echo "docker direct"; fi
+    ;;
+  test)
+    echo "via proxy: registry-1.docker.io $(probe 10809 https://registry-1.docker.io/v2/)"
+    if [ "$BE" = singbox ]; then
+      echo "leg primary (10820): $(probe 10820 https://www.gstatic.com/generate_204)"
+      echo "leg hy2 (10821): $(probe 10821 https://www.gstatic.com/generate_204)"
+    fi
+    ;;
+  on)
+    if [ "$BE" = singbox ]; then
+      if ! systemctl is-active --quiet "$SB"; then
+        systemctl start "$SB"
+        echo "roxira-singbox started"
+      fi
+      echo "roxira-singbox active (xray not touched)"
+    else
+      [ -s "$CFG" ] || { echo "no $CFG"; exit 1; }
+      systemctl restart xray
+      sleep 2
+    fi
+    write_dropin
+    echo "proxy ON"
+    ;;
+  off)
+    remove_dropin
+    if [ "$BE" = singbox ]; then
+      # Kill switch #11 (docs/ops/BOX_KILL_SWITCHES.md): all proxied egress stops. xray stays untouched.
+      systemctl stop "$SB" || true
+      echo "roxira-singbox stopped (start again: sudo box-proxy on)"
+    else
+      systemctl stop xray || true
+    fi
+    echo "proxy OFF"
+    ;;
+  install)
+    if [ "$BE" = singbox ]; then
+      echo "refused: sing-box is the active proxy; 'install' only installs a legacy xray config (use install_proxy_v2.sh)"
+      exit 1
+    fi
+    TMP=$(mktemp --suffix=.json)
+    cat > "$TMP"
+    XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -config "$TMP" >/dev/null 2>&1 \
+      || { rm -f "$TMP"; echo "config rejected by xray -test"; exit 1; }
+    install -m 640 -o root -g xray "$TMP" "$CFG"
+    rm -f "$TMP"
+    echo "config installed"
+    ;;
+  *)
+    echo "usage: box-proxy status|test|on|off|install" >&2
+    exit 2
+    ;;
+esac

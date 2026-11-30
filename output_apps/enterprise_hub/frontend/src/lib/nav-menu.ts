@@ -77,8 +77,15 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["pos", "صندوق", "فروش سریع", "آفلاین"],
       },
       {
+        href: "/app/invoicing/pos/day-end",
+        label: "پایان روز صندوق",
+        icon: "Calculator",
+        module: "invoicing",
+        keywords: ["پایان روز", "صندوق", "گزارش روزانه", "pos", "day-end"],
+      },
+      {
         href: "/app/crm",
-        label: "مشتریان و طرف‌حساب‌ها",
+        label: "مشتریان و سرنخ‌ها",
         icon: "Contact",
         module: "crm",
         keywords: ["customer", "lead", "مشتری", "سرنخ", "crm"],
@@ -281,6 +288,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "ShoppingCart",
         module: "invoicing",
         keywords: ["خرید", "تأمین‌کننده", "گزارش خرید", "purchases"],
+      },
+      {
+        href: "/app/reports/cheques",
+        label: "گزارش چک‌ها",
+        icon: "Banknote",
+        module: "cheques",
+        keywords: ["چک", "پرتفوی چک", "چک برگشتی", "سررسید چک", "بانک"],
       },
       {
         href: "/app/accounting/report-builder",
