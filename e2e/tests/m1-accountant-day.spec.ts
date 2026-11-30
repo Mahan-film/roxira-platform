@@ -532,12 +532,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
   });
 
   test('01c [#1473 S1] a new company has the 4-level default chart without applying a template', async () => {
-    // GAP: sign-up creates no chart; the first accounts call seeds 11 flat accounts without levels or parents,
-    // and the 4-level chart exists only behind POST accounting/chart-templates/:key/apply (issue #1614).
-    // The expected-failure marker lives only on this step, so sign-up (01b), roles and refusal run as normal tests.
-    // When #1614 is fixed this step passes unexpectedly: remove the marker then.
-    test.fail(true, 'GAP #1614: sign-up does not create the 4-level default chart of accounts');
-
+    // Sign-up seeds the default chart (#1614): no template apply is needed before this step.
     const byLevel = (level: string) => s1.accounts.filter((a) => a.level === level);
     const parentOf = (code: string) => s1.accounts.find((a) => a.code === code)?.parentCode;
     const levelOf = (code: string) => s1.accounts.find((a) => a.code === code)?.level;
@@ -703,19 +698,36 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
   });
 
   test('02 chart from template: apply the iran-trading chart and open fiscal year 1405 [T91]', async ({ page }) => {
-    // POST accounting/chart-templates/:key/apply answers 200 (not 201) and is additive.
+    // POST accounting/chart-templates/:key/apply answers 200 (not 201) and is additive. Sign-up already seeds
+    // the default chart (#1614), so this apply is a no-op there; the chart afterwards must be the 4-level template.
     const applied = await postApi<{ added: number; classified: number }>(
       page,
       'accounting/chart-templates/iran-trading/apply',
       {},
       200,
     );
-    expect(applied.added, 'accounts added by the template').toBeGreaterThan(30);
+    expect(applied.added, 'accounts added by the template (0 when sign-up seeded it)').toBeGreaterThanOrEqual(0);
 
-    const accounts = await getApi<Array<{ code: string; name: string }>>(page, 'accounting/accounts');
-    const codes = new Set(accounts.map((a) => a.code));
+    const accounts = await getApi<Array<{ code: string; level: string | null; parentCode: string | null }>>(
+      page,
+      'accounting/accounts',
+    );
+    const byCode = new Map(accounts.map((a) => [a.code, a]));
     for (const code of Object.keys(EXPECTED_BALANCES)) {
-      expect(codes.has(code), `account ${code} is in the chart`).toBe(true);
+      expect(byCode.has(code), `account ${code} is in the chart`).toBe(true);
+    }
+    const levelCounts: Record<string, number> = {};
+    for (const a of accounts) {
+      levelCounts[a.level ?? 'NONE'] = (levelCounts[a.level ?? 'NONE'] ?? 0) + 1;
+    }
+    expect(levelCounts, 'the 4-level template chart').toMatchObject({ GROUP: 6, KOL: 12, MOEIN: 65, TAFSILI: 2 });
+    for (const [code, level, parent] of [
+      ['1011', 'MOEIN', '10'],
+      ['1045', 'MOEIN', '10'],
+      ['3010', 'MOEIN', '30'],
+      ['5110', 'MOEIN', '51'],
+    ] as const) {
+      expect(byCode.get(code), `account ${code}`).toMatchObject({ level, parentCode: parent });
     }
 
     const fy = await postApi<{ id: number; status: string }>(page, 'accounting/fiscal-years', { ...FISCAL_YEAR_1405 }, 201);
