@@ -1,5 +1,7 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Put, Query, Req, Res, StreamableFile } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { writeXlsx } from '../../accounting/reports/xlsx-writer';
 import { AccessModule } from '../../access/catalogue';
 import { ModuleAccess, AlsoAllowModule } from '../../access/decorators';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
@@ -25,6 +27,42 @@ export class PartiesController {
   @AlsoAllowModule(AccessModule.ACCOUNTING)
   list(@Req() request: AuthenticatedRequest, @Query() query: QueryPartiesDto): Promise<PartyListResponseDto> {
     return this.partiesService.list(requireTenantId(request), query);
+  }
+
+  @Get('export')
+  @ApiOperation({ summary: 'خروجی اکسل (XLSX) فهرست طرف حساب‌ها' })
+  @AlsoAllowModule(AccessModule.ACCOUNTING)
+  async exportXlsx(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: QueryPartiesDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const { data } = await this.partiesService.list(requireTenantId(request), { ...query, limit: 5000 });
+    const body = writeXlsx({
+      title: 'فهرست طرف حساب‌ها',
+      subtitle: `تعداد: ${data.length}`,
+      columns: [
+        { title: 'کد' },
+        { title: 'نام', width: 2 },
+        { title: 'نقش' },
+        { title: 'شناسه ملی' },
+        { title: 'تلفن' },
+        { title: 'وضعیت' },
+      ],
+      rows: data.map((p) => ({
+        cells: [
+          p.code,
+          p.name,
+          p.role,
+          p.nationalId ?? '',
+          p.phone ?? '',
+          p.active ? 'فعال' : 'غیرفعال',
+        ],
+      })),
+    });
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', 'attachment; filename="parties.xlsx"');
+    return new StreamableFile(body);
   }
 
   @Get('by-code/:code')
