@@ -653,6 +653,18 @@
     "partner_advisor": true,
     "legacy_member": false
   },
+  "GET /enterprise-hub/accounting/reports/party-statement (ReportsController.partyStatement)": {
+    "policy": "accounting:read",
+    "owner": true,
+    "admin": true,
+    "accountant": true,
+    "sales": false,
+    "cheque_reviewer": false,
+    "hr": false,
+    "read_only": true,
+    "partner_advisor": true,
+    "legacy_member": false
+  },
   "GET /enterprise-hub/accounting/reports/subsidiary (ReportsController.subsidiary)": {
     "policy": "accounting:read",
     "owner": true,
