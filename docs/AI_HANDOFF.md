@@ -1,11 +1,11 @@
 # AI handoff: how any assistant continues this project
 
-Works for Claude, Gemini, DeepSeek, Codex, OpenCode or a person. Read this first, then `AGENTS.md`.
+Works for Claude, Gemini, DeepSeek, Codex, OpenCode or a person. First run `bash scripts/dev/auto_handoff.sh` (live facts + STATE + newest journal entry), then read this file and `AGENTS.md`.
 New colleague joining? Start with `docs/TEAM_START.md`.
 
 ## What this project is
 
-Roxira is a modular accounting and ERP suite, Iran first, sold on roxira.ir and roxira.net. Smart Judge is a separate
+Roxira is a modular accounting and ERP suite, default pack first, sold on roxira.ir and roxira.net. Smart Judge is a separate
 product on ghazihoushmand.ir. Stack: NestJS (`output_apps/enterprise_hub`), Next.js (`.../frontend`), Python and FastAPI
 AI core (`output_apps/generated_modules`), PostgreSQL through PgBouncer, Redis, Qdrant.
 
@@ -14,8 +14,10 @@ AI core (`output_apps/generated_modules`), PostgreSQL through PgBouncer, Redis, 
 | Question | File |
 |---|---|
 | What is done, partial or missing | `docs/strategy/REQUIREMENTS_STATUS.md` |
-| Plan and order | `docs/strategy/MASTER_PLAN_2026-10-31.md`, `docs/strategy/IRAN_FIRST_ROADMAP_2026-10-31.md` |
-| Current state | `docs/STATE.md` |
+| Plan and order | `docs/STATE.md` (Priority 1: #1473), `docs/strategy/MASTER_PLAN_2026-11-16.md`, `docs/STRATEGY_NOW.md` |
+| Live state (never stale) | `bash scripts/dev/auto_handoff.sh` (runs `scripts/dev/live_state.py`) |
+| Current rules, priorities, next steps | `docs/STATE.md` |
+| What each session did | newest entry at the bottom of `docs/progress.md` |
 | What exists | `docs/SYSTEM_MAP.md` |
 | Laws and statutory figures | `docs/legal_sources/iran/`, `docs/hr/STATUTORY_OPEN_ITEMS.md` |
 | Research input (not verified fact) | `docs/research/2026-10-31/` |
@@ -59,7 +61,7 @@ data in `migrations/data/`.
 - AI output is a proposal. Rules post to the ledger, not models.
 - Prices and business decisions belong to the owner. Migrations land only through PRs.
 - Run local CI through the pre-push hook. Never skip it. Do not use `--admin`.
-- The server is `ssh roxira-prod`: read freely, but ask the owner before changing anything there.
+- The server is `ssh roxira-prod`: read freely; any change there goes through the main hub (it holds the owner's approval authority).
 
 ## Leaving work for the next assistant
 

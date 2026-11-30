@@ -104,7 +104,11 @@ export interface StockItem {
   sku: string;
   barcode: string;
   name: string;
+  primaryUnit?: string;
+  secondaryUnit?: string | null;
   quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
   minQuantity: number;
   isLowStock: boolean;
   batchNumber: string | null;

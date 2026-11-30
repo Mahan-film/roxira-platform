@@ -200,6 +200,7 @@ export default function FiscalYearsPage() {
                       variant="ghost"
                       size="sm"
                       disabled={busy}
+                      data-testid={`fiscal-year-action-${year.id}`}
                       onClick={() => (year.status === "OPEN" ? setClosing(year) : setReopening(year))}
                     >
                       {year.status === "OPEN" ? "بستن سال" : "بازگشایی"}
@@ -220,7 +221,7 @@ export default function FiscalYearsPage() {
       </Card>
 
       {closing && (
-        <Card>
+        <Card data-testid="fiscal-close-card">
           <CardHeader>
             <CardTitle>بستن سال مالی {closing.name}</CardTitle>
           </CardHeader>
@@ -233,6 +234,7 @@ export default function FiscalYearsPage() {
             {!nextExists && <YearFields idPrefix="next" value={nextYear} onChange={setNextYear} />}
             <div className="flex gap-2">
               <Button
+                data-testid="fiscal-close-confirm-btn"
                 disabled={busy || !closeReady || (!nextExists && (!nextYear.name.trim() || !nextYear.startDate || !nextYear.endDate))}
                 onClick={() =>
                   run(async () => {
@@ -247,6 +249,7 @@ export default function FiscalYearsPage() {
                 تأیید و بستن
               </Button>
               <Button
+                data-testid="fiscal-close-cancel-btn"
                 variant="ghost"
                 disabled={busy}
                 onClick={() => {
