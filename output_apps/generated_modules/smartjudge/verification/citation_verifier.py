@@ -192,6 +192,12 @@ def _citation_clause(text: str, start: int, end: int) -> str:
     for boundary in _CLAUSE_BOUNDARY_RE.finditer(text, 0, start):
         left = boundary.end()
     right = len(text)
+    next_boundary = _CLAUSE_BOUNDARY_RE.search(text, end)
+    if next_boundary is not None:
+        right = next_boundary.start()
+    return text[left:right]
+
+
 def _build_law_alias_index(catalog=None) -> list:
     """ساخت فهرست نگاشت نام/مخفف قانون به نام استاندارد."""
     index = []
