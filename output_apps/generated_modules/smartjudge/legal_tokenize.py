@@ -29,7 +29,12 @@ _INDEX_MOD = (1 << 31) - 1
 
 
 def normalize(text: object) -> str:
-    """Normalise Persian/Arabic text for tokenization via shared ``persian_norm`` (ZWNJ -> space)."""
+    """Normalise Persian/Arabic text for tokenization via shared ``persian_norm``.
+
+    Applies ``normalize_persian_search`` first (which collapses repeated ZWNJs while keeping
+    internal ZWNJ for display/search), then converts remaining ZWNJ to space as a
+    tokenization-specific word boundary before lowercasing.
+    """
     return normalize_persian_search(text).replace("\u200c", " ").lower()
 
 

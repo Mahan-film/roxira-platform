@@ -38,6 +38,9 @@ from output_apps.generated_modules.smartjudge.authority_tiers import (
     classify_authority_tier,
     classify_chunk_status,
 )
+from output_apps.generated_modules.smartjudge.persian_norm import (
+    normalize_persian_search,
+)
 
 __all__ = [
     "LawArticle",
@@ -91,10 +94,19 @@ _LAW_REPEAL_RE = re.compile(
 )
 
 
-def normalize_text(value: str) -> str:
-    """Normalise digits/letters/bidi/whitespace via shared ``persian_norm`` so hashing and matching are stable."""
-    from output_apps.generated_modules.smartjudge.persian_norm import normalize_persian_search
+def _legacy_normalize_for_hash(value: str) -> str:
+    """Legacy normalisation kept exclusively for MD5 content_hash and Qdrant point_id stability.
 
+    Changing hash inputs for Arabic ي/ك/ة, hamza, diacritics, tatweel or bidi marks would
+    produce new UUID5 point IDs on re-ingest and leave duplicate / stale repealed points.
+    """
+    text = unicodedata.normalize("NFC", str(value or "")).translate(_DIGIT_MAP)
+    text = text.replace("\u200c", " ").replace("\u00a0", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def normalize_text(value: str) -> str:
+    """Normalise digits/letters/bidi/whitespace via shared ``persian_norm`` for search and matching."""
     return normalize_persian_search(value).replace("\u200c", " ").lower()
 
 
@@ -103,7 +115,7 @@ def _to_int(value: str) -> int:
 
 
 def _md5(*parts: str) -> str:
-    payload = "\u0001".join(normalize_text(part) for part in parts).encode("utf-8")
+    payload = "\u0001".join(_legacy_normalize_for_hash(part) for part in parts).encode("utf-8")
     try:  # FIPS builds forbid MD5 unless flagged non-security.
         return hashlib.md5(payload, usedforsecurity=False).hexdigest()
     except TypeError:  # pragma: no cover - older interpreters

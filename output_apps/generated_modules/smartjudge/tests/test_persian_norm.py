@@ -132,3 +132,48 @@ def test_index_and_query_paths_map_all_variants_identically(indexed: str, query:
     assert legal_tokenize.normalize(indexed) == legal_tokenize.normalize(query)
     assert legal_tokenize.sparse_vector(indexed) == legal_tokenize.sparse_vector(query)
     assert law_ingester_pipeline.normalize_text(indexed) == legal_tokenize.normalize(query)
+
+
+def test_ingester_hash_and_point_id_stay_stable_with_legacy_normalisation():
+    """Pin MD5 content_hash and UUID5 point_id against the legacy normalisation.
+
+    Articles containing Arabic ي/ك/ة, hamza, diacritics, tatweel or bidi marks must
+    keep their exact legacy hashes so re-ingesting upserts in place instead of creating
+    duplicate Qdrant points or leaving repealed versions active.
+    """
+    import hashlib
+    import re
+    import unicodedata
+    import uuid
+
+    from output_apps.generated_modules.smartjudge.legal_graph.law_ingester_pipeline import (
+        LawArticle,
+        _DIGIT_MAP,
+        _POINT_NAMESPACE,
+        _md5,
+    )
+
+    def legacy_norm(value: str) -> str:
+        text = unicodedata.normalize("NFC", str(value or "")).translate(_DIGIT_MAP)
+        text = text.replace("\u200c", " ").replace("\u00a0", " ")
+        return re.sub(r"\s+", " ", text).strip()
+
+    law_name = "قانون آیین دادرسی مدني"
+    article_text = "\u200fمادّة ۵۲۲ در خصوص خـسارتِ تأخیر تأدیه و كتاب كار\u200e"
+    notes = ["تبصرۀ ۱ — رأى وحدت رويه"]
+
+    expected_payload = "\u0001".join(
+        legacy_norm(p) for p in (law_name, "522", article_text, "|".join(notes))
+    ).encode("utf-8")
+    expected_md5 = hashlib.md5(expected_payload, usedforsecurity=False).hexdigest()
+    expected_point_id = str(uuid.uuid5(_POINT_NAMESPACE, expected_md5))
+
+    article = LawArticle(
+        law_name=law_name,
+        article_no=522,
+        text=article_text,
+        notes=notes,
+    )
+    assert _md5(law_name, "522", article_text, "|".join(notes)) == expected_md5
+    assert article.compute_hash() == expected_md5
+    assert article.point_id() == expected_point_id
