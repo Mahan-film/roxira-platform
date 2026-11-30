@@ -5,6 +5,8 @@ import sys
 import types
 from pathlib import Path
 
+from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import SAFETENSORS_MODELS
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCAN_ROOTS = (REPO_ROOT / "output_apps", REPO_ROOT / "scripts")
 
@@ -39,6 +41,14 @@ def _dict_has_true(node: ast.expr | None, key: str) -> bool:
         if isinstance(k, ast.Constant) and k.value == key and _is_const_bool(v, True):
             return True
     return False
+
+
+def _is_safetensors_helper_call(node: ast.expr | None) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "safetensors_kwargs"
+    )
 
 
 def test_all_embedding_model_loads_are_pinned_and_safe():
@@ -79,24 +89,33 @@ def test_all_embedding_model_loads_are_pinned_and_safe():
             if name == "SentenceTransformer":
                 if "revision" not in kw:
                     violations.append(f"{rel}:{node.lineno} SentenceTransformer missing revision=")
-                if not _dict_has_true(kw.get("model_kwargs"), "use_safetensors"):
-                    violations.append(
-                        f"{rel}:{node.lineno} SentenceTransformer missing model_kwargs={{'use_safetensors': True}}"
-                    )
+                mk = kw.get("model_kwargs")
+                # bge-m3 / Hakim ship no safetensors: forcing it raises OSError at load.
+                # Sites must use the per-model helper or a literal for a verified model.
+                if _dict_has_true(mk, "use_safetensors"):
+                    if not any(
+                        isinstance(n, ast.Constant) and n.value in SAFETENSORS_MODELS
+                        for n in ast.walk(node)
+                    ):
+                        violations.append(
+                            f"{rel}:{node.lineno} SentenceTransformer hardcodes use_safetensors=True for a model not in SAFETENSORS_MODELS"
+                        )
+                elif not _is_safetensors_helper_call(mk) and mk is not None:
+                    violations.append(f"{rel}:{node.lineno} SentenceTransformer model_kwargs must use safetensors_kwargs()")
             else:  # from_pretrained
                 target = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else ""
                 is_local = _is_const_bool(kw.get("local_files_only"), True)
                 if "revision" not in kw and not is_local:
                     violations.append(f"{rel}:{node.lineno} {target}.from_pretrained missing revision= or local_files_only=True")
                 if "Tokenizer" not in target and not is_local:
-                    if not _is_const_bool(kw.get("use_safetensors"), True):
-                        violations.append(f"{rel}:{node.lineno} {target}.from_pretrained missing use_safetensors=True")
+                    if _is_const_bool(kw.get("use_safetensors"), True):
+                        violations.append(f"{rel}:{node.lineno} {target}.from_pretrained hardcodes use_safetensors=True (use **safetensors_kwargs())")
 
     assert seen_calls >= 10, f"expected >=10 model load calls, found {seen_calls}"
     assert not violations, "Unpinned/unsafe model load(s):\n" + "\n".join(violations)
 
 
-def test_lightrag_engine_passes_pinned_revision_and_safetensors(monkeypatch):
+def test_lightrag_engine_passes_pinned_revision_without_safetensors_for_bge_m3(monkeypatch):
     from output_apps.generated_modules.smartjudge.legal_graph import lightrag_engine as eng
 
     captured: dict = {}
@@ -118,7 +137,7 @@ def test_lightrag_engine_passes_pinned_revision_and_safetensors(monkeypatch):
     assert captured["model_name"] == "BAAI/bge-m3"
     assert captured["kwargs"]["revision"] == "5617a9f61b028005a4858fdac845db406aefb181"
     assert captured["kwargs"]["trust_remote_code"] is False
-    assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}
+    assert "use_safetensors" not in (captured["kwargs"].get("model_kwargs") or {})
 
 
 def test_resolve_embed_revision_is_per_model():
@@ -155,7 +174,7 @@ def test_lightrag_engine_hakim_path_does_not_apply_bge_m3_revision(monkeypatch):
     assert captured["model_name"] == "MCINext/Hakim"
     assert captured["kwargs"]["revision"] is None
     assert captured["kwargs"]["trust_remote_code"] is False
-    assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}
+    assert "use_safetensors" not in (captured["kwargs"].get("model_kwargs") or {})
 
 
 def test_reindex_hakim_does_not_apply_bge_m3_revision(monkeypatch):
@@ -181,4 +200,16 @@ def test_reindex_hakim_does_not_apply_bge_m3_revision(monkeypatch):
     assert captured["model_name"] == reindex_hakim.DEFAULT_HAKIM_MODEL
     assert captured["kwargs"]["revision"] is None
     assert captured["kwargs"]["trust_remote_code"] is False
-    assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}
+    assert "use_safetensors" not in (captured["kwargs"].get("model_kwargs") or {})
+
+
+def test_safetensors_kwargs_is_per_model():
+    from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import safetensors_kwargs
+
+    assert safetensors_kwargs("BAAI/bge-m3") == {}
+    assert safetensors_kwargs("MCINext/Hakim") == {}
+    assert safetensors_kwargs("sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2") == {
+        "use_safetensors": True
+    }
+    assert "BAAI/bge-m3" not in SAFETENSORS_MODELS
+    assert "MCINext/Hakim" not in SAFETENSORS_MODELS

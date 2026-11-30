@@ -380,6 +380,7 @@ def default_embed(texts: list[str]) -> list[list[float]]:
         ) from exc
     from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
         resolve_embed_revision,
+        safetensors_kwargs,
     )
 
     model_name = os.environ.get(EMBED_MODEL_ENV, DEFAULT_EMBED_MODEL)
@@ -388,7 +389,7 @@ def default_embed(texts: list[str]) -> list[list[float]]:
         model_name,
         revision=revision,
         trust_remote_code=False,
-        model_kwargs={"use_safetensors": True},
+        model_kwargs=safetensors_kwargs(model_name),
     )
     return [[float(x) for x in v] for v in model.encode(texts, normalize_embeddings=True)]
 

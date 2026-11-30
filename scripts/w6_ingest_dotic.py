@@ -584,6 +584,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
     from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
         resolve_embed_revision,
+        safetensors_kwargs,
     )
 
     print("[dotic] loading BAAI/bge-m3 (local, CPU) ...")
@@ -593,7 +594,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         model_name,
         revision=revision,
         trust_remote_code=False,
-        model_kwargs={"use_safetensors": True},
+        model_kwargs=safetensors_kwargs(model_name),
     )
     vectors = model.encode(texts, normalize_embeddings=True, show_progress_bar=True)
     return [v.tolist() for v in vectors]

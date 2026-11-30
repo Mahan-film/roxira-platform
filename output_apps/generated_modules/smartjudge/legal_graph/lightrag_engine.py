@@ -707,6 +707,7 @@ def _get_query_embedder() -> Any:
             from sentence_transformers import SentenceTransformer  # لازی، وابستهٔ اختیاری
             from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
                 resolve_embed_revision,
+                safetensors_kwargs,
             )
 
             model_name = get_default_embed_model()
@@ -720,7 +721,7 @@ def _get_query_embedder() -> Any:
                 model_name,
                 revision=revision,
                 trust_remote_code=False,
-                model_kwargs={"use_safetensors": True},
+                model_kwargs=safetensors_kwargs(model_name),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(

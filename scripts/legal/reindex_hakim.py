@@ -92,6 +92,7 @@ def default_embed_hakim(texts: list[str], model_name: str = DEFAULT_HAKIM_MODEL)
         ) from exc
     from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
         resolve_embed_revision,
+        safetensors_kwargs,
     )
 
     revision = resolve_embed_revision(model_name)
@@ -99,7 +100,7 @@ def default_embed_hakim(texts: list[str], model_name: str = DEFAULT_HAKIM_MODEL)
         model_name,
         revision=revision,
         trust_remote_code=False,
-        model_kwargs={"use_safetensors": True},
+        model_kwargs=safetensors_kwargs(model_name),
     )
     vectors = model.encode(texts, normalize_embeddings=True)
     return [[float(x) for x in v] for v in vectors]

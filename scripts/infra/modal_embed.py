@@ -189,13 +189,13 @@ if modal is not None:
 
     _REVISION = os.environ.get("EMBED_MODEL_REVISION", "5617a9f61b028005a4858fdac845db406aefb181")
 
+    # No use_safetensors: BAAI/bge-m3 at this revision ships only pytorch_model.bin.
     def _download_model() -> None:
         from sentence_transformers import SentenceTransformer
         SentenceTransformer(
             MODEL,
             revision=_REVISION,
             trust_remote_code=False,
-            model_kwargs={"use_safetensors": True},
         )
 
     app = modal.App("roxira-bge-m3-embed")
@@ -215,7 +215,6 @@ if modal is not None:
                 device="cuda",
                 revision=_REVISION,
                 trust_remote_code=False,
-                model_kwargs={"use_safetensors": True},
             )
             self.model.max_seq_length = 8192  # bge-m3 limit; TEI does not truncate either
             if _FP16:

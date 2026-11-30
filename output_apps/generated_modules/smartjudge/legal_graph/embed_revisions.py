@@ -16,6 +16,25 @@ MODEL_REVISIONS: dict[str, str] = {
     "BAAI/bge-m3": BGE_M3_REVISION,
 }
 
+#: Models verified (HF API, 2026-11-30) to ship ``model.safetensors`` at the pinned
+#: revision. ``use_safetensors=True`` makes transformers raise OSError when the repo
+#: has no safetensors file, so it must only be requested for models listed here.
+#: BAAI/bge-m3@5617a9f6 ships only ``pytorch_model.bin``; MCINext/Hakim has none.
+SAFETENSORS_MODELS: frozenset[str] = frozenset(
+    {
+        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    }
+)
+
+
+def safetensors_kwargs(model_name: str) -> dict[str, bool]:
+    """Return ``{"use_safetensors": True}`` only for models known to ship safetensors.
+
+    Use as ``model_kwargs=safetensors_kwargs(name)`` for SentenceTransformer or
+    ``**safetensors_kwargs(name)`` for ``from_pretrained``.
+    """
+    return {"use_safetensors": True} if model_name in SAFETENSORS_MODELS else {}
+
 
 def resolve_embed_revision(
     model_name: str,
