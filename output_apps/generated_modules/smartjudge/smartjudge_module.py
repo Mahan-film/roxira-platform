@@ -1,5 +1,6 @@
 
 import io, wave
+import logging as _logging
 
 from output_apps.ecosystem_core.src.factory.smartjudge_live_voice import router as live_voice_router
 
@@ -236,6 +237,8 @@ except Exception as _lr_import_exc:  # noqa: BLE001
         with _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartjudge-sync") as pool:
             return pool.submit(asyncio.run, coro).result(timeout=timeout)
 
+
+_sj_log = _logging.getLogger("smartjudge")
 
 router = APIRouter(
     prefix="/api/v1/apps/judge",
@@ -873,8 +876,12 @@ async def list_knowledge_nodes(
                     (n_type, limit, offset),
                 )
                 rows = cur.fetchall()
-    except Exception as exc:
-        return JSONResponse({"status": "ERROR", "message": str(exc)}, status_code=500)
+    except Exception:
+        _sj_log.exception("graph_nodes query failed")
+        return JSONResponse(
+            {"status": "ERROR", "message": "خطای داخلی سرور؛ لطفاً دوباره تلاش کنید."},
+            status_code=500,
+        )
 
     return {
         "status": "SUCCESS",
@@ -919,8 +926,12 @@ async def get_knowledge_node(slug: str):
                     (normalized, normalized),
                 )
                 row = cur.fetchone()
-    except Exception as exc:
-        return JSONResponse({"status": "ERROR", "message": str(exc)}, status_code=500)
+    except Exception:
+        _sj_log.exception("graph_nodes query failed")
+        return JSONResponse(
+            {"status": "ERROR", "message": "خطای داخلی سرور؛ لطفاً دوباره تلاش کنید."},
+            status_code=500,
+        )
 
     if not row:
         return JSONResponse(
@@ -3267,8 +3278,18 @@ async def create_payment_invoice(request: Request, payload: dict = Body(...)):
         )
 
     if result.get("status") != "SUCCESS":
-        return JSONResponse(status_code=400, content=result)
-    return result
+        _sj_log.warning("create_invoice failed: %s", str(result.get("message"))[:300])
+        return JSONResponse(
+            status_code=400,
+            content={"status": "FAILED", "message": "ایجاد فاکتور پرداخت ناموفق بود؛ لطفاً دوباره تلاش کنید."},
+        )
+    return {
+        "status": "SUCCESS",
+        "track_id": result.get("track_id"),
+        "payment_url": result.get("payment_url"),
+        "amount_rial": result.get("amount_rial"),
+        "plan_type": result.get("plan_type"),
+    }
 
 
 @router.post("/payments/verify")
@@ -3869,7 +3890,11 @@ async def calculate_damages(payload: dict = Body(...)):
             payload.get("payment_date", payload.get("payment")), "payment_date"
         )
     except ValueError as exc:
-        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+        _sj_log.info("damages input rejected: %s", exc)
+        return JSONResponse(
+            {"status": "error", "message": "ورودی‌های محاسبه نامعتبر است؛ مبلغ و تاریخ‌ها (قالب YYYY/MM) را بررسی کنید."},
+            status_code=400,
+        )
 
     stage_raw = payload.get("court_stage", payload.get("stage", "BADAWI"))
     stage_key = str(stage_raw or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -3899,7 +3924,8 @@ async def calculate_damages(payload: dict = Body(...)):
             else _damages_cbi_index(*payment)
         )
     except (TypeError, ValueError) as exc:
-        return JSONResponse({"status": "error", "message": f"شاخص تورم نامعتبر است: {exc}"}, status_code=400)
+        _sj_log.info("damages index rejected: %s", exc)
+        return JSONResponse({"status": "error", "message": "شاخص تورم نامعتبر است."}, status_code=400)
     if idx_due <= 0 or idx_pay <= 0:
         return JSONResponse(
             {"status": "error", "message": "شاخص تورم باید بزرگ‌تر از صفر باشد."}, status_code=400
@@ -4151,6 +4177,15 @@ async def run_simulation_qa():
 # اندپوینت‌های سیستمی و ارتباطی قاضی هوشمند (Stream, Health, Voice STT)
 # ===========================================================================
 
+def _public_legal_graph_health() -> dict:
+    """LightRAG health without raw exception text (details stay in server logs)."""
+    health = dict(_lightrag_health())
+    for key in ("import_error", "init_error"):
+        if health.get(key):
+            health[key] = "see server logs"
+    return health
+
+
 @router.get("/health")
 async def health_check():
     return {
@@ -4164,7 +4199,7 @@ async def health_check():
             "endpoint": "/api/v1/apps/judge/documents/convert",
             "install_hint": "pip install docling",
         },
-        "legal_graph": _lightrag_health(),
+        "legal_graph": _public_legal_graph_health(),
     }
 
 # --- تبدیل گفتار به متن (STT فوق‌سریع و دقیق با OpenAI Whisper Large V3 / Google Chirp-3) ---
@@ -4302,10 +4337,14 @@ async def transcribe_audio(request: Request, user: chat_auth.CurrentUser = Depen
         return denied
     try:
         audio_bytes, mime_type = await _read_audio_from_request(request)
-    except _AudioTooLarge as exc:
-        return chat_auth.error_json(413, str(exc), code="PAYLOAD_TOO_LARGE")
+    except _AudioTooLarge:
+        return chat_auth.error_json(413, chat_auth.MSG_UPLOAD_TOO_LARGE, code="PAYLOAD_TOO_LARGE")
     except ValueError as exc:
-        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+        _sj_log.info("transcribe-audio request rejected: %s", exc)
+        return JSONResponse(
+            {"status": "error", "message": "درخواست صوتی نامعتبر است؛ فایل صوتی را با فرمت multipart/form-data یا JSON ارسال کنید."},
+            status_code=400,
+        )
 
     audio_format = _detect_audio_format(mime_type)
 
@@ -4829,7 +4868,7 @@ async def chat_stream(request: Request, payload: dict = Body(default=None)):
                 last_error = f"{type(exc).__name__}: {exc}"
                 print(f"[SMARTJUDGE][STREAM-FAIL] model={model}: {last_error}", file=sys.stderr)
 
-        yield _sse_frame("error", {"message": f"مسیریابی OpenRouter ناموفق بود: {last_error}"})
+        yield _sse_frame("error", {"message": "مسیریابی OpenRouter ناموفق بود؛ لطفاً دوباره تلاش کنید."})
         yield _sse_frame("done", {"model": None})
 
     return StreamingResponse(
