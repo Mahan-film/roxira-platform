@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { BASE_CURRENCY, DEFAULT_RATES_PER_USD } from '../../currency/constants/currency.constants';
+import { minorToDecimal, toMinor } from '../../accounting/money';
 import { Currency } from '../../currency/enums/currency.enum';
 import { CurrencyService } from '../../currency/services/currency.service';
 import { InvoiceJurisdiction } from '../../invoicing/enums/invoice-jurisdiction.enum';
@@ -266,6 +267,45 @@ describe('WooCommerce Crypto, Controller & Sync Logic (Unit Specs)', () => {
         }),
         undefined,
       );
+    });
+
+    it('keeps invoice-level amounts above 2^53 minor units exact as decimal strings', async () => {
+      // 1234567890123456.78 is far above 2^53 in minor units; a double would round it.
+      const huge = '1234567890123456.78';
+      await service.importOrder(tenantId, {
+        id: 303,
+        currency: 'IRR',
+        total: huge,
+        total_tax: '0',
+        billing: { first_name: 'Big', last_name: 'Order' },
+        line_items: [{ id: 1, name: 'Item', product_id: 10, quantity: 1, total: '1000' }],
+      } as any);
+
+      const data = mockInvoicingRepo.create.mock.calls[0][1];
+      expect(data.finalPayable).toBe(minorToDecimal(toMinor(huge)));
+      expect(typeof data.finalPayable).toBe('string');
+      expect(data.finalPayable).toMatch(/^1234567890123456\.78/);
+      expect(data.amountFx).toBe(data.finalPayable);
+      expect(typeof data.totalAmount).toBe('string');
+      // Normal amounts keep their numeric shape.
+      expect(data.totalTax).toBe(0);
+      expect(data.items[0].total).toBe(1000);
+    });
+
+    it('rejects a line amount a JSON number cannot carry exactly instead of rounding it', async () => {
+      await expect(
+        service.importOrder(tenantId, {
+          id: 304,
+          currency: 'IRR',
+          total: '1234567890123456.78',
+          total_tax: '0',
+          billing: { first_name: 'Big', last_name: 'Line' },
+          line_items: [
+            { id: 1, name: 'Item', product_id: 10, quantity: 1, total: '1234567890123456.78' },
+          ],
+        } as any),
+      ).rejects.toThrow(/too large to store exactly/);
+      expect(mockInvoicingRepo.create).not.toHaveBeenCalled();
     });
 
     it('handles decimal quantities and clamps currencies with >2 decimals cleanly', async () => {

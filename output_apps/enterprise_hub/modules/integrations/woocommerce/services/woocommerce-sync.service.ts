@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
-import { fromDb, minorToDecimal, parseScaled, toMinor } from '../../../accounting/money';
+import { fromDb, fromMinor, minorToDecimal, parseScaled, toMinor } from '../../../accounting/money';
 import { BASE_CURRENCY } from '../../../currency/constants/currency.constants';
 import { Currency } from '../../../currency/enums/currency.enum';
 import { CurrencyService } from '../../../currency/services/currency.service';
@@ -45,19 +45,17 @@ const TOMAN_TO_RIAL = 10;
 const RATIO_SCALE = 1_000_000;
 
 /**
- * Safely converts minor units (cents) to a number for the Invoicing API.
- * Throws if the amount exceeds safe integer range, preventing silent precision loss.
+ * Amount of one invoice line. `InvoiceItem` stores line amounts as JSON numbers, so a value that a
+ * double cannot carry exactly (above 2^51 minor units) is refused instead of being rounded.
+ * Invoice-level amounts do not go through here: they stay exact via `fromMinor` (number when
+ * exact, decimal string otherwise), never through a lossy `Number()`.
  */
-function minorToNumber(minor: bigint): number {
-  const decStr = minorToDecimal(minor);
-  const n = Number(decStr);
-  if (!Number.isFinite(n)) {
-    throw new BadRequestException(`Amount ${decStr} cannot be safely converted to number`);
+function lineAmount(minor: bigint): number {
+  const value = fromMinor(minor);
+  if (typeof value === 'string') {
+    throw new BadRequestException(`Line amount ${value} is too large to store exactly on an invoice line`);
   }
-  if (Math.abs(n) > Number.MAX_SAFE_INTEGER) {
-    throw new BadRequestException(`Amount ${decStr} exceeds Number.MAX_SAFE_INTEGER precision`);
-  }
-  return n;
+  return value;
 }
 
 function parseLineQuantity(raw: unknown): { qty: number; scaledQty: bigint } {
@@ -359,11 +357,11 @@ export class WooCommerceSyncService {
                 ? line.name || `کالای ووکامرس #${line.product_id}`
                 : `${line.name || `کالای ووکامرس #${line.product_id}`} (×${qty})`,
             quantity: qty,
-            unitPrice: minorToNumber(unitPriceMinor),
-            discount: minorToNumber(lineDiscountMinor),
+            unitPrice: lineAmount(unitPriceMinor),
+            discount: lineAmount(lineDiscountMinor),
             vatRate,
-            tax: minorToNumber(lineTaxMinor),
-            total: minorToNumber(lineTotalMinor + lineTaxMinor),
+            tax: lineAmount(lineTaxMinor),
+            total: lineAmount(lineTotalMinor + lineTaxMinor),
           };
         });
 
@@ -372,11 +370,11 @@ export class WooCommerceSyncService {
             sku: 'SHIPPING',
             description: 'هزینه ارسال سفارش',
             quantity: 1,
-            unitPrice: minorToNumber(shippingMinor),
+            unitPrice: lineAmount(shippingMinor),
             discount: 0,
             vatRate: vatRateOf(shippingMinor, shippingTaxMinor),
-            tax: minorToNumber(shippingTaxMinor),
-            total: minorToNumber(shippingMinor + shippingTaxMinor),
+            tax: lineAmount(shippingTaxMinor),
+            total: lineAmount(shippingMinor + shippingTaxMinor),
           });
         }
 
@@ -410,20 +408,20 @@ export class WooCommerceSyncService {
             jurisdiction,
             exchangeRate,
             fxRate,
-            amountFx: minorToNumber(orderTotalMinor),
+            amountFx: fromMinor(orderTotalMinor),
             baseCurrency: BASE_CURRENCY,
-            baseTotalAmount: minorToNumber(baseTotalAmountMinor),
-            baseTotalTax: minorToNumber(baseTotalTaxMinor),
-            baseFinalPayable: minorToNumber(baseFinalPayableMinor),
+            baseTotalAmount: fromMinor(baseTotalAmountMinor),
+            baseTotalTax: fromMinor(baseTotalTaxMinor),
+            baseFinalPayable: fromMinor(baseFinalPayableMinor),
             einvoiceType,
             subject: InvoiceSubject.ORIGINAL,
             sellerInfo,
             buyerInfo,
             items,
-            totalAmount: minorToNumber(totalAmountMinor),
-            totalDiscount: minorToNumber(totalDiscountMinor),
-            totalTax: minorToNumber(totalTaxMinor),
-            finalPayable: minorToNumber(orderTotalMinor),
+            totalAmount: fromMinor(totalAmountMinor),
+            totalDiscount: fromMinor(totalDiscountMinor),
+            totalTax: fromMinor(totalTaxMinor),
+            finalPayable: fromMinor(orderTotalMinor),
           },
           manager,
         );
