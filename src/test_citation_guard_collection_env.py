@@ -2,7 +2,10 @@
 import ast
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "output_apps/generated_modules/smartjudge/smartjudge_module.py"
+SRC = (
+    Path(__file__).resolve().parents[1]
+    / "output_apps/generated_modules/smartjudge/verification/citation_verifier.py"
+)
 
 
 def _load_helper():
