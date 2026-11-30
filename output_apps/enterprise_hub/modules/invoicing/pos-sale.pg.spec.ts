@@ -35,6 +35,7 @@ import { PostingRulesRepository } from '../posting_rules/repositories/posting-ru
 import { PostingRulesService } from '../posting_rules/services/posting-rules.service';
 import { fixtureVatRates } from './__fixtures__/vat-rate.fixture';
 import { InvoiceSubject } from './enums/invoice-kind.enum';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -75,6 +76,9 @@ describePg('POS sales on PostgreSQL', () => {
     const accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const inventoryRepo = new InventoryRepository(
       ds.getRepository(WarehouseEntity),

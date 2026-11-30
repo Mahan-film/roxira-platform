@@ -24,6 +24,7 @@ import { PostingRulesService } from '../posting_rules/services/posting-rules.ser
 import { BankStatementRepository } from './repositories/bank-statement.repository';
 import { TreasuryRepository } from './repositories/treasury.repository';
 import { BankStatementService } from './services/bank-statement.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -143,7 +144,7 @@ describePg('Bank statement import on PostgreSQL (non-superuser, FORCE RLS)', () 
 
     const scope = new TenantScope(app);
     const currencyStub = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accounting = new AccountingService(new AccountingRepository(scope), currencyStub);
+    accounting = new AccountingService(new AccountingRepository(scope), currencyStub, undefined, undefined, noopDimensionService);
     for (const tenantId of [T1, T2]) {
       await owner.query(`INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`, [tenantId, tenantId.slice(0, 8)]).catch(() => undefined);
       await ensure(tenantId, '1012', 'بانک', AccountType.ASSET);

@@ -18,6 +18,7 @@ import { CurrencyService } from '../currency/services/currency.service';
 import { AccountingRepository } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
 import { JournalEntryStatus } from './enums/accounting.enum';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -102,7 +103,7 @@ describePg('Final voucher number on PostgreSQL (non-superuser, FORCE RLS)', () =
     app = new DataSource({ ...options(dbName, APP_ROLE, APP_PW), migrations: [] });
     await app.initialize();
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accounting = new AccountingService(new AccountingRepository(new TenantScope(app)), currency);
+    accounting = new AccountingService(new AccountingRepository(new TenantScope(app)), currency, undefined, undefined, noopDimensionService);
 
     // Fiscal years for tenant A: Y1 = 2026-03-21..2027-03-20, Y2 = 2027-03-21..2028-03-20.
     const [y1] = await ds.query(

@@ -35,11 +35,14 @@ describePg('Dimensions on PostgreSQL', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('dim');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
+    dims = new DimensionService(new DimensionRepository(testDb.app));
     accounting = new AccountingService(
       new AccountingRepository(testDb.scope),
       currency,
+      undefined,
+      undefined,
+      dims,
     );
-    dims = new DimensionService(new DimensionRepository(testDb.app));
   }, 120000);
 
   afterAll(async () => {

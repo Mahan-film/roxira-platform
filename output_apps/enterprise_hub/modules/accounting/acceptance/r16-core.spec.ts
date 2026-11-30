@@ -42,6 +42,7 @@ import {
   ConsolidationGroupConfig,
   EntityFinancialProfile,
 } from '../intercompany/intercompany.types';
+import { noopDimensionService } from '../testing/noop-dimension-service';
 
 /** amount (2 decimals) x rate (6 decimals), half up to 2 decimals. */
 const convert = (amountMinor: bigint, rateScaled: bigint): bigint => roundMinorHalfUp(amountMinor * rateScaled, 1_000_000n);
@@ -474,6 +475,9 @@ describe('R16 T12 accountant access', () => {
     const service = new AccountingService(
       fakeRepo,
       fakeCurrency,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
 
     const dto = {

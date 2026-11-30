@@ -16,6 +16,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Fiscal year pre-close checklist on PostgreSQL (roxira_app, RLS)', () => {
   let testDb: TestDatabaseContext;
@@ -44,7 +45,7 @@ describePg('Fiscal year pre-close checklist on PostgreSQL (roxira_app, RLS)', ()
     testDb = await createTestDatabase('fcl');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     const calendar = new CalendarService();
     const fiscal = new FiscalYearRepository(testDb.app);
     checklist = new FiscalCloseChecklistService(

@@ -16,6 +16,7 @@ import { FixedAssetService } from './services/fixed-asset.service';
 import { fromDb } from './money';
 import { PostingRulesRepository } from '../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../posting_rules/services/posting-rules.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -111,7 +112,7 @@ describePg('Fixed-asset disposal on PostgreSQL', () => {
     await app.initialize();
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(new TenantScope(app));
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     assets = new FixedAssetService(new FixedAssetRepository(ds), repo, new PostingRulesService(new PostingRulesRepository(new TenantScope(ds)), accounting), { get: async () => 'refuse' } as never);
     const templates = new ChartTemplateService(repo);
     await templates.apply(T1, 'iran-trading');

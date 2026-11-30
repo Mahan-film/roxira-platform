@@ -22,6 +22,7 @@ import { InventoryRepository } from './repositories/inventory.repository';
 import { StockDocumentsRepository } from './repositories/stock-documents.repository';
 import { InventoryService } from './services/inventory.service';
 import { StockDocumentsService } from './services/stock-documents.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -60,6 +61,9 @@ describePg('stock documents on PostgreSQL', () => {
     const accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     inventory = new InventoryService(
       new InventoryRepository(

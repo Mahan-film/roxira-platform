@@ -92,6 +92,12 @@ export class DimensionService {
    * E.g.: Project required when CostCenter = CC-RND, or CostCenter required on P&L accounts.
    * Throws HTTP 422 `DIMENSION_RULE_VIOLATION` if a rule is not satisfied.
    */
+  /** True when the tenant has at least one active dimension rule (lets callers skip the account lookup). */
+  async hasActiveRules(tenantId: string): Promise<boolean> {
+    const rules = await this.repository.listRules(tenantId);
+    return !!rules && rules.some((r) => r.active);
+  }
+
   async validateLineRules(
     tenantId: string,
     lines: ValidatableLine[],

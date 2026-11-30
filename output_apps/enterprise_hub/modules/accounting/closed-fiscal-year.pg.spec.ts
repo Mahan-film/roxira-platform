@@ -21,6 +21,7 @@ import {
   TestDatabaseContext,
   TEST_T1 as T1,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Closed fiscal year is read-only on PostgreSQL', () => {
   let testDb: TestDatabaseContext;
@@ -56,7 +57,7 @@ describePg('Closed fiscal year is read-only on PostgreSQL', () => {
     testDb = await createTestDatabase('cf');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     years = new FiscalYearService(repo, new FiscalYearRepository(testDb.app), new LedgerReportRepository(testDb.scope), accounting, new CalendarService());
     const engine = new PostingRulesService(new PostingRulesRepository(testDb.scope), accounting);
     petty = new PettyCashService(new PettyCashRepository(testDb.app), repo, accounting, engine);

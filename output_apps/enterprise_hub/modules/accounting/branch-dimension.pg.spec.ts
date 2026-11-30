@@ -22,6 +22,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Branch dimension on PostgreSQL (T122)', () => {
   let testDb: TestDatabaseContext;
@@ -44,7 +45,7 @@ describePg('Branch dimension on PostgreSQL (T122)', () => {
     } as unknown as CurrencyService;
 
     const accRepo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(accRepo, currency);
+    accounting = new AccountingService(accRepo, currency, undefined, undefined, noopDimensionService);
     const fiscalRepo = new FiscalYearRepository(testDb.app);
     const ledgerRepo = new LedgerReportRepository(testDb.scope);
     reports = new FinancialReportsService(accRepo, fiscalRepo, ledgerRepo);

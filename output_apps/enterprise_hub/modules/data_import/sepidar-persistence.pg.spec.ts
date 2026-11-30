@@ -34,6 +34,7 @@ import { SYNTHETIC_SEPIDAR_CHEQUES } from './__fixtures__/synthetic-sepidar-p2.f
 import { SepidarChequesFifoAdapter } from './migration/bak/sepidar-cheques-fifo.adapter';
 import { SepidarMappingAdapter } from './migration/bak/sepidar-mapping.adapter';
 import { SepidarPersistenceService } from './services/sepidar-persistence.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -114,6 +115,9 @@ describePg('Sepidar Data Persistence on PostgreSQL (NOSUPERUSER NOBYPASSRLS)', (
     const accountingService = new AccountingService(
       new AccountingRepository(scope),
       {} as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     service = new SepidarPersistenceService(
       new SepidarMappingAdapter(),
