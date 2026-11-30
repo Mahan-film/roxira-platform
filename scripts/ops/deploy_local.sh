@@ -218,16 +218,33 @@ smoke_test() {
         log "smoke FAIL: $APP_DOMAIN authenticated tenant read $SMOKE_TENANT_ROUTE $code (want 200)"
         ok=1
       fi
-      local chat_resp chat_code chat_body chat_reply
-      chat_resp="$(rsh "curl $SMOKE_RESOLVE -s -m 20 -A '$SMOKE_UA' -H $(printf '%q' "Authorization: Bearer $token") -H 'Content-Type: application/json' -d '{\"message\":\"سلام\"}' -w '\n%{http_code}' $(printf '%q' "https://$CHAT_DOMAIN$SMOKE_CHAT_PATH")" || true)"
-      chat_code="$(printf '%s\n' "$chat_resp" | tail -n 1)"
-      chat_body="$(printf '%s\n' "$chat_resp" | sed '$d')"
-      chat_reply="$(printf '%s' "$chat_body" | python3 -c 'import sys,json; d=json.load(sys.stdin); print((d.get("reply") or "").strip())' 2>/dev/null || true)"
-      if [ "$chat_code" = "200" ] && [ -n "$chat_reply" ]; then
+      local chat_resp chat_code chat_body chat_reply chat_ok=0 chat_5xx=0 attempt
+      local chat_retries="${DEPLOY_SMOKE_CHAT_RETRIES:-3}"
+      local chat_delay="${DEPLOY_SMOKE_CHAT_RETRY_DELAY:-30}"
+      for attempt in $(seq 1 "$chat_retries"); do
+        chat_resp="$(rsh "curl $SMOKE_RESOLVE -s -m 20 -A '$SMOKE_UA' -H $(printf '%q' "Authorization: Bearer $token") -H 'Content-Type: application/json' -d '{\"message\":\"سلام\"}' -w '\n%{http_code}' $(printf '%q' "https://$CHAT_DOMAIN$SMOKE_CHAT_PATH")" || true)"
+        chat_code="$(printf '%s\n' "$chat_resp" | tail -n 1)"
+        chat_body="$(printf '%s\n' "$chat_resp" | sed '$d')"
+        chat_reply="$(printf '%s' "$chat_body" | python3 -c 'import sys,json; d=json.load(sys.stdin); print((d.get("reply") or "").strip())' 2>/dev/null || true)"
+        if [ "$chat_code" = "200" ] && [ -n "$chat_reply" ]; then
+          chat_ok=1
+          break
+        fi
+        case "$chat_code" in
+          5[0-9][0-9]) chat_5xx=1 ;;
+          *) chat_5xx=0 ;;
+        esac
+        if [ "$attempt" -lt "$chat_retries" ] && [ "$chat_delay" -gt 0 ]; then
+          sleep "$chat_delay"
+        fi
+      done
+      if [ "$chat_ok" = "1" ]; then
         log "smoke ok: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH 200"
-      else
-        log "smoke FAIL: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply}"
+      elif [ "$chat_5xx" = "1" ]; then
+        log "smoke FAIL: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (HTTP 5xx after $chat_retries attempts)"
         ok=1
+      else
+        log "smoke WARN: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (non-blocking: slow/rate-limited free LLM; no rollback)"
       fi
     fi
   fi

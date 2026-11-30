@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 
 
 def script_path() -> Path:
@@ -88,6 +90,9 @@ for arg in "$@"; do
     *"https://ghazihoushmand.ir/admin"*|*"https://roxira.ir/admin"*|*"https://roxira.net/admin"*)
       if [[ "$*" == *"-w %{http_code}"* ]]; then echo -n "404"; exit 0; fi
       exit 0 ;;
+    *"/api/v1/apps/judge/chat"*)
+      printf '{"status":"SUCCESS","reply":"ok"}\n200'
+      exit 0 ;;
     *"/chat"*)
       if [[ "$*" == *"-w %{http_code}"* ]]; then echo -n "200"; exit 0; fi
       exit 0 ;;
@@ -99,12 +104,6 @@ for arg in "$@"; do
       exit 0 ;;
     *"/api/backend/tenants/me"*)
       if [[ "$*" == *"-w %{http_code}"* ]]; then echo -n "200"; exit 0; fi
-      exit 0 ;;
-    *"/api/v1/apps/judge/chat"*)
-      printf '{"status":"SUCCESS","reply":"ok"}\n200'
-      exit 0 ;;
-    *"/api/v1/apps/judge/chat"*)
-      printf '{"status":"SUCCESS","reply":"ok"}\n200'
       exit 0 ;;
   esac
 done
@@ -344,6 +343,7 @@ exit 0
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "DEPLOY_SSH_HOST": "local",
         "DEPLOY_SMOKE_AUTH_TOKEN": "test-token",
+        "DEPLOY_SMOKE_CHAT_RETRY_DELAY": "0",
     }
     res = subprocess.run(
         ["bash", str(script_path()), "smoke"],
@@ -354,4 +354,52 @@ exit 0
     )
     assert res.returncode != 0
     assert "chat probe /api/v1/apps/judge/chat" in (res.stdout + res.stderr)
+
+
+@pytest.mark.parametrize("code,body", [("000", ""), ("429", '{"detail":"rate limited"}')])
+def test_smoke_warns_without_rollback_on_slow_free_llm(tmp_path: Path, code: str, body: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    fake_curl = bin_dir / "curl"
+    fake_curl.write_text(
+        f"""#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *"https://ghazihoushmand.ir/health"*)
+      if [[ "$*" == *"-w %{{http_code}}"* ]]; then echo -n "200"; exit 0; fi
+      echo '{{"status":"ONLINE","loaded_routers":[]}}'
+      exit 0 ;;
+    *"https://ghazihoushmand.ir/admin"*|*"https://roxira.ir/admin"*|*"https://roxira.net/admin"*)
+      if [[ "$*" == *"-w %{{http_code}}"* ]]; then echo -n "404"; exit 0; fi
+      exit 0 ;;
+    *"/api/v1/apps/judge/chat"*)
+      printf '%s\\n%s' '{body}' '{code}'
+      exit 0 ;;
+  esac
+done
+echo -n "200"
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    import os
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DEPLOY_SSH_HOST": "local",
+        "DEPLOY_SMOKE_AUTH_TOKEN": "test-token",
+        "DEPLOY_SMOKE_CHAT_RETRY_DELAY": "0",
+    }
+    res = subprocess.run(
+        ["bash", str(script_path()), "smoke"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    combined = res.stdout + res.stderr
+    assert res.returncode == 0, combined
+    assert "smoke WARN" in combined
+    assert "no rollback" in combined
 
