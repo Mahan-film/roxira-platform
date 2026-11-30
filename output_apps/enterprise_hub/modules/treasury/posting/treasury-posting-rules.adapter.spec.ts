@@ -87,6 +87,14 @@ function setup(options: { missingTreasuryAccounts?: boolean; mappings?: MappingR
 
 const context: PostingContext = { docNumber: 'RC-000001', date: '2026-11-04', description: 'دریافت از مشتری' };
 
+/** Legacy adapter's posting-role mapping: same party accounts the fixture chart uses (as in treasury-ledger-posting.adapter.spec.ts). */
+const legacyPostingRules = () =>
+  ({
+    mappedAccountForRole: jest.fn(async (_t: string, role: string) =>
+      role === 'receivable' ? A.RECEIVABLES : A.PAYABLES,
+    ),
+  }) as never;
+
 const doc = (over: Partial<DocumentPostingInput> = {}): DocumentPostingInput => ({
   kind: TreasuryDocKind.RECEIPT,
   partyCode: 'C1',
@@ -320,7 +328,7 @@ describe('TreasuryPostingRulesAdapter', () => {
     for (const [idx, input] of docCases.entries()) {
       const rulesSetup = setup();
       const ledgerSetup = setup();
-      const legacyAdapter = new TreasuryLedgerPostingAdapter(ledgerSetup.accounting as never);
+      const legacyAdapter = new TreasuryLedgerPostingAdapter(ledgerSetup.accounting as never, legacyPostingRules());
       const ctx = { ...context, docNumber: `DOC-${idx}` };
 
       await rulesSetup.adapter.postDocument(T, ctx, input, manager);
@@ -343,7 +351,7 @@ describe('TreasuryPostingRulesAdapter', () => {
     for (const [idx, input] of allocCases.entries()) {
       const rulesSetup = setup();
       const ledgerSetup = setup();
-      const legacyAdapter = new TreasuryLedgerPostingAdapter(ledgerSetup.accounting as never);
+      const legacyAdapter = new TreasuryLedgerPostingAdapter(ledgerSetup.accounting as never, legacyPostingRules());
       const ctx = { ...context, docNumber: `ALLOC-${idx}` };
 
       await rulesSetup.adapter.postAdvanceAllocation(T, ctx, input, manager);
