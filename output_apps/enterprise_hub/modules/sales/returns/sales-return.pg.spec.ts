@@ -108,7 +108,7 @@ describePg('Sales returns of delivery invoices on PostgreSQL (non-superuser, rea
         await scoped<{ s: string }>(
           `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS s
              FROM fin_journal_entry_lines l JOIN fin_chart_of_accounts a ON a.id = l.account_id
-            WHERE a.tenant_id = $1 AND a.code = '5101'`,
+            WHERE a.tenant_id = $1 AND a.code = '5110'`,
           [T1],
         )
       )[0].s,
@@ -194,6 +194,8 @@ describePg('Sales returns of delivery invoices on PostgreSQL (non-superuser, rea
       undefined,
       undefined,
       vatRates,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
     posting = new InvoicePostingService(invoicingRepository, inventory, accounting, postingRules, stockDocsRepository);
     const fromDeliveries = new SalesInvoiceFromDeliveryService(
