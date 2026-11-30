@@ -137,10 +137,10 @@ class ApplyRefusal(unittest.TestCase):
 
     def test_apply_with_failed_prereq_changes_nothing(self):
         with mock.patch.object(pf, "gather_prereqs", return_value=[("gate", (False, "dry_run = true"))]), \
-                mock.patch.object(pf, "step_flip") as flip, mock.patch.object(pf, "step_disable_automerge") as dis:
+                mock.patch.object(pf, "step_flip") as flip, mock.patch.object(pf, "step_check_gate_label") as gate:
             self.assertEqual(pf.main(["--apply", "--owner-go"]), 1)
             flip.assert_not_called()
-            dis.assert_not_called()
+            gate.assert_not_called()
 
     def test_dry_run_with_failed_prereq_exits_1(self):
         with mock.patch.object(pf, "gather_prereqs", return_value=[("gate", (False, "x"))]):
@@ -149,7 +149,7 @@ class ApplyRefusal(unittest.TestCase):
     def test_rollback_is_text_only(self):
         cmds = pf.rollback_commands()
         self.assertTrue(any("--visibility public" in c for c in cmds))
-        self.assertTrue(any("agent-automerge.yml" in c for c in cmds))
+        self.assertFalse(any("agent-automerge.yml" in c for c in cmds))
 
 
 if __name__ == "__main__":

@@ -36,10 +36,13 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 
 | File | name | Triggers |
 | --- | --- | --- |
+| box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
+| build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
 | review-desk.yml | Review desk | schedule, workflow_dispatch |
 | uptime.yml | Uptime check (production) | schedule, workflow_dispatch |
+| zap-baseline-nightly.yml | Nightly OWASP ZAP baseline scan | schedule, workflow_dispatch |
 
 ## Packages
 
@@ -51,7 +54,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 ## Python
 
 - pyproject requires-python: `>=3.13`
-- Dockerfile.prod base image: `python:3.11-slim`
+- Dockerfile.prod base image: `python:3.13-slim`
 - pyproject.toml: fastapi >=0.115.0, httpx >=0.28.1, pydantic >=2.13.4
 - Dockerfile.prod: fastapi ==0.143.0, httpx (unpinned), pydantic (unpinned)
 

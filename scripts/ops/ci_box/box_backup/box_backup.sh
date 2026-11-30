@@ -119,7 +119,10 @@ assert dst.execute("pragma integrity_check").fetchone()[0] == "ok"
 PY
   printf '%s\0' "$STAGE/taskq.db" >> "$TMPL/clean.lst"
 fi
-xargs -0 -r sha256sum < "$TMPL/clean.lst" > "$STAGE/MANIFEST.sha256" || fail "manifest"
+# This run appends to $LOG after the manifest is written (start line, restic output), so the snapshot copy of
+# $LOG never matches its manifest line and the drill fails whenever its sample picks it (2026-11-29 drill).
+# Keep $LOG out of the manifest; it is still backed up.
+{ grep -z -v -x -F -- "$LOG" "$TMPL/clean.lst" || true; } | xargs -0 -r sha256sum > "$STAGE/MANIFEST.sha256" || fail "manifest"
 printf '%s\0' "$STAGE/MANIFEST.sha256" >> "$TMPL/clean.lst"
 cp "$TMPL/scan.err" "$STAGE/SCAN_DROPPED.txt" 2>/dev/null || true
 printf '%s\0' "$STAGE/SCAN_DROPPED.txt" >> "$TMPL/clean.lst"

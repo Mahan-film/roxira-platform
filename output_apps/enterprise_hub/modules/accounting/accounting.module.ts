@@ -1,4 +1,5 @@
 import { AccessModule } from '../access/access.module';
+import { TenantsModule } from '../tenants/tenants.module';
 import { TenantPolicyModule } from '../tenants/policy/policy.module';
 import { BullModule } from '@nestjs/bullmq';
 import { FixedAssetController } from './controllers/fixed-asset.controller';
@@ -51,6 +52,8 @@ import { ChartTemplateService } from './services/chart-template.service';
 import { CostCentreReportService } from './services/cost-centre-report.service';
 import { FinancialReportsService } from './services/financial-reports.service';
 import { ConsolidatedReportService } from './services/consolidated-report.service';
+import { FiscalCloseChecklistService } from './services/fiscal-close-checklist.service';
+import { FiscalCloseChecklistRepository } from './repositories/fiscal-close-checklist.repository';
 import { FiscalYearService } from './services/fiscal-year.service';
 import { PettyCashService } from './services/petty-cash.service';
 import { ReportExportService } from './services/report-export.service';
@@ -58,6 +61,7 @@ import { VoucherToolsService } from './services/voucher-tools.service';
 import { AccountBudgetEntity } from './entities/account-budget.entity';
 import { AccountBudgetRepository } from './repositories/account-budget.repository';
 import { BudgetVsActualService } from './services/budget-vs-actual.service';
+import { IntercompanyService } from './intercompany/intercompany.service';
 
 /**
  * ماژول حسابداری دوطرفه و دفتر روزنامه سازمانی
@@ -94,6 +98,7 @@ import { BudgetVsActualService } from './services/budget-vs-actual.service';
     CalendarModule,
     AccessModule,
     TenantPolicyModule,
+    TenantsModule,
     BullModule.registerQueue({ name: RECURRING_VOUCHERS_QUEUE }),
   ],
   controllers: [AccountingController, DimensionController, FixedAssetController, FiscalYearController, PettyCashController, ReportsController, RecurringVoucherController, VoucherAttachmentController],
@@ -135,6 +140,8 @@ import { BudgetVsActualService } from './services/budget-vs-actual.service';
     FinancialReportsService,
     FiscalYearRepository,
     FiscalYearService,
+    FiscalCloseChecklistRepository,
+    FiscalCloseChecklistService,
     LedgerReportRepository,
     PettyCashRepository,
     PettyCashService,
@@ -142,7 +149,8 @@ import { BudgetVsActualService } from './services/budget-vs-actual.service';
     VoucherToolsService,
     BudgetControlService,
     ConsolidatedReportService,
+    IntercompanyService,
   ],
-  exports: [AccountingService, FinancialReportsService, ReportExportService, CostCentreReportService, BudgetVsActualService, BudgetControlService, ConsolidatedReportService],
+  exports: [AccountingService, FinancialReportsService, ReportExportService, CostCentreReportService, BudgetVsActualService, BudgetControlService, ConsolidatedReportService, IntercompanyService],
 })
 export class AccountingModule {}

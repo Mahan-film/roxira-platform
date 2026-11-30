@@ -123,6 +123,8 @@ class ProtectedGlobs(unittest.TestCase):
         with open(GATE_DIR / "merge_gate.example.toml", "rb") as fh:
             ex = tomllib.load(fh)
         self.assertEqual(ex["protected_globs"], mg.DEFAULTS["protected_globs"])
+        self.assertEqual(ex["hub_ids"], [])
+        self.assertEqual(mg.DEFAULTS["hub_ids"], [])
         self.assertEqual(ex["owner_approver_ids"], [])
         self.assertNotIn("owner_label", ex)
 
