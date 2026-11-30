@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { assertNotAiIdentity } from '../../access/access-context';
@@ -28,6 +29,7 @@ import { AccountingRepository } from '../repositories/accounting.repository';
 import { FiscalYearRepository } from '../repositories/fiscal-year.repository';
 import { LedgerReportRepository } from '../repositories/ledger-report.repository';
 import { AccountingService } from './accounting.service';
+import { FiscalCloseChecklistService } from './fiscal-close-checklist.service';
 import { CalendarService, convert, parseDate } from '../../calendar';
 
 const realDay = (day: string): boolean => {
@@ -63,6 +65,8 @@ export class FiscalYearService {
     private readonly reports: LedgerReportRepository,
     private readonly accounting: AccountingService,
     private readonly calendar: CalendarService,
+    /** Optional only so older specs can build the service; the module always provides it. */
+    @Optional() private readonly checklist?: FiscalCloseChecklistService,
   ) {}
 
   private toDto(entity: FiscalYearEntity): FiscalYearResponseDto {
@@ -216,6 +220,7 @@ export class FiscalYearService {
       if (earlier) {
         throw new ConflictException(`ابتدا سال مالی ${earlier.name} را ببندید.`);
       }
+      await this.checklist?.assertCloseable(tenantId, year, manager);
 
       const nextStart = this.calendar.format(
         this.calendar.addDays(this.calendar.parse('gregorian', year.endDate), 1),

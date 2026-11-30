@@ -166,7 +166,18 @@ describePerf('100k vouchers timing on PostgreSQL', () => {
     );
     inventory = new InventoryService(inventoryRepo);
     const invoicingRepo = new InvoicingRepository(ds.getRepository(InvoiceEntity), ds);
-    invoicing = new InvoicingService(invoicingRepo, currency);
+    invoicing = new InvoicingService(
+      invoicingRepo,
+      currency,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
     busiestAccountId = Number(
       (
         (await ds.query(

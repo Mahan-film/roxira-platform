@@ -1,0 +1,2 @@
+# Domain suffixes that go direct (one per line). The real list lives in /etc/roxira-proxy, not in git.
+.example.invalid

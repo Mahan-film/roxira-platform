@@ -5,11 +5,15 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { EntityManager, FindOptionsWhere, ILike } from 'typeorm';
+import { AccountType } from '../../accounting/enums/accounting.enum';
 import { fromMinor } from '../../accounting/money';
+import { PeriodLockedException } from '../../accounting/exceptions/ledger.exceptions';
+import { AccountingService } from '../../accounting/services/accounting.service';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
 import { PipelineStage } from '../../crm/enums/crm.enums';
 import { invoiceRuleFor } from '../country/invoice-country-rules';
@@ -40,6 +44,7 @@ import {
   InvoicePartyInfoDto,
 } from '../dto/create-invoice.dto';
 import { InvoiceResponseDto } from '../dto/invoice-response.dto';
+import { PayInvoiceDto } from '../dto/pay-invoice.dto';
 import { QueryInvoiceDto } from '../dto/query-invoice.dto';
 import { UpdateInvoiceDto } from '../dto/update-invoice.dto';
 import {
@@ -154,6 +159,7 @@ export class InvoicingService {
     @Optional() private readonly customerIdentity?: CustomerIdentityService,
     @Optional() vatRateResolver?: VatRateResolver,
     @Optional() private readonly partiesService?: PartiesService,
+    @Optional() private readonly accountingService?: AccountingService,
   ) {
     // Without the store (unit tests that build the service by hand) no general rate exists: an
     // invoice line without an explicit rate is refused (#126). Specs pass __fixtures__/vat-rate.fixture.
@@ -170,6 +176,7 @@ export class InvoicingService {
     tenantId: string,
     invoiceId: string,
     status: InvoiceStatus,
+    fundAccountCode?: string,
   ): Promise<void> {
     if (!this.suiteEventsQueue) {
       return;
@@ -177,7 +184,7 @@ export class InvoicingService {
     try {
       await this.suiteEventsQueue.add(
         SUITE_EVENT_INVOICE_STATUS_JOB,
-        { tenantId, invoiceId, status },
+        fundAccountCode ? { tenantId, invoiceId, status, fundAccountCode } : { tenantId, invoiceId, status },
         { removeOnComplete: true, removeOnFail: true },
       );
     } catch (error) {
@@ -551,6 +558,42 @@ export class InvoicingService {
     };
   }
 
+  /**
+   * Refuses (423) an issue/settle whose voucher would land in a locked period. The posting worker
+   * dates the voucher with `issuedAt` (issue) and `paidAt ?? issuedAt` (settlement), so those are
+   * the dates checked (the issue date only while no issue voucher exists), before anything is saved (#1605). Cancel documents post nothing themselves.
+   */
+  private async assertPostingDatesOpen(
+    tenantId: string,
+    entity: { issuedAt?: Date | null; paidAt?: Date | null; journalEntryId?: number | null },
+    status: InvoiceStatus,
+  ): Promise<void> {
+    if (status !== InvoiceStatus.ISSUED && status !== InvoiceStatus.PAID) {
+      return;
+    }
+    // Fail closed: without the accounting service the lock cannot be checked, so refuse rather than
+    // let an invoice into a possibly closed period (the module always provides it).
+    if (!this.accountingService) {
+      throw new ServiceUnavailableException(
+        'سرویس حسابداری برای بررسی دورهٔ قفل‌شده در دسترس نیست؛ صدور یا تسویه انجام نشد.',
+      );
+    }
+    const now = new Date();
+    const issueDate = entity.issuedAt ? new Date(entity.issuedAt) : now;
+    // An issue voucher already posted (earlier, in an open period) is not posted again on payment.
+    const dates: Date[] = entity.journalEntryId ? [] : [issueDate];
+    if (status === InvoiceStatus.PAID) {
+      dates.push(entity.paidAt ? new Date(entity.paidAt) : now);
+    }
+    for (const date of dates) {
+      if (await this.accountingService.isPeriodLocked(tenantId, date)) {
+        throw new PeriodLockedException(
+          `صدور یا تسویه صورتحساب مجاز نیست: تاریخ ${date.toISOString().slice(0, 10)} در دورهٔ قفل‌شده یا سال مالی بسته قرار دارد.`,
+        );
+      }
+    }
+  }
+
   private applyStatusTimestamps(
     entity: { issuedAt?: Date | null; paidAt?: Date | null },
     status: InvoiceStatus,
@@ -586,6 +629,7 @@ export class InvoicingService {
       id: entity.id,
       taxInvoiceNumber: entity.taxInvoiceNumber,
       customerId: entity.customerId ?? null,
+      salespersonId: entity.salespersonId ?? null,
       sellerInfo: entity.sellerInfo,
       buyerInfo: entity.buyerInfo,
       items: this.lineOwnDiscounts(entity),
@@ -692,6 +736,10 @@ export class InvoicingService {
 
     const exchangeRate = this.currencyService.getRate(currency, BASE_CURRENCY);
     const status = source.status ?? InvoiceStatus.DRAFT;
+    const salespersonId = await this.resolveSalespersonId(
+      tenantId,
+      source.salespersonId,
+    );
 
     const entity = {
       taxInvoiceNumber,
@@ -702,6 +750,7 @@ export class InvoicingService {
       warehouseId: source.warehouseId ?? null,
       branchId: source.branchId ?? related?.branchId ?? null,
       customerId,
+      salespersonId,
       sellerInfo: source.sellerInfo,
       buyerInfo,
       items,
@@ -736,6 +785,9 @@ export class InvoicingService {
     } as Partial<InvoiceEntity>;
 
     this.applyStatusTimestamps(entity, status);
+    if (subject !== InvoiceSubject.CANCEL) {
+      await this.assertPostingDatesOpen(tenantId, entity, status);
+    }
 
     const saved = await this.invoicingRepository.create(tenantId, entity, options.manager);
 
@@ -878,6 +930,7 @@ export class InvoicingService {
       sellerInfo: related.sellerInfo,
       buyerInfo: related.buyerInfo,
       customerId: related.customerId ?? undefined,
+      salespersonId: related.salespersonId ?? undefined,
       currency: related.currency,
       jurisdiction: related.jurisdiction,
       fxRate: Number(related.fxRate),
@@ -1018,6 +1071,25 @@ export class InvoicingService {
       this.invoiceDiscountOf(source),
     );
     return { items, totals: this.computeTotals(items, currency), currency };
+  }
+
+  private async resolveSalespersonId(
+    tenantId: string,
+    salespersonId?: string | null,
+  ): Promise<string | null> {
+    if (salespersonId === undefined || salespersonId === null) {
+      return null;
+    }
+    const valid = await this.invoicingRepository.isSalespersonInTenant(
+      tenantId,
+      salespersonId,
+    );
+    if (!valid) {
+      throw new NotFoundException(
+        `فروشنده با شناسه ${salespersonId} در سازمان شما یافت نشد.`,
+      );
+    }
+    return salespersonId;
   }
 
   private async ownName(tenantId: string): Promise<string> {
@@ -1313,10 +1385,27 @@ export class InvoicingService {
     if (dto.sellerInfo !== undefined) {
       entity.sellerInfo = dto.sellerInfo;
     }
+    if (dto.salespersonId !== undefined) {
+      entity.salespersonId = await this.resolveSalespersonId(
+        tenantId,
+        dto.salespersonId,
+      );
+    }
     if (dto.warehouseId !== undefined) {
       entity.warehouseId = dto.warehouseId;
     }
     if (dto.status !== undefined) {
+      if (dto.status !== previousStatus && entity.subject !== InvoiceSubject.CANCEL) {
+        // Validate the dates that will actually be stored: apply the timestamps to a copy first, so
+        // a refusal leaves the entity untouched.
+        const effective = {
+          issuedAt: entity.issuedAt,
+          paidAt: entity.paidAt,
+          journalEntryId: entity.journalEntryId,
+        };
+        this.applyStatusTimestamps(effective, dto.status);
+        await this.assertPostingDatesOpen(tenantId, effective, dto.status);
+      }
       entity.status = dto.status;
       this.applyStatusTimestamps(entity, dto.status);
     }
@@ -1372,7 +1461,11 @@ export class InvoicingService {
    * علامت‌گذاری صورتحساب به‌عنوان پرداخت‌شده. صورتحساب ابطال‌شده یا
    * پرداخت‌شده قبلی پذیرفته نمی‌شود.
    */
-  async pay(tenantId: string, id: string): Promise<InvoiceResponseDto> {
+  async pay(
+    tenantId: string,
+    id: string,
+    dto?: PayInvoiceDto,
+  ): Promise<InvoiceResponseDto> {
     const entity = await this.invoicingRepository.findById(tenantId, id);
     if (!entity) {
       throw new NotFoundException(`صورتحساب با شناسه ${id} یافت نشد.`);
@@ -1387,14 +1480,47 @@ export class InvoicingService {
       throw new ConflictException('این صورتحساب قبلاً پرداخت شده است.');
     }
 
+    let fundAccountCode: string | undefined;
+    if (dto?.fundAccountCode !== undefined) {
+      const trimmed = dto.fundAccountCode.trim();
+      if (!trimmed) {
+        throw new BadRequestException('کد حساب صندوق/بانک نباید خالی باشد.');
+      }
+      if (!this.accountingService) {
+        throw new BadRequestException('سرویس حسابداری برای بررسی حساب صندوق در دسترس نیست.');
+      }
+      const accounts = await this.accountingService.listAccounts(tenantId);
+      const fund = accounts.find((a) => a.code === trimmed);
+      if (!fund) {
+        throw new BadRequestException(`حساب صندوق/بانک با کد ${trimmed} در کدینگ یافت نشد.`);
+      }
+      if (fund.accountType !== AccountType.ASSET) {
+        throw new BadRequestException(
+          `حساب ${trimmed} از نوع دارایی (صندوق/بانک) نیست و نمی‌تواند برای تسویه استفاده شود.`,
+        );
+      }
+      fundAccountCode = trimmed;
+      entity.postingMeta = {
+        ...(entity.postingMeta ?? { stockValue: 0, lines: [] }),
+        paymentFundAccountCode: fundAccountCode,
+      };
+    }
+
+    const paidAt = new Date();
+    // Checked on the dates that will be stored; the entity is untouched when it throws.
+    await this.assertPostingDatesOpen(
+      tenantId,
+      { issuedAt: entity.issuedAt ?? paidAt, paidAt, journalEntryId: entity.journalEntryId },
+      InvoiceStatus.PAID,
+    );
     entity.status = InvoiceStatus.PAID;
-    entity.paidAt = new Date();
+    entity.paidAt = paidAt;
     if (!entity.issuedAt) {
-      entity.issuedAt = entity.paidAt;
+      entity.issuedAt = paidAt;
     }
 
     const saved = await this.invoicingRepository.save(tenantId, entity);
-    await this.emitStatusEvent(tenantId, saved.id, InvoiceStatus.PAID);
+    await this.emitStatusEvent(tenantId, saved.id, InvoiceStatus.PAID, fundAccountCode);
     return this.toResponseDto(saved);
   }
 
