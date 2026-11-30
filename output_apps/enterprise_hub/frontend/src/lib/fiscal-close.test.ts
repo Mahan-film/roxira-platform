@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   buildCloseChecklist,
   canConfirmClose,
+  mapServerCloseChecklist,
   normalizeName,
   periodLockState,
   toPersianDigits,
@@ -102,4 +103,33 @@ test("periodLockState is open for a non-overlapping lock", () => {
     periodLockState([{ periodStart: "2025-01-01", periodEnd: "2025-12-29", active: true }], "2026-03-21", "2027-03-20"),
     "open",
   );
+});
+
+test("mapServerCloseChecklist maps blocking vs advisory items and preserves Persian counts", () => {
+  const mapped = mapServerCloseChecklist([
+    { code: "DRAFT_VOUCHERS", ok: false, count: 2, blocking: true, detail: "Draft vouchers" },
+    { code: "UNBALANCED_ENTRIES", ok: true, count: 0, blocking: true, detail: "Unbalanced" },
+    { code: "OPEN_INVOICES", ok: false, count: 4, blocking: false, detail: "Open invoices" },
+  ]);
+  assert.deepEqual(
+    mapped.map((m) => ({ key: m.key, status: m.status })),
+    [
+      { key: "DRAFT_VOUCHERS", status: "blocked" },
+      { key: "UNBALANCED_ENTRIES", status: "ok" },
+      { key: "OPEN_INVOICES", status: "unknown" },
+    ],
+  );
+  assert.ok(mapped[0].detail.includes("۲"));
+  assert.ok(mapped[0].detail.includes("مسدودکننده"));
+  assert.ok(mapped[2].detail.includes("۴"));
+  assert.ok(mapped[2].detail.includes("هشدار"));
+  assert.equal(canConfirmClose(mapped, "۱۴۰۵", "۱۴۰۵"), false);
+});
+
+test("mapServerCloseChecklist allows closing when only advisory items have non-zero counts", () => {
+  const mapped = mapServerCloseChecklist([
+    { code: "DRAFT_VOUCHERS", ok: true, count: 0, blocking: true, detail: "" },
+    { code: "UNMATCHED_BANK_LINES", ok: false, count: 3, blocking: false, detail: "" },
+  ]);
+  assert.equal(canConfirmClose(mapped, "۱۴۰۵", "1405"), true);
 });

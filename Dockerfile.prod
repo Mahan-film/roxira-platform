@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---- builder: compilers + pip install into an isolated venv ----------------
-FROM python:3.11-slim AS builder
+FROM python:3.13-slim AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -13,14 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# CPU-only torch/torchvision FIRST, from the PyTorch CPU index only (no
-# nvidia-*/CUDA wheels; prod host is CPU-only). Later installs see torch as
-# already satisfied and do not replace it with a CUDA build from PyPI.
-RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1 torchvision==0.29.1
-
-RUN pip install psycopg==3.3.6 fastapi==0.143.0 uvicorn==0.54.0 pydantic python-docx pymupdf redis==8.1.0 httpx langgraph==1.2.15 sentence-transformers==6.1.0 sqlalchemy==2.1.4 python-multipart "pydantic[email]" faster-whisper==1.2.1
-# موتور پردازش اسناد (Docs/PDF/تصویر → Markdown): چیدمان، جدول و OCR چندزبانه
-RUN pip install docling
+# Diet API image (#1560): embeddings run in TEI (roxira_embeddings), PDF/DOCX/images use
+# pypdfium2 + python-docx + Vision OCR, and heavy offline packages (torch, torchvision,
+# sentence-transformers, docling) stay in pyproject.toml's optional [ingest] extra.
+RUN pip install psycopg==3.3.6 fastapi==0.143.0 uvicorn==0.54.0 pydantic python-docx "pypdfium2>=4.30.0" redis==8.1.0 httpx langgraph==1.2.15 sqlalchemy==2.1.4 python-multipart "pydantic[email]" faster-whisper==1.2.1
 # Case-file upload (case_files.py): HEIC phone photos + explicit Pillow.
 RUN pip install pillow pillow-heif
 # موتور گراف دانش حقوقی (LightRAG): موجودیت/رابطه + بازیابی برداری ترکیبی
@@ -30,12 +26,12 @@ RUN pip install lightrag-hku==1.5.7 openai==3.22.1
 # VOICE_REALTIME_PROVIDER=gemini (پیش‌فرض خاموش، docs/W20_realtime_voice.md).
 RUN pip install edge-tts google-genai
 
-# Fail the build if a CUDA torch slipped in.
-RUN python -c "import torch; assert torch.version.cuda is None, torch.version.cuda" \
-    && ! pip list 2>/dev/null | grep -i '^nvidia-'
+# Fail the build if excluded ML/heavy-ingest packages or CUDA wheels slipped in transitively.
+RUN python -c "import importlib.util, sys; bad=[m for m in ('torch','torchvision','sentence_transformers','docling') if importlib.util.find_spec(m)]; sys.exit(f'unexpected packages: {bad}' if bad else 0)" \
+    && ! pip list --format=freeze 2>/dev/null | grep -iE '^(torch|torchvision|sentence-transformers|docling|nvidia-)=='
 
 # ---- runtime: no compilers, only the venv + app code -----------------------
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 

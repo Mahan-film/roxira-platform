@@ -216,6 +216,18 @@ class BackupAndDrill(Fixture):
             self.assertIn(wanted, names)
         self.assertIn(f"of {len(lines)} manifest files", r.stdout)
 
+    def test_drill_passes_when_state_dir_is_backed_up(self):
+        # On the box the state dir (backup.log) is inside a backed-up dir; a run appends to backup.log after
+        # the manifest is written, so a full-sample drill must not check it.
+        state = Path(self.env["HOME"]) / ".local/state/roxira-box"
+        env = {"BOX_BACKUP_STATE_DIR": str(state)}
+        for _ in range(2):  # the second run finds backup.log already there when it writes the manifest
+            r = self.sh("box_backup.sh", "--apply", env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = self.sh("restore_drill.sh", "--sample", "1000", env=env)
+        self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
+        self.assertIn("DRILL OK", d.stdout)
+
     def test_offbox_on_the_same_filesystem_is_refused(self):
         self.write_conf(f"OFFBOX_REPOSITORY={self.tmp / 'second'}\n")
         (self.tmp / "second").mkdir()
@@ -244,6 +256,19 @@ class Units(unittest.TestCase):
         self.assertRegex(t, r"OnCalendar=\*-\*-\* \d\d:(?!00)\d\d:\d\d")
         self.assertIn("Persistent=true", t)
         self.assertIn("RandomizedDelaySec", t)
+
+    def test_monthly_drill_is_installed_and_notifies_on_failure(self):
+        t = (DIR / "roxira-box-drill.timer").read_text()
+        self.assertIn("OnCalendar=*-*-01 ", t)
+        self.assertIn("Persistent=true", t)
+        s = (DIR / "roxira-box-drill.service").read_text()
+        self.assertIn("restore_drill.sh", s)
+        self.assertIn("OnFailure=roxira-box-drill-notify.service", s)
+        self.assertIn("notify_failure.sh roxira-box-drill.service", (DIR / "roxira-box-drill-notify.service").read_text())
+        inst = (DIR / "install_user.sh").read_text()
+        self.assertIn("enable --now roxira-box-drill.timer", inst)
+        for u in ("roxira-box-drill.service", "roxira-box-drill.timer", "roxira-box-drill-notify.service"):
+            self.assertIn(u, inst)
 
     def test_service_runs_apply_and_notifies_on_failure(self):
         s = (DIR / "roxira-box-backup.service").read_text()

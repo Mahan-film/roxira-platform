@@ -1,4 +1,5 @@
 import { Global, Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CalendarModule } from '../calendar/calendar.module';
 import { HrModule } from '../hr/hr.module';
 import { StatutoryService } from '../hr/statutory/statutory.service';
@@ -9,6 +10,7 @@ import { CountryPackInterceptor } from './country-pack.interceptor';
 import { CountryPackRegistry } from './country-pack.registry';
 import { CountryPackResolver } from './country-pack.resolver';
 import { DatevExtfService } from './de/datev/datev-extf.service';
+import { createGermanyPack } from './de/de.pack';
 import { createIranPack } from './ir/ir.pack';
 import { createMalaysiaPack } from './my/my.pack';
 import { RailSettlementService } from './payment_rails/rail-settlement.service';
@@ -35,11 +37,16 @@ export const DEFAULT_COUNTRY = 'IR';
         const registry = new CountryPackRegistry(DEFAULT_COUNTRY);
         registry.register(createIranPack({ statutory }));
         registry.register(createMalaysiaPack());
+        registry.register(createGermanyPack());
         return registry;
       },
     },
     CountryPackResolver,
     CountryPackInterceptor,
+    {
+      provide: APP_INTERCEPTOR,
+      useExisting: CountryPackInterceptor,
+    },
     DatevExtfService,
     {
       provide: CURRENT_COUNTRY_PACK,

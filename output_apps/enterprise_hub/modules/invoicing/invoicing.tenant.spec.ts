@@ -104,15 +104,17 @@ const buildService = () => {
   const repository =
     new InMemoryInvoicingRepository() as unknown as InvoicingRepository;
   return { repository, service: new InvoicingService(
-    repository,
-    currencyService,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    fixtureVatRates(),
-  ) };
+      repository,
+      currencyService,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    ) };
 };
 
 describe('InvoicingRepository — tenant scoping', () => {
