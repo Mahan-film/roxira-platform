@@ -29,11 +29,33 @@ function decode(raw: string): string {
 
 const local = (qname: string): string => qname.slice(qname.indexOf(':') + 1);
 
+const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+
+/**
+ * Linear-time attribute scanner (no backtracking regex): every step advances `i`.
+ * Accepts `name = "v"` and `name = 'v'`; anything else is skipped.
+ */
 function attributes(raw: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const re = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw)) !== null) out[local(m[1])] = decode(m[2] ?? m[3] ?? '');
+  const n = raw.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && isSpace(raw[i])) i += 1;
+    const nameStart = i;
+    while (i < n && !isSpace(raw[i]) && raw[i] !== '=') i += 1;
+    const name = raw.slice(nameStart, i);
+    while (i < n && isSpace(raw[i])) i += 1;
+    if (i >= n) break;
+    if (raw[i] !== '=') continue; // bare name, already consumed
+    i += 1;
+    while (i < n && isSpace(raw[i])) i += 1;
+    const quote = raw[i];
+    if (quote !== '"' && quote !== "'") continue;
+    const close = raw.indexOf(quote, i + 1);
+    if (close === -1) break;
+    if (name !== '') out[local(name)] = decode(raw.slice(i + 1, close));
+    i = close + 1;
+  }
   return out;
 }
 
@@ -43,30 +65,51 @@ export function parseXml(source: string): XmlNode {
   }
   const root: XmlNode = { name: '#document', attrs: {}, text: '', children: [] };
   const stack: XmlNode[] = [root];
-  const tag =
-    /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
+  // Sticky regexes anchored at one '<' each; comments, CDATA and processing
+  // instructions are found with indexOf, so no pattern can rescan the input.
+  const closeTag = /<\/([^\s>]+)\s*>/y;
+  const openTag = /<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/y;
+  const bad = (): StatementParseError => new StatementParseError('Malformed XML: invalid markup.');
   let index = 0;
   let nodes = 0;
-  let match: RegExpExecArray | null;
-  while ((match = tag.exec(source)) !== null) {
+  let lt: number;
+  while ((lt = source.indexOf('<', index)) !== -1) {
     const top = stack[stack.length - 1];
-    if (match.index > index) top.text += decode(source.slice(index, match.index));
-    index = tag.lastIndex;
-    if (match[1] !== undefined) {
-      top.text += match[1];
-    } else if (match[2] !== undefined) {
-      if (stack.length < 2 || top.name !== local(match[2])) {
-        throw new StatementParseError(`Malformed XML: unexpected closing tag </${match[2]}>.`);
+    if (lt > index) top.text += decode(source.slice(index, lt));
+    if (source.startsWith('<!--', lt)) {
+      const end = source.indexOf('-->', lt + 4);
+      if (end === -1) throw bad();
+      index = end + 3;
+    } else if (source.startsWith('<![CDATA[', lt)) {
+      const end = source.indexOf(']]>', lt + 9);
+      if (end === -1) throw bad();
+      top.text += source.slice(lt + 9, end);
+      index = end + 3;
+    } else if (source.startsWith('<?', lt)) {
+      const end = source.indexOf('?>', lt + 2);
+      if (end === -1) throw bad();
+      index = end + 2;
+    } else if (source.startsWith('</', lt)) {
+      closeTag.lastIndex = lt;
+      const m = closeTag.exec(source);
+      if (m === null) throw bad();
+      if (stack.length < 2 || top.name !== local(m[1])) {
+        throw new StatementParseError(`Malformed XML: unexpected closing tag </${m[1]}>.`);
       }
       stack.pop();
-    } else if (match[3] !== undefined) {
+      index = closeTag.lastIndex;
+    } else {
+      openTag.lastIndex = lt;
+      const m = openTag.exec(source);
+      if (m === null) throw bad();
       if (++nodes > MAX_NODES) throw new StatementParseError('XML is too large.');
-      const node: XmlNode = { name: local(match[3]), attrs: attributes(match[4] ?? ''), text: '', children: [] };
+      const node: XmlNode = { name: local(m[1]), attrs: attributes(m[2] ?? ''), text: '', children: [] };
       top.children.push(node);
-      if (match[5] !== '/') {
+      if (m[3] !== '/') {
         if (stack.length > MAX_DEPTH) throw new StatementParseError('XML is nested too deeply.');
         stack.push(node);
       }
+      index = openTag.lastIndex;
     }
   }
   if (stack.length !== 1) throw new StatementParseError('Malformed XML: unclosed element.');
