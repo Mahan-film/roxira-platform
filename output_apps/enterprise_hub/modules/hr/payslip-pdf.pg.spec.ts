@@ -40,30 +40,36 @@ const M = 1_000_000;
 
 /**
  * Extracts Unicode text from a pdfkit-generated PDF buffer by inflating all FlateDecode streams,
- * parsing ToUnicode CMap tables (beginbfchar / beginbfrange), and decoding hex text operators.
+ * parsing the per-font ToUnicode CMaps (beginbfchar / beginbfrange, incl. the array form pdfkit emits),
+ * and decoding the hex strings of each TJ text operator with the font selected by the preceding Tf.
  */
 function extractPdfText(pdf: Buffer): string {
   const raw = pdf.toString('latin1');
-  const streams: string[] = [];
-  let cursor = 0;
-  while (true) {
-    const startMarker = raw.indexOf('stream', cursor);
-    if (startMarker === -1) break;
-    let dataStart = startMarker + 6;
-    if (raw[dataStart] === '\r' && raw[dataStart + 1] === '\n') dataStart += 2;
-    else if (raw[dataStart] === '\n') dataStart += 1;
-    const endMarker = raw.indexOf('endstream', dataStart);
-    if (endMarker === -1) break;
-    const slice = pdf.subarray(dataStart, endMarker);
-    try {
-      streams.push(zlib.inflateSync(slice).toString('latin1'));
-    } catch {
-      streams.push(slice.toString('latin1'));
+  // Split into indirect objects; inflate FlateDecode stream bodies.
+  const objects = new Map<number, { dict: string; stream: string | null }>();
+  for (const m of raw.matchAll(/(\d+) 0 obj([\s\S]*?)endobj/g)) {
+    const body = m[2];
+    const streamAt = body.indexOf('stream');
+    if (streamAt === -1) {
+      objects.set(Number(m[1]), { dict: body, stream: null });
+      continue;
     }
-    cursor = endMarker + 9;
+    const dict = body.slice(0, streamAt);
+    const bodyStart = m.index + m[0].indexOf(body);
+    let start = bodyStart + streamAt + 6;
+    if (raw[start] === '\r' && raw[start + 1] === '\n') start += 2;
+    else if (raw[start] === '\n') start += 1;
+    const end = bodyStart + body.lastIndexOf('endstream');
+    const slice = pdf.subarray(start, end);
+    let text: string;
+    try {
+      text = zlib.inflateSync(slice).toString('latin1');
+    } catch {
+      text = slice.toString('latin1');
+    }
+    objects.set(Number(m[1]), { dict, stream: text });
   }
 
-  const cmap = new Map<string, string>();
   const decodeUtf16Hex = (hex: string): string => {
     let out = '';
     for (let i = 0; i + 4 <= hex.length; i += 4) {
@@ -72,34 +78,65 @@ function extractPdfText(pdf: Buffer): string {
     return out;
   };
 
-  for (const s of streams) {
-    for (const match of s.matchAll(/<([0-9A-Fa-f]{2,4})>\s*<([0-9A-Fa-f]+)>/g)) {
-      const code = match[1].toUpperCase();
-      const unicode = decodeUtf16Hex(match[2]);
-      if (unicode) cmap.set(code, unicode);
+  // One ToUnicode CMap per font: glyph ids repeat between fonts, so maps must not be merged.
+  const parseCmap = (cmapText: string): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const block of cmapText.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+        map.set(p[1].toUpperCase(), decodeUtf16Hex(p[2]));
+      }
+    }
+    for (const block of cmapText.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(\[[^\]]*\]|<[0-9A-Fa-f]+>)/g)) {
+        const lo = parseInt(p[1], 16);
+        const hi = parseInt(p[2], 16);
+        const width = p[1].length;
+        const key = (n: number): string => n.toString(16).toUpperCase().padStart(width, '0');
+        if (p[3].startsWith('[')) {
+          const targets = [...p[3].matchAll(/<([0-9A-Fa-f]+)>/g)].map((t) => t[1]);
+          for (let n = lo; n <= hi && n - lo < targets.length; n += 1) {
+            map.set(key(n), decodeUtf16Hex(targets[n - lo]));
+          }
+        } else {
+          const base = parseInt(p[3].slice(1, -1), 16);
+          for (let n = lo; n <= hi; n += 1) map.set(key(n), String.fromCharCode(base + n - lo));
+        }
+      }
+    }
+    return map;
+  };
+
+  // Font resource name (/F2) -> its ToUnicode map, via the font object /ToUnicode reference.
+  const fontMaps = new Map<string, Map<string, string>>();
+  for (const { dict } of objects.values()) {
+    for (const f of dict.matchAll(/\/(F\d+)\s+(\d+) 0 R/g)) {
+      const fontDict = objects.get(Number(f[2]))?.dict ?? '';
+      const to = /\/ToUnicode\s+(\d+) 0 R/.exec(fontDict);
+      const cmapStream = to ? objects.get(Number(to[1]))?.stream : null;
+      if (cmapStream) fontMaps.set(f[1], parseCmap(cmapStream));
     }
   }
 
-  const pieces: string[] = [];
-  for (const s of streams) {
-    if (s.includes('begincmap')) continue;
-    for (const m of s.matchAll(/<([0-9A-Fa-f]+)>/g)) {
-      const hex = m[1].toUpperCase();
-      if (hex.length % 4 === 0 && hex.length >= 4) {
-        let decoded = '';
-        let hits = 0;
-        for (let i = 0; i < hex.length; i += 4) {
-          const ch = cmap.get(hex.slice(i, i + 4));
-          if (ch !== undefined) {
-            decoded += ch;
-            hits += 1;
-          }
-        }
-        if (hits > 0) pieces.push(decoded);
+  const lines: string[] = [];
+  for (const { stream } of objects.values()) {
+    if (!stream || !stream.includes(' TJ')) continue;
+    let current: Map<string, string> | undefined;
+    for (const line of stream.split('\n')) {
+      const tf = /^\/(F\d+)\s+[\d.]+\s+Tf/.exec(line);
+      if (tf) {
+        current = fontMaps.get(tf[1]);
+        continue;
       }
+      if (!current || !line.endsWith('TJ')) continue;
+      let decoded = '';
+      for (const h of line.matchAll(/<([0-9A-Fa-f]+)>/g)) {
+        const hex = h[1].toUpperCase();
+        for (let i = 0; i + 4 <= hex.length; i += 4) decoded += current.get(hex.slice(i, i + 4)) ?? '';
+      }
+      if (decoded) lines.push(decoded);
     }
   }
-  return pieces.join(' ');
+  return lines.join(' ');
 }
 
 const hasAmountInPdfText = (text: string, rials: number): boolean => {
