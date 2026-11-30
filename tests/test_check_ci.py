@@ -46,7 +46,6 @@ def test_all_required_jobs_green(tmp_path: Path) -> None:
             {"name": "Pytest (unit)", "status": "completed", "conclusion": "success"},
             {"name": "Frontend gate", "status": "completed", "conclusion": "success"},
             {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
-            {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
             {"name": "Undefined names", "status": "completed", "conclusion": "success"},
             {"name": "System inventory up to date", "status": "completed", "conclusion": "success"},
         ]
@@ -136,7 +135,6 @@ def test_timed_out_job_returns_one(tmp_path: Path) -> None:
             {"name": "Pytest (unit)", "status": "completed", "conclusion": "success"},
             {"name": "Frontend gate", "status": "completed", "conclusion": "success"},
             {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
-            {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
             {"name": "Undefined names", "status": "completed", "conclusion": "success"},
             {"name": "System inventory up to date", "status": "completed", "conclusion": "success"},
         ]
@@ -156,7 +154,6 @@ def test_report_only_failure_is_ignored(tmp_path: Path) -> None:
             {"name": "Pytest (unit)", "status": "completed", "conclusion": "success"},
             {"name": "Frontend gate", "status": "completed", "conclusion": "success"},
             {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
-            {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
             {"name": "Undefined names", "status": "completed", "conclusion": "success"},
             {"name": "System inventory up to date", "status": "completed", "conclusion": "success"},
             {"name": "Ruff (non-blocking)", "status": "completed", "conclusion": "failure"},
@@ -167,3 +164,22 @@ def test_report_only_failure_is_ignored(tmp_path: Path) -> None:
 
     rc, out, err = _run_check_ci("abc12345", env={"AUTODEPLOY_CI_CHECK_FILE": str(fixture)})
     assert rc == 0
+
+
+def test_missing_pytest_unit_returns_two(tmp_path: Path) -> None:
+    fixture = tmp_path / "checks.json"
+    data = {
+        "check_runs": [
+            {"name": "Detect changes", "status": "completed", "conclusion": "success"},
+            {"name": "Secret scan (new commits only)", "status": "completed", "conclusion": "success"},
+            {"name": "Frontend gate", "status": "completed", "conclusion": "success"},
+            {"name": "Backend (tsc + jest + Postgres specs)", "status": "completed", "conclusion": "success"},
+            {"name": "Undefined names", "status": "completed", "conclusion": "success"},
+            {"name": "System inventory up to date", "status": "completed", "conclusion": "success"},
+        ]
+    }
+    fixture.write_text(json.dumps(data), encoding="utf-8")
+
+    rc, out, err = _run_check_ci("abc12345", env={"AUTODEPLOY_CI_CHECK_FILE": str(fixture)})
+    assert rc == 2
+    assert "Pytest (unit)" in err
