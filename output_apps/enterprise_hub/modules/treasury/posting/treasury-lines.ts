@@ -47,10 +47,10 @@ const line = (accountCode: string, debit: bigint, credit: bigint, partyCode?: st
  * cheque) + (total - applied) = total + writeoff - cheque. The receivable line goes to the debit
  * side when the cheque is larger than what is applied (the cheque over-credited the party).
  */
-export function buildDocumentLines(input: DocumentPostingInput): TreasuryLine[] {
+export function buildDocumentLines(input: DocumentPostingInput, resolvedPartyAccount?: string): TreasuryLine[] {
   const receipt = input.kind === TreasuryDocKind.RECEIPT;
   const party = input.partyCode;
-  const partyAccount = receipt ? TREASURY_ACCOUNTS.RECEIVABLES : TREASURY_ACCOUNTS.PAYABLES;
+  const partyAccount = resolvedPartyAccount ?? (receipt ? TREASURY_ACCOUNTS.RECEIVABLES : TREASURY_ACCOUNTS.PAYABLES);
   const advanceAccount = receipt ? TREASURY_ACCOUNTS.CUSTOMER_ADVANCES : TREASURY_ACCOUNTS.SUPPLIER_ADVANCES;
   const writeoffAccount = receipt ? TREASURY_ACCOUNTS.WRITEOFF_RECEIPT : TREASURY_ACCOUNTS.WRITEOFF_PAYMENT;
 
@@ -85,10 +85,10 @@ export interface AdvanceAllocationInput {
 }
 
 /** Moves an advance onto invoices: advance account against the party account (plus write-off). */
-export function buildAdvanceAllocationLines(input: AdvanceAllocationInput): TreasuryLine[] {
+export function buildAdvanceAllocationLines(input: AdvanceAllocationInput, resolvedPartyAccount?: string): TreasuryLine[] {
   const receipt = input.kind === TreasuryDocKind.RECEIPT;
   const party = input.partyCode;
-  const partyAccount = receipt ? TREASURY_ACCOUNTS.RECEIVABLES : TREASURY_ACCOUNTS.PAYABLES;
+  const partyAccount = resolvedPartyAccount ?? (receipt ? TREASURY_ACCOUNTS.RECEIVABLES : TREASURY_ACCOUNTS.PAYABLES);
   const advanceAccount = receipt ? TREASURY_ACCOUNTS.CUSTOMER_ADVANCES : TREASURY_ACCOUNTS.SUPPLIER_ADVANCES;
   const writeoffAccount = receipt ? TREASURY_ACCOUNTS.WRITEOFF_RECEIPT : TREASURY_ACCOUNTS.WRITEOFF_PAYMENT;
   const settled = input.applied + input.writeoff;

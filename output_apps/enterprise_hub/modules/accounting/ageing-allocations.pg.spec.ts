@@ -126,7 +126,7 @@ describePg('Ageing by treasury allocations on PostgreSQL (#237)', () => {
     };
     treasury = new TreasuryService(
       new TreasuryRepository(scope),
-      new TreasuryLedgerPostingAdapter(accounting),
+      new TreasuryLedgerPostingAdapter(accounting, new PostingRulesService(new PostingRulesRepository(scope), accounting)),
       { listAccounts: async () => [] } as never,
       new ChequesService(
         new ChequesRepository(scope),

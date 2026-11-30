@@ -131,12 +131,12 @@ describePg('Treasury on PostgreSQL (non-superuser, FORCE RLS)', () => {
       await owner.query(`INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`, [tenantId, tenantId.slice(0, 8)]).catch(() => undefined);
       await ensure(tenantId, '1010', 'بانک', AccountType.ASSET);
       await ensure(tenantId, '1020', 'دریافتنی', AccountType.ASSET);
-      await ensure(tenantId, '2010', 'پرداختنی', AccountType.LIABILITY);
+      await ensure(tenantId, '2010', 'حساب‌های پرداختنی تجاری', AccountType.LIABILITY);
       await ensure(tenantId, '4010', 'فروش', AccountType.REVENUE);
     }
     service = new TreasuryService(
       repository,
-      new TreasuryLedgerPostingAdapter(accounting),
+      new TreasuryLedgerPostingAdapter(accounting, new PostingRulesService(new PostingRulesRepository(scope), accounting)),
       { listAccounts: async () => [] } as never,
       new ChequesService(new ChequesRepository(scope), accounting, new PostingRulesService(new PostingRulesRepository(scope), accounting)),
       invoicing as never,

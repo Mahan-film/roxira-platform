@@ -1,4 +1,5 @@
 import { plainToInstance } from 'class-transformer';
+import type { PostingRulesService } from '../posting_rules/services/posting-rules.service';
 import { validate } from 'class-validator';
 import { EntityManager } from 'typeorm';
 import { Currency } from '../currency/enums/currency.enum';
@@ -484,7 +485,12 @@ describe('T226 Control accounts are system-posted only', () => {
 
     it('TreasuryLedgerPostingAdapter passes isSystem: true when posting to AR/AP', async () => {
       const createSpy = jest.spyOn(service, 'createJournalEntry');
-      const adapter = new TreasuryLedgerPostingAdapter(service);
+      // The party control account now resolves through the tenant's posting-role mapping.
+      const postingRules = { mappedAccountForRole: jest.fn().mockResolvedValue('1020') };
+      const adapter = new TreasuryLedgerPostingAdapter(
+        service,
+        postingRules as unknown as PostingRulesService,
+      );
       await adapter.postDocument(
         TENANT_ID,
         { docNumber: 'RC-0001', date: '2026-05-10', description: 'دریافت مشتری' },

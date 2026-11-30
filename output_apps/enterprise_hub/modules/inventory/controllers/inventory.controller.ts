@@ -12,6 +12,8 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -19,6 +21,8 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { writeXlsx } from '../../accounting/reports/xlsx-writer';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
 import {
   requireTenantId,
@@ -138,6 +142,37 @@ export class InventoryController {
     @Query() query: QueryStockItemDto,
   ) {
     return this.inventoryService.listStockItems(this.tenantIdOf(request), query);
+  }
+
+  @Get('items/export')
+  @ApiOperation({ summary: 'خروجی اکسل (XLSX) فهرست کالاهای انبار' })
+  async exportStockItemsXlsx(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: QueryStockItemDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const { data } = await this.inventoryService.listStockItems(this.tenantIdOf(request), { ...query, page: 1, limit: 5000 });
+    const body = writeXlsx({
+      title: 'فهرست کالاهای انبار',
+      subtitle: `تعداد: ${data.length}`,
+      columns: [
+        { title: 'کد کالا (SKU)' },
+        { title: 'بارکد' },
+        { title: 'نام کالا', width: 2 },
+        { title: 'موجودی' },
+      ],
+      rows: data.map((item) => ({
+        cells: [
+          item.sku,
+          item.barcode ?? '',
+          item.name,
+          String(item.quantity),
+        ],
+      })),
+    });
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', 'attachment; filename="stock-items.xlsx"');
+    return new StreamableFile(body);
   }
 
   @Get('items/:id')

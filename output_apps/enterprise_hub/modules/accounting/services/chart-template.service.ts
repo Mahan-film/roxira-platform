@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { Currency } from '../../currency/enums/currency.enum';
-import { CHART_TEMPLATES } from '../constants/iran-chart-template';
+import { CHART_TEMPLATES, DEFAULT_CHART_TEMPLATE_KEY } from '../constants/iran-chart-template';
+import { TenantProvisioningService } from '../../tenants/services/tenant-provisioning.service';
 import {
   ApplyChartTemplateResponseDto,
   ChartTemplateResponseDto,
@@ -8,10 +9,50 @@ import {
 import { AccountLevel } from '../enums/accounting.enum';
 import { AccountingRepository } from '../repositories/accounting.repository';
 
+/** Account rows of a template as the repository inserts them (the same rows apply() and the lazy seed use). */
+export function chartTemplateRows(key: string = DEFAULT_CHART_TEMPLATE_KEY) {
+  const template = CHART_TEMPLATES.find((candidate) => candidate.key === key);
+  if (!template) {
+    throw new NotFoundException(`قالب سرفصل ${key} یافت نشد.`);
+  }
+  // standardKolCode and contra are template metadata only; the account row has no column for them.
+  return template.accounts.map(({ code, name, accountType, level, parentCode, reportLine, systemPostedOnly }) => ({
+    code,
+    name,
+    accountType,
+    level,
+    parentCode,
+    reportLine,
+    currency: Currency.IRR,
+    balance: '0',
+    systemPostedOnly: systemPostedOnly ?? false,
+  }));
+}
+
 /** The standard Iranian charts a company can start from. */
 @Injectable()
-export class ChartTemplateService {
-  constructor(private readonly accountingRepository: AccountingRepository) {}
+export class ChartTemplateService implements OnModuleInit {
+  constructor(
+    private readonly accountingRepository: AccountingRepository,
+    /** Optional so unit tests can build the service without the tenants module. */
+    @Optional() private readonly provisioning?: TenantProvisioningService,
+  ) {}
+
+  /** A new company gets the default 4-level chart when it is created (#1614). */
+  onModuleInit(): void {
+    this.provisioning?.register('default-chart', (tenantId) => this.applyDefaultIfEmpty(tenantId));
+  }
+
+  /**
+   * Applies the default template to a company that has no accounts yet; a no-op when it already has
+   * any (existing charts are never touched). Safe to call twice: inserts ignore existing codes.
+   */
+  async applyDefaultIfEmpty(tenantId: string): Promise<{ added: number; classified: number }> {
+    if ((await this.accountingRepository.countAccounts(tenantId)) > 0) {
+      return { added: 0, classified: 0 };
+    }
+    return this.apply(tenantId, DEFAULT_CHART_TEMPLATE_KEY);
+  }
 
   list(): ChartTemplateResponseDto[] {
     return CHART_TEMPLATES.map(({ key, name, description, accounts }) => ({
@@ -42,18 +83,7 @@ export class ChartTemplateService {
       const missing = template.accounts.filter((account) => !existing.has(account.code));
       await this.accountingRepository.insertMissingAccounts(
         tenantId,
-        // standardKolCode and contra are template metadata only; the account row has no column for them.
-        missing.map(({ code, name, accountType, level, parentCode, reportLine, systemPostedOnly }) => ({
-          code,
-          name,
-          accountType,
-          level,
-          parentCode,
-          reportLine,
-          currency: Currency.IRR,
-          balance: '0',
-          systemPostedOnly: systemPostedOnly ?? false,
-        })),
+        chartTemplateRows(key).filter((account) => !existing.has(account.code)),
         manager,
       );
       let classified = 0;

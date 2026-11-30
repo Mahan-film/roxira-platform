@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { TreasuryLedgerPostingAdapter } from './treasury-ledger-posting.adapter';
 import type { AccountingService } from '../../accounting/services/accounting.service';
+import type { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { parseMinor } from '../../accounting/money';
 import {
   TREASURY_ACCOUNT_DEFINITIONS,
@@ -59,6 +60,7 @@ describe('TreasuryLedgerPostingAdapter', () => {
     createAccount: jest.Mock;
     createJournalEntry: jest.Mock;
   };
+  let postingRules: { mappedAccountForRole: jest.Mock };
   let adapter: TreasuryLedgerPostingAdapter;
 
   const stubChart = (
@@ -80,9 +82,51 @@ describe('TreasuryLedgerPostingAdapter', () => {
       createJournalEntry: jest.fn().mockResolvedValue({ id: 77 }),
     };
     stubChart();
+    postingRules = {
+      mappedAccountForRole: jest.fn(async (_t: string, role: string) =>
+        role === 'receivable' ? A.RECEIVABLES : A.PAYABLES,
+      ),
+    };
     adapter = new TreasuryLedgerPostingAdapter(
       accounting as unknown as AccountingService,
+      postingRules as unknown as PostingRulesService,
     );
+  });
+
+  describe('party account resolution (#1607)', () => {
+    const chart = (rows: Array<[string, string, string]>) =>
+      accounting.listAccounts.mockResolvedValue(
+        rows.map(([code, name, accountType]) => ({ code, name, accountType })),
+      );
+
+    it('uses the tenant role mapping, not 1020, for a receipt', async () => {
+      postingRules.mappedAccountForRole.mockResolvedValue('1201');
+      await adapter.postDocument(TENANT, CONTEXT, receiptDocument(), MANAGER);
+      expect(postedLines().map((l) => l.accountCode)).toEqual([A.CASH, '1201']);
+    });
+
+    it('falls back to the chart receivable by name when unmapped (default-pack 1201)', async () => {
+      postingRules.mappedAccountForRole.mockResolvedValue(null);
+      chart([['1201', 'حساب‌های دریافتنی تجاری', 'ASSET'], ['1110', 'اسناد دریافتنی نزد صندوق', 'ASSET']]);
+      await adapter.postDocument(TENANT, CONTEXT, receiptDocument(), MANAGER);
+      expect(postedLines().map((l) => l.accountCode)).toEqual([A.CASH, '1201']);
+    });
+
+    it('a payment debits the tenant payable (2101), not 2010', async () => {
+      postingRules.mappedAccountForRole.mockResolvedValue(null);
+      chart([['2101', 'حساب‌های پرداختنی تجاری', 'LIABILITY']]);
+      await adapter.postDocument(TENANT, CONTEXT, receiptDocument({ kind: TreasuryDocKind.PAYMENT }), MANAGER);
+      expect(postedLines().find((l) => l.accountCode === '2101')).toMatchObject({ debit: '100.00', partyCode: 'CUST-1' });
+    });
+
+    it('refuses with UNMAPPED_ROLE when no mapping and no receivable account exist', async () => {
+      postingRules.mappedAccountForRole.mockResolvedValue(null);
+      chart([['1101', 'بانک', 'ASSET']]);
+      await expect(
+        adapter.postDocument(TENANT, CONTEXT, receiptDocument(), MANAGER),
+      ).rejects.toMatchObject({ code: 'UNMAPPED_ROLE' });
+      expect(accounting.createJournalEntry).not.toHaveBeenCalled();
+    });
   });
 
   describe('postDocument', () => {

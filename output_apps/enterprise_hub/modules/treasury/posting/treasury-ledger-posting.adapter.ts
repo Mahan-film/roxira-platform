@@ -4,6 +4,11 @@ import { EntityManager } from 'typeorm';
 import { AccountType } from '../../accounting/enums/accounting.enum';
 import { minorToDecimal } from '../../accounting/money';
 import { AccountingService } from '../../accounting/services/accounting.service';
+import { decideRoleAccount } from '../../accounting/services/role-account-resolver';
+import { PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT } from '../../invoicing/constants/suite-events.constants';
+import { PostingRuleError } from '../../posting_rules/domain/posting-error';
+import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
+import { TreasuryDocKind } from '../enums/treasury.enum';
 import { TREASURY_ACCOUNT_DEFINITIONS } from '../constants/treasury.constants';
 import {
   AdvanceAllocationInput,
@@ -16,12 +21,19 @@ import { PostingContext, TreasuryPostingPort } from './treasury-posting.port';
 
 /**
  * Posts treasury documents straight to the ledger through `AccountingService.createJournalEntry`.
- * The interim implementation of `TreasuryPostingPort`: replace it with an adapter over
- * `modules/posting_rules` by changing one provider in `treasury.module.ts`.
+ * The money side is the fund account the document chose. The party side (receivable on a receipt,
+ * payable on a payment) is resolved the way invoices do: the tenant's tenant-wide posting-role
+ * mapping first, else the tenant's own trade receivable / payable account found by name in its
+ * chart (1201 / 2101 on the default-pack chart, 1020 / 2010 on iran-trading). Never a hard-coded
+ * code: with no mapping and no such account the posting is refused (`UNMAPPED_ROLE`). Advance and
+ * write-off accounts are still created per tenant (`TREASURY_ACCOUNT_DEFINITIONS`).
  */
 @Injectable()
 export class TreasuryLedgerPostingAdapter implements TreasuryPostingPort {
-  constructor(private readonly accountingService: AccountingService) {}
+  constructor(
+    private readonly accountingService: AccountingService,
+    private readonly postingRules: PostingRulesService,
+  ) {}
 
   async postDocument(
     tenantId: string,
@@ -29,7 +41,8 @@ export class TreasuryLedgerPostingAdapter implements TreasuryPostingPort {
     input: DocumentPostingInput,
     manager: EntityManager,
   ): Promise<number> {
-    return this.post(tenantId, context, 'doc', buildDocumentLines(input), manager);
+    const partyAccount = await this.partyAccount(tenantId, input.kind, manager);
+    return this.post(tenantId, context, 'doc', buildDocumentLines(input, partyAccount), manager);
   }
 
   async postAdvanceAllocation(
@@ -38,7 +51,23 @@ export class TreasuryLedgerPostingAdapter implements TreasuryPostingPort {
     input: AdvanceAllocationInput,
     manager: EntityManager,
   ): Promise<number> {
-    return this.post(tenantId, context, 'adv', buildAdvanceAllocationLines(input), manager);
+    const partyAccount = await this.partyAccount(tenantId, input.kind, manager);
+    return this.post(tenantId, context, 'adv', buildAdvanceAllocationLines(input, partyAccount), manager);
+  }
+
+  /** Receivable (receipt) or payable (payment) account of the tenant: role mapping, else chart name match. */
+  private async partyAccount(tenantId: string, kind: TreasuryDocKind, manager: EntityManager): Promise<string> {
+    const receipt = kind === TreasuryDocKind.RECEIPT;
+    const role = receipt ? 'receivable' : 'payable';
+    const mapped = await this.postingRules.mappedAccountForRole(tenantId, role, manager);
+    if (mapped) return mapped;
+    const spec = receipt ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
+    const decision = decideRoleAccount(await this.accountingService.listAccounts(tenantId), spec);
+    if (decision.action === 'use') return decision.code;
+    throw new PostingRuleError(
+      'UNMAPPED_ROLE',
+      `برای نقش «${receipt ? 'حساب‌های دریافتنی' : 'حساب‌های پرداختنی'}» در سند ${receipt ? 'دریافت' : 'پرداخت'} حسابی تعیین نشده و در دفتر کل سازمان هم یافت نشد؛ از تنظیمات ثبت خودکار حساب را انتخاب کنید.`,
+    );
   }
 
   private async post(

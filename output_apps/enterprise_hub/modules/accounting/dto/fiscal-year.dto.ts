@@ -82,6 +82,20 @@ export class CloseResultDto {
   @ApiProperty({ description: 'Numbers of the entries the close posted', type: [String] }) entryNumbers: string[];
 }
 
+export class CloseChecklistItemDto {
+  @ApiProperty({ example: 'DRAFT_VOUCHERS' }) code: string;
+  @ApiProperty({ description: 'True when nothing is outstanding for this item' }) ok: boolean;
+  @ApiProperty() count: number;
+  @ApiProperty({ description: 'A close is refused while a blocking item is not ok' }) blocking: boolean;
+  @ApiProperty() detail: string;
+}
+
+export class CloseChecklistDto {
+  @ApiProperty() fiscalYearId: number;
+  @ApiProperty({ description: 'True when no blocking item is outstanding' }) closeable: boolean;
+  @ApiProperty({ type: [CloseChecklistItemDto] }) items: CloseChecklistItemDto[];
+}
+
 export class ChartTemplateResponseDto {
   @ApiProperty() key: string;
   @ApiProperty() name: string;

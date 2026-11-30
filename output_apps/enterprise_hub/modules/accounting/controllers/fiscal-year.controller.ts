@@ -17,6 +17,7 @@ import { requireTenantId } from '../../tenants/tenant-context';
 import {
   ApplyChartTemplateResponseDto,
   ChartTemplateResponseDto,
+  CloseChecklistDto,
   CloseFiscalYearDto,
   CloseResultDto,
   CreateFiscalYearDto,
@@ -25,6 +26,7 @@ import {
   SetAdjustmentPeriodDto,
 } from '../dto/fiscal-year.dto';
 import { ChartTemplateService } from '../services/chart-template.service';
+import { FiscalCloseChecklistService } from '../services/fiscal-close-checklist.service';
 import { FiscalYearService } from '../services/fiscal-year.service';
 
 /** Chart templates and fiscal years of the JWT tenant. Routing and validation only. */
@@ -35,6 +37,7 @@ export class FiscalYearController {
   constructor(
     private readonly fiscalYears: FiscalYearService,
     private readonly templates: ChartTemplateService,
+    private readonly checklist: FiscalCloseChecklistService,
   ) {}
 
   private actorOf(request: AuthenticatedRequest): string {
@@ -75,6 +78,17 @@ export class FiscalYearController {
     @Body() dto: CreateFiscalYearDto,
   ): Promise<FiscalYearResponseDto> {
     return this.fiscalYears.create(requireTenantId(request), dto);
+  }
+
+  @RequireAction(AccessAction.APPROVE)
+  @Get('fiscal-years/:id/close-checklist')
+  @ApiOperation({ summary: 'فهرست بررسی پیش از بستن سال مالی (فقط خواندنی)' })
+  @ApiResponse({ status: HttpStatus.OK, type: CloseChecklistDto })
+  closeChecklist(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<CloseChecklistDto> {
+    return this.checklist.forYear(requireTenantId(request), id);
   }
 
   @RequireAction(AccessAction.APPROVE)
