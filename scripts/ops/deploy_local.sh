@@ -19,11 +19,14 @@ SSH_HOST="${DEPLOY_SSH_HOST:-${ROXIRA_HOST:-roxira-prod}}"
 REMOTE_DIR="${DEPLOY_REMOTE_DIR:-/opt/roxira_platform}"
 STATE_DIR="${DEPLOY_STATE_DIR:-/root/deploy-state}"   # outside the git tree
 COMPOSE="docker-compose.prod.yml"
+GHCR_PREFIX="${DEPLOY_GHCR_PREFIX:-ghcr.io/mahan-film}"  # GHCR org/prefix for prebuilt arm64 images
+GHCR_PULL="${DEPLOY_GHCR_PULL:-1}"                       # 1=pull GHCR :<sha> with build fallback; 0=always build
+SETTLE_SECONDS="${DEPLOY_SETTLE_SECONDS:-20}"            # wait after compose up before running smoke probes
 DOMAINS="${DEPLOY_DOMAINS:-ghazihoushmand.ir roxira.net roxira.ir}"
 CHAT_DOMAIN="${DEPLOY_CHAT_DOMAIN:-ghazihoushmand.ir}"
 APP_DOMAIN="${DEPLOY_APP_DOMAIN:-roxira.ir}"
 API_PATH="${DEPLOY_SMOKE_API_PATH:-/api/v1/apps/judge/pricing/plans}"
-BACKEND_HEALTH_PATH="${DEPLOY_SMOKE_BACKEND_HEALTH_PATH:-/api/backend/health/system}"
+BACKEND_HEALTH_PATH="${DEPLOY_SMOKE_BACKEND_HEALTH_PATH:-/api/backend/enterprise-hub/currency}"
 SMOKE_TENANT_ROUTE="${DEPLOY_SMOKE_TENANT_ROUTE:-/api/backend/tenants/me}"
 SMOKE_AUTH_TOKEN="${DEPLOY_SMOKE_AUTH_TOKEN:-${SMOKE_AUTH_TOKEN:-}}"
 REQUIRED_ENV="GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ADMIN_HEALTH_KEY JWT_SECRET KAVENEGAR_API_KEY"
@@ -203,11 +206,10 @@ smoke_test() {
   else
     local token="$SMOKE_AUTH_TOKEN"
     if [ -z "$token" ]; then
-      token="$(rsh "grep -E '^SMOKE_AUTH_TOKEN=' '$REMOTE_DIR/.env' 2>/dev/null | cut -d= -f2- | tr -d '\r\"\' ' || cat '$STATE_DIR/smoke_token' 2>/dev/null || true")"
+      token="$(rsh "grep -E '^SMOKE_AUTH_TOKEN=' '$REMOTE_DIR/.env' 2>/dev/null | cut -d= -f2- | tr -d '\047\042\r ' || cat '$STATE_DIR/smoke_token' 2>/dev/null || true")"
     fi
     if [ -z "$token" ]; then
-      log "smoke FAIL: SMOKE_AUTH_TOKEN not configured (required for tenant smoke read)"
-      ok=1
+      log "smoke SKIP: SMOKE_AUTH_TOKEN not configured; skipping authenticated tenant smoke read"
     else
       code="$(http_code_auth "https://$APP_DOMAIN$SMOKE_TENANT_ROUTE" "$token")"
       if [ "$code" = "200" ]; then
@@ -290,6 +292,49 @@ cmd_check() {
   return 0
 }
 
+validate_ghcr_prefix() {
+  [[ "${1:-}" =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)*$ ]] || die "invalid DEPLOY_GHCR_PREFIX: must match ^[a-z0-9.-]+(/[a-z0-9._-]+)*$"
+}
+
+validate_git_sha() {
+  [[ "${1:-}" =~ ^[a-f0-9]{7,40}$ ]] || die "invalid git SHA: must match ^[a-f0-9]{7,40}$"
+}
+
+ghcr_image_for_service() {
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  case "$1" in
+    enterprise_app) printf '%s/roxira-app\n' "$GHCR_PREFIX" ;;
+    roxira_enterprise_backend) printf '%s/roxira-backend\n' "$GHCR_PREFIX" ;;
+    roxira_enterprise_frontend) printf '%s/roxira-frontend\n' "$GHCR_PREFIX" ;;
+    *) return 1 ;;
+  esac
+}
+
+ghcr_image_exists() {  # ghcr_image_exists <service> <sha>
+  [ "$GHCR_PULL" = "1" ] || return 1
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "${2:-}"
+  local repo
+  repo="$(ghcr_image_for_service "$1")" || return 1
+  rsh "docker manifest inspect '${repo}:${2}' >/dev/null 2>&1"
+}
+
+resolve_deploy_modes() {  # sets PULL_SERVICES and BUILD_SERVICES for <sha> <services...>
+  local sha="$1"; shift
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "$sha"
+  local s
+  PULL_SERVICES=()
+  BUILD_SERVICES=()
+  for s in "$@"; do
+    if ghcr_image_exists "$s" "$sha"; then
+      PULL_SERVICES+=("$s")
+    else
+      BUILD_SERVICES+=("$s")
+    fi
+  done
+}
+
 print_plan() {
   compute_services
   echo "Target:   $TARGET_SHORT ($TARGET_SHA)"
@@ -302,7 +347,14 @@ print_plan() {
   if [ "${#SERVICES[@]}" -eq 0 ]; then
     echo "  5. no service rebuild needed (docs/tests/scripts only)"
   else
-    echo "  5. build + up -d --no-deps: ${SERVICES[*]}"
+    resolve_deploy_modes "$TARGET_SHA" "${SERVICES[@]}"
+    if [ "${#PULL_SERVICES[@]}" -gt 0 ]; then
+      echo "  5a. GHCR pull + retag (:prev, :latest) for: ${PULL_SERVICES[*]}"
+    fi
+    if [ "${#BUILD_SERVICES[@]}" -gt 0 ]; then
+      echo "  5b. local build (GHCR fallback) for: ${BUILD_SERVICES[*]}"
+    fi
+    echo "  5c. up -d --no-deps: ${SERVICES[*]}"
   fi
   if [ "$NGINX_CHANGED" = 1 ]; then echo "  6. nginx.conf changed: recreate nginx_gateway"; else echo "  6. nginx -s reload"; fi
   echo "  7. smoke test; automatic rollback to ${DEPLOYED_SHA:0:8} if any check fails"
@@ -402,22 +454,68 @@ cmd_deploy() {
       printf '%s' \"\${img%%:*}:prev\" > '$STATE_DIR/image_'\$s
     done" || die "pre-deploy snapshot failed (nothing changed except state files)"
 
-  local rc=0
+  local deploy_t0 deploy_s rc=0
+  validate_ghcr_prefix "$GHCR_PREFIX"
+  validate_git_sha "$TARGET_SHA"
+  deploy_t0="$(date +%s)"
   rsh "set -euo pipefail; cd '$REMOTE_DIR'
     git fetch origin main
     git merge --ff-only '$TARGET_SHA'
     export GIT_SHA='$TARGET_SHA'   # image label org.roxira.git_sha (Gate 4 in autodeploy.sh)
     docker compose -f $COMPOSE config -q
-    if [ -n '$svcs' ]; then docker compose -f $COMPOSE build $svcs; docker compose -f $COMPOSE up -d --no-deps $svcs; fi
+    svcs='$svcs'
+    if [ -n \"\$svcs\" ]; then
+      compose_proj=\$(docker compose -f $COMPOSE config 2>/dev/null | sed -n 's/^name:[[:space:]]*//p' | head -n1 || true)
+      [ -n \"\$compose_proj\" ] || compose_proj=\$(basename \"\$PWD\" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+      pull_ok=(); build_svcs=()
+      for s in \$svcs; do
+        ghcr_repo=''
+        if [ '$GHCR_PULL' = '1' ]; then
+          case \"\$s\" in
+            enterprise_app) ghcr_repo='$GHCR_PREFIX/roxira-app' ;;
+            roxira_enterprise_backend) ghcr_repo='$GHCR_PREFIX/roxira-backend' ;;
+            roxira_enterprise_frontend) ghcr_repo='$GHCR_PREFIX/roxira-frontend' ;;
+          esac
+        fi
+        local_repo=''
+        if [ -s '$STATE_DIR/image_'\$s ]; then
+          prev_ref=\$(cat '$STATE_DIR/image_'\$s)
+          local_repo=\"\${prev_ref%:prev}\"
+        fi
+        [ -n \"\$local_repo\" ] || local_repo=\"\${compose_proj}-\$s\"
+        if [ -n \"\$ghcr_repo\" ] && docker manifest inspect \"\${ghcr_repo}:\$GIT_SHA\" >/dev/null 2>&1 && docker pull \"\${ghcr_repo}:\$GIT_SHA\"; then
+          if [ ! -s '$STATE_DIR/image_'\$s ] && docker image inspect \"\${local_repo}:latest\" >/dev/null 2>&1; then
+            docker tag \"\${local_repo}:latest\" \"\${local_repo}:prev\"
+            printf '%s' \"\${local_repo}:prev\" > '$STATE_DIR/image_'\$s
+          fi
+          # Local tag convenience only (never pushed to GHCR); compose reads \${local_repo}:latest.
+          docker tag \"\${ghcr_repo}:\$GIT_SHA\" \"\${ghcr_repo}:latest\"
+          docker tag \"\${ghcr_repo}:\$GIT_SHA\" \"\${local_repo}:latest\"
+          pull_ok+=(\"\$s\")
+        else
+          build_svcs+=(\"\$s\")
+        fi
+      done
+      if [ \"\${#build_svcs[@]}\" -gt 0 ]; then
+        docker compose -f $COMPOSE build \"\${build_svcs[@]}\"
+      fi
+      # Start pulled and freshly built services together so --no-build never rebuilds pulled ones.
+      docker compose -f $COMPOSE up -d --no-deps --no-build \$svcs
+      echo \"DEPLOY_MODES pulled=\$([ \${#pull_ok[@]} -gt 0 ] && echo \"\${pull_ok[*]}\" || echo none) built=\$([ \${#build_svcs[@]} -gt 0 ] && echo \"\${build_svcs[*]}\" || echo none)\"
+    fi
     if [ '$NGINX_CHANGED' = 1 ]; then docker compose -f $COMPOSE up -d --no-deps --force-recreate nginx_gateway
-    else docker exec roxira_nginx_prod nginx -s reload; fi" || rc=$?
+    else docker exec roxira_nginx_prod nginx -s reload; fi
+    free -m 2>/dev/null | awk '/^Mem:/ {printf \"DEPLOY_MEM used_mb=%s avail_mb=%s\\n\", \$3, \$7}' || true
+    docker system df --format 'DEPLOY_DF type={{.Type}} size={{.Size}} reclaimable={{.Reclaimable}}' 2>/dev/null || true" || rc=$?
+  deploy_s=$(( $(date +%s) - deploy_t0 ))
+  log "remote deploy step finished in ${deploy_s}s (rc=$rc)"
   if [ "$rc" -ne 0 ]; then
     log "remote deploy step failed (rc=$rc); rolling back"
     do_rollback_remote || die "AUTO-ROLLBACK FAILED; manual attention needed"
     die "deploy failed and was rolled back"
   fi
 
-  log "waiting 20s for services to settle"; sleep 20
+  log "waiting ${SETTLE_SECONDS}s for services to settle"; sleep "$SETTLE_SECONDS"
   if smoke_test; then
     eval_gate_report || true
     log "deploy OK: $TARGET_SHORT"

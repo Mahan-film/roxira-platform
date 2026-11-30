@@ -39,6 +39,8 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent-automerge.yml | Agent auto-merge | workflow_dispatch, workflow_run |
 | agent-review.yml | Agent review | pull_request_target, workflow_dispatch |
 | agent-task.yml | Agent task | issues, workflow_dispatch |
+| box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
+| build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
 | deploy-prod.yml | Deploy prod | workflow_dispatch, workflow_run |
@@ -51,6 +53,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | model-eval.yml | Model eval (coding smoke + gate) | workflow_dispatch |
 | model-registry-check.yml | Model registry check | schedule, workflow_dispatch |
 | model-tournament.yml | Model Tournament | workflow_dispatch |
+| mutation-accounting.yml | Accounting Mutation Report (Stryker) | pull_request, schedule, workflow_dispatch |
 | preview-e2e.yml | Preview E2E | workflow_dispatch |
 | project-pages.yml | Factory project pages | workflow_dispatch |
 | review-desk.yml | Review desk | schedule, workflow_dispatch |
@@ -69,7 +72,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 ## Python
 
 - pyproject requires-python: `>=3.13`
-- Dockerfile.prod base image: `python:3.11-slim`
+- Dockerfile.prod base image: `python:3.13-slim`
 - pyproject.toml: fastapi >=0.115.0, httpx >=0.28.1, pydantic >=2.13.4
 - Dockerfile.prod: fastapi ==0.143.0, httpx (unpinned), pydantic (unpinned)
 

@@ -20,6 +20,7 @@ export async function updateMyTenantSettings(
 ): Promise<TenantMe> {
   return apiRequest<TenantMe>(`${TENANTS_ENDPOINT}/me/settings`, {
     method: "PATCH",
-    body: JSON.stringify(payload),
+    // apiRequest JSON-encodes the body itself; a pre-stringified body is sent double-encoded and rejected (400).
+    body: payload,
   });
 }

@@ -4,6 +4,7 @@ import type {
   BalanceSheetReport,
   CashFlowReport,
   ChartTemplate,
+  CloseChecklistResponse,
   CostCentreTrialBalanceQuery,
   CostCentreTrialBalanceReport,
   DashboardReport,
@@ -12,6 +13,8 @@ import type {
   IncomeStatementReport,
   LedgerReport,
   Money,
+  PartyStatementReport,
+  PartyStatementSide,
   PettyCashFund,
   PettyCashStatement,
   ReportQuery,
@@ -57,6 +60,10 @@ export const getLedgerReport = (
   query: ReportQuery & { accountCode: string; partyCode?: string },
   signal?: AbortSignal,
 ) => report<LedgerReport>("ledger", { ...query }, signal);
+export const getPartyStatement = (
+  query: ReportQuery & { partyCode: string; side?: PartyStatementSide; accountCode?: string },
+  signal?: AbortSignal,
+) => report<PartyStatementReport>("party-statement", { ...query }, signal);
 export const getBalanceSheet = (query: ReportQuery, signal?: AbortSignal) =>
   report<BalanceSheetReport>("balance-sheet", params(query), signal);
 export const getIncomeStatement = (query: ReportQuery, signal?: AbortSignal) =>
@@ -79,6 +86,8 @@ export async function downloadReport(name: string, format: "xlsx" | "pdf", query
 
 export const listFiscalYears = (signal?: AbortSignal) =>
   apiRequest<FiscalYear[]>(`${BASE}/fiscal-years`, { signal });
+export const getFiscalCloseChecklist = (id: number, signal?: AbortSignal) =>
+  apiRequest<CloseChecklistResponse>(`${BASE}/fiscal-years/${id}/close-checklist`, { signal });
 export const createFiscalYear = (body: { name: string; startDate: string; endDate: string }) =>
   apiRequest<FiscalYear>(`${BASE}/fiscal-years`, { method: "POST", body });
 export const closeFiscalYear = (
