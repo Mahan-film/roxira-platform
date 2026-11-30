@@ -220,15 +220,18 @@ describePg('ReceiptBot RLS isolation (NOSUPERUSER NOBYPASSRLS)', () => {
       'UPDATE public.receipt_bot_processed_updates SET update_id = 990002 WHERE bot_id = $1 RETURNING bot_id',
       ['bot-rls'],
     );
-    expect(updated[0]).toHaveLength(0);
-    expect(updated[1]).toBe(0);
+    // TypeORM's pg driver returns [rows, affectedCount] for UPDATE/DELETE.
+    const [updatedRows, updatedCount] = updated as [unknown[], number];
+    expect(updatedRows).toHaveLength(0);
+    expect(updatedCount).toBe(0);
 
     const deleted = await appDs.query(
       'DELETE FROM public.receipt_bot_processed_updates WHERE bot_id = $1 RETURNING bot_id',
       ['bot-rls'],
     );
-    expect(deleted[0]).toHaveLength(0);
-    expect(deleted[1]).toBe(0);
+    const [deletedRows, deletedCount] = deleted as [unknown[], number];
+    expect(deletedRows).toHaveLength(0);
+    expect(deletedCount).toBe(0);
 
     // Direct INSERT is refused by RLS
     await expect(
