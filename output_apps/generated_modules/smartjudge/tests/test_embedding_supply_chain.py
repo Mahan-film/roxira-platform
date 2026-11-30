@@ -119,3 +119,66 @@ def test_lightrag_engine_passes_pinned_revision_and_safetensors(monkeypatch):
     assert captured["kwargs"]["revision"] == "5617a9f61b028005a4858fdac845db406aefb181"
     assert captured["kwargs"]["trust_remote_code"] is False
     assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}
+
+
+def test_resolve_embed_revision_is_per_model():
+    from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
+        BGE_M3_REVISION,
+        resolve_embed_revision,
+    )
+
+    assert resolve_embed_revision("BAAI/bge-m3", env={}) == BGE_M3_REVISION
+    assert resolve_embed_revision("MCINext/Hakim", env={}) is None
+    assert resolve_embed_revision("MCINext/Hakim", env={"EMBED_MODEL_REVISION": "abc123"}) == "abc123"
+
+
+def test_lightrag_engine_hakim_path_does_not_apply_bge_m3_revision(monkeypatch):
+    from output_apps.generated_modules.smartjudge.legal_graph import lightrag_engine as eng
+
+    captured: dict = {}
+
+    class _FakeST:
+        def __init__(self, model_name, **kwargs):
+            captured["model_name"] = model_name
+            captured["kwargs"] = kwargs
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.SentenceTransformer = _FakeST
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+    monkeypatch.setattr(eng, "_embedder_instance", None)
+    monkeypatch.setattr(eng, "_embedder_load_failed", False)
+    monkeypatch.setenv("LIGHTRAG_QDRANT_EMBED_MODEL", "MCINext/Hakim")
+    monkeypatch.delenv("EMBED_MODEL_REVISION", raising=False)
+
+    inst = eng._get_query_embedder()
+    assert inst is not None
+    assert captured["model_name"] == "MCINext/Hakim"
+    assert captured["kwargs"]["revision"] is None
+    assert captured["kwargs"]["trust_remote_code"] is False
+    assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}
+
+
+def test_reindex_hakim_does_not_apply_bge_m3_revision(monkeypatch):
+    from scripts.legal import reindex_hakim
+
+    captured: dict = {}
+
+    class _FakeST:
+        def __init__(self, model_name, **kwargs):
+            captured["model_name"] = model_name
+            captured["kwargs"] = kwargs
+
+        def encode(self, texts, normalize_embeddings=True):
+            return [[0.1, 0.2] for _ in texts]
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.SentenceTransformer = _FakeST
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+    monkeypatch.delenv("EMBED_MODEL_REVISION", raising=False)
+
+    vectors = reindex_hakim.default_embed_hakim(["ماده ۱۰ قانون مدنی"])
+    assert len(vectors) == 1
+    assert captured["model_name"] == reindex_hakim.DEFAULT_HAKIM_MODEL
+    assert captured["kwargs"]["revision"] is None
+    assert captured["kwargs"]["trust_remote_code"] is False
+    assert captured["kwargs"]["model_kwargs"] == {"use_safetensors": True}

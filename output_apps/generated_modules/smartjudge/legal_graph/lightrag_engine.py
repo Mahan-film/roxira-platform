@@ -705,13 +705,17 @@ def _get_query_embedder() -> Any:
             return None
         try:
             from sentence_transformers import SentenceTransformer  # لازی، وابستهٔ اختیاری
+            from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
+                resolve_embed_revision,
+            )
 
             model_name = get_default_embed_model()
-            revision = (
-                os.environ.get("EMBED_MODEL_REVISION", "5617a9f61b028005a4858fdac845db406aefb181").strip()
-                or "5617a9f61b028005a4858fdac845db406aefb181"
+            revision = resolve_embed_revision(model_name)
+            logger.info(
+                "Loading query embedder %s (rev=%s) for Qdrant search ...",
+                model_name,
+                (revision or "default")[:12],
             )
-            logger.info("Loading query embedder %s (rev=%s) for Qdrant search ...", model_name, revision[:12])
             _embedder_instance = SentenceTransformer(
                 model_name,
                 revision=revision,

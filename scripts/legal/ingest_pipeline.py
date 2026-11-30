@@ -378,12 +378,14 @@ def default_embed(texts: list[str]) -> list[list[float]]:
         raise Refusal(
             "sentence_transformers is not installed; install it or inject an embed function"
         ) from exc
-    revision = (
-        os.environ.get("EMBED_MODEL_REVISION", "5617a9f61b028005a4858fdac845db406aefb181").strip()
-        or "5617a9f61b028005a4858fdac845db406aefb181"
+    from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
+        resolve_embed_revision,
     )
+
+    model_name = os.environ.get(EMBED_MODEL_ENV, DEFAULT_EMBED_MODEL)
+    revision = resolve_embed_revision(model_name)
     model = SentenceTransformer(
-        os.environ.get(EMBED_MODEL_ENV, DEFAULT_EMBED_MODEL),
+        model_name,
         revision=revision,
         trust_remote_code=False,
         model_kwargs={"use_safetensors": True},
