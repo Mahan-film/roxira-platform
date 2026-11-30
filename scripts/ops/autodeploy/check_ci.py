@@ -25,6 +25,7 @@ DEFAULT_REPO = "Mahan-film/roxira-platform"
 DEFAULT_REQUIRED_JOBS = [
     "Detect changes",
     "Secret scan (new commits only)",
+    "Pytest (unit)",
     "Undefined names",
     "System inventory up to date",
     "Frontend gate",
