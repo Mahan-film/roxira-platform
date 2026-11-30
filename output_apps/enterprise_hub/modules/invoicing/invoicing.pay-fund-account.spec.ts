@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { AccountType } from '../accounting/enums/accounting.enum';
 import { AccountingService } from '../accounting/services/accounting.service';
@@ -64,6 +64,7 @@ describe('InvoicingService.pay fundAccountCode selection (#497 b)', () => {
     const accounting = includeAccounting
       ? ({
           listAccounts: jest.fn(async () => accounts),
+          isPeriodLocked: jest.fn(async () => false),
         } as unknown as AccountingService)
       : undefined;
 
@@ -81,6 +82,16 @@ describe('InvoicingService.pay fundAccountCode selection (#497 b)', () => {
     );
     return { service, repo, queue, getStored: () => stored };
   };
+
+  it('fails closed (503, nothing saved or queued) when the accounting service is missing, so the period lock cannot be checked (#1605)', async () => {
+    const { service, repo, queue, getStored } = buildHarness(buildInvoice(), undefined, false);
+
+    await expect(service.pay(TENANT_ID, INVOICE_ID)).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    expect(repo.save).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(getStored().status).toBe(InvoiceStatus.ISSUED);
+  });
 
   it('validates PayInvoiceDto via ValidationPipe (accepts empty body, trims string, rejects whitespace/non-string)', async () => {
     const pipe = new ValidationPipe({

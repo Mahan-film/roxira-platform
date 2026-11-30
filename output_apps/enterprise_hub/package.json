@@ -110,9 +110,12 @@
     "testEnvironment": "node"
   },
   "overrides": {
-    "multer": "^2.4.0",
+    "multer": "^2.5.0",
     "js-yaml": "^4.3.0",
     "lodash": "^4.18.1",
-    "body-parser": "^1.20.6"
+    "body-parser": "^1.20.6",
+    "express@^5": {
+      "body-parser": "^2.4.0"
+    }
   }
 }

@@ -201,7 +201,7 @@ PY
     fi
     probe_each 10820 10821 || echo "WARN  a leg failed after the switch: the group still serves; check: sudo bash $0 status"
     direct_check 10809 "$ETC/sing-box.json"
-    echo "NOTE  do not use 'box-proxy test|apply|off' now: it restarts xray, which stops sing-box (Conflicts). Rollback: $0 rollback"
+    echo "NOTE  an old /usr/local/bin/box-proxy restarts xray on 'on' (Conflicts stops sing-box): install the v2-aware copy from proxy/box-proxy first. Rollback: $0 rollback"
     say "== switch PASS. xray is stopped and disabled, not deleted. Rollback: sudo bash $0 rollback"
     ;;
 

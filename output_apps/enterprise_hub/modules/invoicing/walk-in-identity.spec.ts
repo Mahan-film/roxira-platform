@@ -147,6 +147,8 @@ describe('invoice buyer rule (Iran)', () => {
       undefined,
       identity,
       fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
     return { service, crm, rows };
   };

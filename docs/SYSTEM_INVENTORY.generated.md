@@ -40,6 +40,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
+| mutation-accounting.yml | Accounting Mutation Report (Stryker) | pull_request, schedule, workflow_dispatch |
 | review-desk.yml | Review desk | schedule, workflow_dispatch |
 | uptime.yml | Uptime check (production) | schedule, workflow_dispatch |
 | zap-baseline-nightly.yml | Nightly OWASP ZAP baseline scan | schedule, workflow_dispatch |
