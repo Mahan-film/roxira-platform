@@ -86,15 +86,17 @@ const build = (rows: StatutoryParameterEntity[]) => {
   } as unknown as TenantsRepository;
   const repository = new InMemoryInvoices();
   const service = new InvoicingService(
-    repository as unknown as InvoicingRepository,
-    currencyService,
-    undefined,
-    undefined,
-    tenants,
-    undefined,
-    undefined,
-    new VatRateResolver(store),
-  );
+      repository as unknown as InvoicingRepository,
+      currencyService,
+      undefined,
+      undefined,
+      tenants,
+      undefined,
+      undefined,
+      new VatRateResolver(store),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
   return { service, store, repository };
 };
 

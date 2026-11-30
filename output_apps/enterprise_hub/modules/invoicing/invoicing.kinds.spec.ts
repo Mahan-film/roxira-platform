@@ -102,15 +102,17 @@ function setup() {
   const queue = { add: jest.fn(async () => undefined) };
   const currency = { getRate: () => 1, round: (v: number) => v } as unknown as CurrencyService;
   const service = new InvoicingService(
-    repo as unknown as InvoicingRepository,
-    currency,
-    undefined,
-    inventoryRepo as unknown as InventoryRepository,
-    undefined,
-    queue as never,
-    undefined,
-    fixtureVatRates(),
-  );
+      repo as unknown as InvoicingRepository,
+      currency,
+      undefined,
+      inventoryRepo as unknown as InventoryRepository,
+      undefined,
+      queue as never,
+      undefined,
+      fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
   const posting = new InvoicePostingService(
     repo as unknown as InvoicingRepository,
     inventory as unknown as InventoryService,
