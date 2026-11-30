@@ -20,7 +20,7 @@ What the verbs can do, and the worst case:
 | `phone-status`, `jit-status`, `box-status` | read-only reports (no env values, no secrets) | none beyond service names, disk and temperature |
 | `proxy-status` | read-only: `roxira-singbox` / `xray` state, sing-box restarts, which loopback proxy ports listen | none beyond unit names and loopback ports |
 | `proxy-verify` | read-only: HTTP codes for five fixed hosts through 127.0.0.1:10809, and each sing-box leg alone (10820, 10821) | a few small HTTPS requests through the proxy |
-| `proxy-rollback` | sing-box to xray (`disable --now roxira-singbox`, `enable --now xray`), then verify. **Refused** unless sing-box is the active proxy, an xray config exists, and the current proxy fails to reach GitHub or the probe URL | egress moves to the older xray upstream while sing-box is already down; going back to sing-box needs the owner (`install_proxy_v2.sh switch`) |
+| `proxy-rollback` | sing-box to xray (`disable --now roxira-singbox`, `enable --now xray`), then verify. **Refused** unless sing-box is the active proxy, an xray config exists, and **every** probe fails (10809 to GitHub and to the probe URL, each leg alone) on three rounds 10 s apart | egress moves to the older xray upstream while sing-box is already down; going back to sing-box needs the owner (`install_proxy_v2.sh switch`) |
 
 What it deliberately cannot do:
 

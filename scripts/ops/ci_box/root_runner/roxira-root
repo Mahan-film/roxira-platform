@@ -175,8 +175,15 @@ probe() { # probe <loopback proxy url> <url>: HTTP code, 000 when unreachable. c
   case "$code" in [0-9][0-9][0-9]) printf '%s' "$code" ;; *) printf '000' ;; esac
 }
 
-proxy_healthy() { # the local proxy reaches GitHub and the probe URL
-  [ "$(probe "$PROXY" https://api.github.com/zen)" != 000 ] && [ "$(probe "$PROXY" "$PROBE_URL")" != 000 ]
+proxy_down() { # true only when EVERY probe fails (10809 to GitHub and the probe URL, each leg alone), 3 rounds running
+  local round
+  for round in 1 2 3; do
+    [ "$(probe "$PROXY" https://api.github.com/zen)" = 000 ] || return 1
+    [ "$(probe "$PROXY" "$PROBE_URL")" = 000 ] || return 1
+    [ "$(probe "$LEG_PRIMARY" "$PROBE_URL")" = 000 ] || return 1
+    [ "$(probe "$LEG_HY2" "$PROBE_URL")" = 000 ] || return 1
+    if [ "$round" != 3 ]; then "$SLEEP" 10; fi
+  done
 }
 
 verb_proxy_status() {
@@ -206,14 +213,14 @@ verb_proxy_verify() {
   [ "$bad" = 0 ]
 }
 
-verb_proxy_rollback() { # sing-box -> xray, ONLY while the current proxy is down. Back to sing-box needs the owner.
+verb_proxy_rollback() { # sing-box -> xray, ONLY while every probe fails. Back to sing-box needs the owner.
   take_lock || return 1
   if ! "$SYSTEMCTL" is-enabled --quiet "$SB_UNIT" && ! "$SYSTEMCTL" is-active --quiet "$SB_UNIT"; then
     echo "sing-box is not the active proxy: nothing to roll back"; return 1
   fi
   [ -s "$XRAY_CFG" ] || { echo "no xray config: rollback impossible, proxy unchanged"; return 1; }
-  if proxy_healthy; then
-    echo "the current proxy is healthy: rollback refused, proxy unchanged"; return 1
+  if ! proxy_down; then
+    echo "the current proxy still answers (at least one probe): rollback refused, proxy unchanged"; return 1
   fi
   echo "current proxy is down: switching to xray (sing-box disabled, not deleted)"
   "$SYSTEMCTL" disable --now "$SB_UNIT" || return 1

@@ -318,7 +318,22 @@ def test_proxy_verify_fails_when_the_proxy_is_down(box):
 
 def test_proxy_rollback_is_refused_while_the_proxy_is_healthy(box):
     r = box.run("proxy-rollback")
-    assert r.returncode == 1 and "healthy: rollback refused" in r.stdout
+    assert r.returncode == 1 and "still answers" in r.stdout and "rollback refused" in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_rollback_is_refused_when_only_github_fails(box):
+    # one failed probe (a GitHub outage, a single TLS timeout) is not "the proxy is down"
+    _stub(box.bin / "curl", f'echo "curl $*" >>{box.calls}; case "$*" in *api.github.com*) printf 000; exit 7;; *) printf 204;; esac\n')
+    r = box.run("proxy-rollback")
+    assert r.returncode == 1 and "still answers" in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_rollback_is_refused_when_one_leg_still_answers(box):
+    _stub(box.bin / "curl", f'echo "curl $*" >>{box.calls}; case "$*" in *10821*) printf 204;; *) printf 000; exit 7;; esac\n')
+    r = box.run("proxy-rollback")
+    assert r.returncode == 1 and "still answers" in r.stdout
     assert _state_changes(box.calls.read_text()) == []
 
 
@@ -342,6 +357,8 @@ def test_proxy_rollback_switches_to_xray_only_when_the_proxy_is_down(box):
     _curl_down(box)
     r = box.run("proxy-rollback")
     assert "switching to xray" in r.stdout and "verify:" in r.stdout
+    probes_before_switch = box.calls.read_text().split("systemctl disable")[0].count("curl ")
+    assert probes_before_switch == 12  # 4 probes x 3 rounds, all failed
     assert _state_changes(box.calls.read_text()) == [
         "systemctl disable --now roxira-singbox.service",
         "systemctl enable --now xray.service",
