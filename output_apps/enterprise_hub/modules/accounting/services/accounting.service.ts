@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -173,8 +174,32 @@ export class AccountingService {
     /** Optional so unit tests and tools can build the service without the access module. */
     @Optional() private readonly ledgerAudit?: LedgerAuditService,
     private readonly budgetControl?: BudgetControlService,
+    /**
+     * Always provided by AccountingModule. Typed optional only so the positional constructor
+     * stays compatible; posting fails closed when it is missing (see enforceDimensionRules).
+     */
     private readonly dimensionService?: DimensionService,
   ) {}
+
+  /** Analytic-dimension rules (T181). Never skipped: a missing service is a wiring error, not "no rules". */
+  private async enforceDimensionRules(
+    tenantId: string,
+    lines: NormalisedJournalLine[],
+    manager?: EntityManager,
+  ): Promise<void> {
+    if (!this.dimensionService) {
+      throw new InternalServerErrorException(
+        'DimensionService is not wired into AccountingService; refusing to post without dimension-rule validation.',
+      );
+    }
+    if (!(await this.dimensionService.hasActiveRules(tenantId))) {
+      return;
+    }
+    const uniqueCodes = Array.from(new Set(lines.map((l) => l.accountCode)));
+    const accounts = await this.accountingRepository.findAccountsByCodes(tenantId, uniqueCodes, manager);
+    const accountTypes = new Map(accounts.map((a) => [a.code, a.accountType]));
+    await this.dimensionService.validateLineRules(tenantId, lines, accountTypes);
+  }
 
   private toAccountDto(entity: ChartOfAccountEntity): AccountResponseDto {
     return {
@@ -1022,12 +1047,7 @@ export class AccountingService {
       // Resolved once, after the number is known to be free (same order as before).
       if (lineInputs == null) {
         lineInputs = await this.resolveLineInputs(tenantId, normalizedLines, manager);
-        if (this.dimensionService) {
-          const uniqueCodes = Array.from(new Set(normalizedLines.map((l) => l.accountCode)));
-          const accounts = await this.accountingRepository.findAccountsByCodes(tenantId, uniqueCodes, manager);
-          const accountTypes = new Map(accounts.map((a) => [a.code, a.accountType]));
-          await this.dimensionService.validateLineRules(tenantId, normalizedLines, accountTypes);
-        }
+        await this.enforceDimensionRules(tenantId, normalizedLines, manager);
       }
       if (this.budgetControl && status === JournalEntryStatus.POSTED) {
         const warnings: string[] = [];
@@ -1255,12 +1275,7 @@ export class AccountingService {
         this.mapPeriodLock(error);
       }
       const lineInputs = await this.resolveLineInputs(tenantId, normalizedLines, manager);
-      if (this.dimensionService) {
-        const uniqueCodes = Array.from(new Set(normalizedLines.map((l) => l.accountCode)));
-        const accounts = await this.accountingRepository.findAccountsByCodes(tenantId, uniqueCodes, manager);
-        const accountTypes = new Map(accounts.map((a) => [a.code, a.accountType]));
-        await this.dimensionService.validateLineRules(tenantId, normalizedLines, accountTypes);
-      }
+      await this.enforceDimensionRules(tenantId, normalizedLines, manager);
       try {
         await this.accountingRepository.replaceEntryContent(
           tenantId,

@@ -17,6 +17,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Fiscal close on PostgreSQL', () => {
   let testDb: TestDatabaseContext;
@@ -39,7 +40,7 @@ describePg('Fiscal close on PostgreSQL', () => {
     testDb = await createTestDatabase('fy');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     templates = new ChartTemplateService(repo);
     years = new FiscalYearService(repo, new FiscalYearRepository(testDb.app), new LedgerReportRepository(testDb.scope), accounting, new CalendarService());
   }, 120000);

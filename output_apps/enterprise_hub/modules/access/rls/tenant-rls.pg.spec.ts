@@ -28,6 +28,7 @@ import { AuditRepository } from '../repositories/audit.repository';
 import { AuditService } from '../services/audit.service';
 import { LedgerAuditService } from '../services/ledger-audit.service';
 import { TenantScope } from '../services/tenant-scope';
+import { noopDimensionService } from '../../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -276,7 +277,7 @@ describePg('tenant RLS as roxira_app through PgBouncer (transaction mode)', () =
       const repo = new AccountingRepository(scope);
       ledger = new LedgerReportRepository(scope);
       audit = new AuditService(new AuditRepository(scope, app));
-      accounting = new AccountingService(repo, { convert: (v: number) => v, round: (v: number) => v } as never, new LedgerAuditService(audit));
+      accounting = new AccountingService(repo, { convert: (v: number) => v, round: (v: number) => v } as never, new LedgerAuditService(audit), undefined, noopDimensionService);
       for (const t of [T1, T2]) await new ChartTemplateService(repo).apply(t, 'iran-trading');
     }, 60_000);
 

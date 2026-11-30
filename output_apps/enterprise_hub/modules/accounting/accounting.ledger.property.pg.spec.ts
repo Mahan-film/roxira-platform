@@ -18,6 +18,7 @@ import { JournalEntryStatus } from './enums/accounting.enum';
 import { minorToDecimal, parseMinor, toMinor } from './money';
 import { AccountingRepository } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -126,7 +127,7 @@ describePg('Ledger property tests on PostgreSQL', () => {
     await ds.initialize();
     await ds.runMigrations();
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accounting = new AccountingService(new AccountingRepository(new TenantScope(ds)), currency);
+    accounting = new AccountingService(new AccountingRepository(new TenantScope(ds)), currency, undefined, undefined, noopDimensionService);
   }, 180000);
 
   afterAll(async () => {

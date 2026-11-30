@@ -35,6 +35,7 @@ import { SalesService } from '../services/sales.service';
 import { SalesAvailabilityService } from '../services/sales-availability.service';
 import { SalesDeliveryRepository } from './repositories/sales-delivery.repository';
 import { SalesDeliveryService } from './services/sales-delivery.service';
+import { noopDimensionService } from '../../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -132,6 +133,9 @@ describePg('Sales delivery notes on PostgreSQL (non-superuser, real posting engi
     const accounting = new AccountingService(
       new AccountingRepository(new TenantScope(app)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const stockDocsRepository = new StockDocumentsRepository(app);
     const stockDocuments = new StockDocumentsService(stockDocsRepository, inventory, accounting);

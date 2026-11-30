@@ -14,6 +14,7 @@ import { ReportExportService } from './services/report-export.service';
 import { FixedAssetService } from './services/fixed-asset.service';
 import { PostingRulesRepository } from '../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../posting_rules/services/posting-rules.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -87,7 +88,7 @@ describePg('Fixed-asset register on PostgreSQL', () => {
     await app.initialize();
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(new TenantScope(app));
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     const posting = new PostingRulesService(new PostingRulesRepository(new TenantScope(ds)), accounting);
     assets = new FixedAssetService(new FixedAssetRepository(ds), repo, posting, { get: async () => 'refuse' } as never);
     appAssets = new FixedAssetService(new FixedAssetRepository(app), repo, posting, { get: async () => 'refuse' } as never);

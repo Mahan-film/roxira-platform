@@ -23,6 +23,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 describePg('invoice issue in a locked period (PostgreSQL, roxira_app)', () => {
   let testDb: TestDatabaseContext;
@@ -57,7 +58,7 @@ describePg('invoice issue in a locked period (PostgreSQL, roxira_app)', () => {
     const currency = new CurrencyService({
       get: (_key: string, defaultVal: string) => defaultVal,
     } as unknown as ConfigService);
-    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency);
+    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency, undefined, undefined, noopDimensionService);
     repo = new InvoicingRepository(testDb.app.getRepository(InvoiceEntity), testDb.app, testDb.scope);
     const queue = {
       add: async (job: string, event: { invoiceId: string; status: string }) => {

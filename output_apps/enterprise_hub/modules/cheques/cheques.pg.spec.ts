@@ -21,6 +21,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const currencyStub = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
 
@@ -66,7 +67,7 @@ describePg('Cheque lifecycle on PostgreSQL (NOSUPERUSER NOBYPASSRLS) (T98)', () 
     testDb = await createTestDatabase('chq');
     const [userRow] = await testDb.app.query(`SELECT current_user`);
     expect(userRow.current_user).toBe('roxira_app');
-    accounting = new AccountingService(new AccountingRepository(testDb.scope), currencyStub);
+    accounting = new AccountingService(new AccountingRepository(testDb.scope), currencyStub, undefined, undefined, noopDimensionService);
     const chequesRepo = new ChequesRepository(testDb.scope);
     banking = new BankingService(
       new BankingRepository(

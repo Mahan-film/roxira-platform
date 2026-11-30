@@ -31,6 +31,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Ageing by treasury allocations on PostgreSQL (#237)', () => {
   let testDb: TestDatabaseContext;
@@ -87,7 +88,7 @@ describePg('Ageing by treasury allocations on PostgreSQL (#237)', () => {
     const scope = testDb.scope;
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     for (const tenantId of [T1, T2]) {
       await testDb.rawQuery(
         `INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,

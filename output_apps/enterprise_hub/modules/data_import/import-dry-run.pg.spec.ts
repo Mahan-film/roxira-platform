@@ -40,6 +40,7 @@ import {
   SYNTHETIC_SEPIDAR_PARTIES,
 } from './__fixtures__/synthetic-sepidar.fixture';
 import { SYNTHETIC_SEPIDAR_CHEQUES } from './__fixtures__/synthetic-sepidar-p2.fixture';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -118,6 +119,9 @@ describePg('Import Dry-Run on PostgreSQL (NOSUPERUSER NOBYPASSRLS)', () => {
     const accountingService = new AccountingService(
       new AccountingRepository(scope),
       {} as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     service = new ImportDryRunService(new SepidarMappingAdapter(), scope, accountingService);
   }, 180_000);

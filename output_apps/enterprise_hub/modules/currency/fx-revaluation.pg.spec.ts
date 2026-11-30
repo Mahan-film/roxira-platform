@@ -20,6 +20,7 @@ import { PostingRulesService } from '../posting_rules/services/posting-rules.ser
 import { Currency } from './enums/currency.enum';
 import { CurrencyService } from './services/currency.service';
 import { ForeignAccountBalance, FxRevaluationService } from './services/fx-revaluation.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -103,7 +104,7 @@ describePg('FX Revaluation on PostgreSQL (NOSUPERUSER NOBYPASSRLS)', () => {
     } as unknown as ConfigService;
     const currencyService = new CurrencyService(configService);
     const accountingRepo = new AccountingRepository(scope);
-    accountingService = new AccountingService(accountingRepo, currencyService);
+    accountingService = new AccountingService(accountingRepo, currencyService, undefined, undefined, noopDimensionService);
     const postingRulesRepo = new PostingRulesRepository(scope);
     postingRulesService = new PostingRulesService(postingRulesRepo, accountingService);
 

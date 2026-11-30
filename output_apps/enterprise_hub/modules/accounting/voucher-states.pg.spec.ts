@@ -16,6 +16,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Voucher states on PostgreSQL', () => {
   let testDb: TestDatabaseContext;
@@ -42,6 +43,9 @@ describePg('Voucher states on PostgreSQL', () => {
     accounting = new AccountingService(
       new AccountingRepository(testDb.scope),
       currency,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
   }, 120000);
 

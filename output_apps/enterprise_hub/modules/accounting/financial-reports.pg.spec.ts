@@ -19,6 +19,7 @@ import {
   describePg,
   TestDatabaseContext,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const COMPANY = '33333333-3333-4333-8333-333333333333';
 const IMPORTED = '44444444-4444-4444-8444-444444444444';
@@ -47,7 +48,7 @@ describePg('Financial reports on PostgreSQL', () => {
     testDb = await createTestDatabase('rep');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     const fiscal = new FiscalYearRepository(testDb.app);
     const ledger = new LedgerReportRepository(testDb.scope);
     reports = new FinancialReportsService(repo, fiscal, ledger);

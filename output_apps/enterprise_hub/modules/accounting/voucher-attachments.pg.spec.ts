@@ -21,6 +21,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const pdf = (marker: string): Buffer => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.from(marker)]);
 
@@ -49,7 +50,7 @@ describePg('Voucher attachments on PostgreSQL', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('va');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency);
+    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency, undefined, undefined, noopDimensionService);
     attachments = new VoucherAttachmentService(new VoucherAttachmentRepository(testDb.scope));
   }, 120000);
 

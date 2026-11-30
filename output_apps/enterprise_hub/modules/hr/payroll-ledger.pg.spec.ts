@@ -32,6 +32,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const M = 1_000_000;
 const ENTRY_NUMBER = `${PAYROLL_RUN_ENTRY_PREFIX}-140501`;
@@ -67,7 +68,7 @@ describePg('payroll voucher on the real ledger (PostgreSQL)', () => {
     // database as bigint minor units and never pass through this stub.
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService; // money-ok: identity stub, display-only base totals
     const accountingRepository = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(accountingRepository, currency);
+    accounting = new AccountingService(accountingRepository, currency, undefined, undefined, noopDimensionService);
     const statutory = new StatutoryService(
       new StatutoryRepository(testDb.scope),
       { record: async () => undefined } as unknown as AuditService,

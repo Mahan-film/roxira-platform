@@ -18,6 +18,7 @@ import {
 } from './entities/capture.entities';
 import { CaptureRepository } from './repositories/capture.repository';
 import { CaptureService } from './services/capture.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -66,6 +67,9 @@ describePg('Invoice capture on PostgreSQL', () => {
     accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const llm = {
       extract: async (_input: unknown, accept: (content: string) => void) => {
