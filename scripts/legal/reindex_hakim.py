@@ -90,7 +90,18 @@ def default_embed_hakim(texts: list[str], model_name: str = DEFAULT_HAKIM_MODEL)
         raise Refusal(
             "sentence_transformers is not installed; install it or pass an injectable embed function"
         ) from exc
-    model = SentenceTransformer(model_name)
+    from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
+        resolve_embed_revision,
+        safetensors_kwargs,
+    )
+
+    revision = resolve_embed_revision(model_name)
+    model = SentenceTransformer(
+        model_name,
+        revision=revision,
+        trust_remote_code=False,
+        model_kwargs=safetensors_kwargs(model_name),
+    )
     vectors = model.encode(texts, normalize_embeddings=True)
     return [[float(x) for x in v] for v in vectors]
 
