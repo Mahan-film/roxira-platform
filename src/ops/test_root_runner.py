@@ -15,7 +15,8 @@ PACK = ROOT / "scripts/ops/ci_box/root_runner"
 SCRIPT = PACK / "roxira-root"
 INSTALLER = PACK / "install_root.sh"
 DOC = ROOT / "docs/ops/ROOT_RUNNER.md"
-VERBS = ["phone-keys-sync", "phone-restart", "phone-status", "jit-restart", "jit-status", "box-status"]
+VERBS = ["phone-keys-sync", "phone-restart", "phone-status", "jit-restart", "jit-status", "box-status",
+         "proxy-status", "proxy-verify", "proxy-rollback"]
 
 GOOD1 = "GOODKEY1_aaaaaaaaaaaaaaaaaaaa"
 GOOD2 = "GOODKEY2_bbbbbbbbbbbbbbbbbbbb"
@@ -48,6 +49,9 @@ def box(tmp_path):
     _stub(bindir / "id", 'if [ "$1" = -u ] && [ -n "${2:-}" ]; then echo 1001; else echo 0; fi\n')
     _stub(bindir / "df", "echo df-ok\n")
     _stub(bindir / "rm", '/bin/rm "$@"\n')
+    _stub(bindir / "ss", 'printf "LISTEN 0 4096 127.0.0.1:10809 0.0.0.0:*\\nLISTEN 0 4096 127.0.0.1:10820 0.0.0.0:*\\nLISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\\n"\n')
+    xray_cfg = tmp / "xray.json"
+    xray_cfg.write_text("{}")
     _stub(bindir / "realpath", 'for a in "$@"; do if [ "$a" != -e ]; then python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$a"; fi; done\n')
     src_dir = tmp / "home/Secrets"
     src_dir.mkdir(parents=True)
@@ -61,10 +65,10 @@ def box(tmp_path):
     text = SCRIPT.read_text()
     repl = {
         "SRC_ENV": str(src), "DST_ENV": str(dst), "LOCK": str(tmp / "lock"), "REBOOT_FLAG": str(tmp / "none"),
-        "SENSORS": str(tmp / "nosensors"), "PROXY": "http://127.0.0.1:1",
+        "SENSORS": str(tmp / "nosensors"), "PROXY": "http://127.0.0.1:1", "XRAY_CFG": str(xray_cfg),
         **{n: str(bindir / b) for n, b in [("CURL", "curl"), ("SYSTEMCTL", "systemctl"), ("RUNUSER", "runuser"), ("LOGGER", "logger"),
                                               ("FLOCK", "flock"), ("IDBIN", "id"), ("CHOWN", "chown"), ("SLEEP", "sleep"), ("DFBIN", "df"),
-                                              ("REALPATH", "realpath"), ("RMBIN", "rm")]},
+                                              ("REALPATH", "realpath"), ("RMBIN", "rm"), ("SSBIN", "ss")]},
     }
     for k, v in repl.items():
         text, n = re.subn(rf"^{k}=.*$", f"{k}={v}", text, flags=re.M)
@@ -78,6 +82,7 @@ def box(tmp_path):
 
     b = Box()
     b.tmp, b.src, b.dst, b.calls, b.logs, b.variant = tmp, src, dst, calls, logs, variant
+    b.bin, b.xray_cfg = bindir, xray_cfg
 
     def run(*args, env=None):
         e = {"PATH": "/usr/bin:/bin"}
@@ -270,3 +275,79 @@ def test_lock_failure_blocks_state_changing_verbs(box):
     r = box.run("phone-restart")
     assert r.returncode == 1 and "lock timeout" in r.stdout
     assert "restart" not in box.calls.read_text()
+
+
+# ---- proxy verbs (v2: roxira-singbox, legacy xray) --------------------------------------------------------------
+def _state_changes(calls: str) -> list[str]:
+    return [c for c in calls.splitlines() if c.startswith("systemctl ") and c.split()[1] not in ("is-active", "is-enabled", "show")]
+
+
+def _curl_down(box):
+    _stub(box.bin / "curl", f'echo "curl $*" >>{box.calls}; printf 000; exit 7\n')
+
+
+def _singbox_off(box):
+    _stub(box.bin / "systemctl", f'echo "systemctl $*" >>{box.calls}\ncase "$1" in is-active) echo inactive; exit 3;; is-enabled) echo disabled; exit 1;; esac\n')
+
+
+def test_proxy_status_is_read_only_and_shows_loopback_listeners_only(box):
+    r = box.run("proxy-status")
+    assert r.returncode == 0, r.stderr
+    assert "roxira-singbox.service: active" in r.stdout and "xray.service: active" in r.stdout
+    assert "listen 127.0.0.1:10809" in r.stdout and "listen 127.0.0.1:10820" in r.stdout
+    assert "0.0.0.0:22" not in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_verify_prints_hosts_and_codes_and_probes_each_leg(box):
+    r = box.run("proxy-verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "403 api.github.com" in r.stdout and "403 ghcr.io" in r.stdout
+    assert "primary (10820) 403" in r.stdout and "hy2 (10821) 403" in r.stdout
+    assert "verify: 0 failed" in r.stdout
+    curls = [c for c in box.calls.read_text().splitlines() if c.startswith("curl ")]
+    assert curls and all(" -x http://127.0.0.1:" in c for c in curls)  # loopback proxies only
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_verify_fails_when_the_proxy_is_down(box):
+    _curl_down(box)
+    r = box.run("proxy-verify")
+    assert r.returncode == 1 and "000 api.github.com" in r.stdout and "verify: 7 failed" in r.stdout
+
+
+def test_proxy_rollback_is_refused_while_the_proxy_is_healthy(box):
+    r = box.run("proxy-rollback")
+    assert r.returncode == 1 and "healthy: rollback refused" in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_rollback_is_refused_without_an_xray_config(box):
+    _curl_down(box)
+    box.xray_cfg.write_text("")
+    r = box.run("proxy-rollback")
+    assert r.returncode == 1 and "no xray config" in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_rollback_is_refused_when_singbox_is_not_the_proxy(box):
+    _curl_down(box)
+    _singbox_off(box)
+    r = box.run("proxy-rollback")
+    assert r.returncode == 1 and "nothing to roll back" in r.stdout
+    assert _state_changes(box.calls.read_text()) == []
+
+
+def test_proxy_rollback_switches_to_xray_only_when_the_proxy_is_down(box):
+    _curl_down(box)
+    r = box.run("proxy-rollback")
+    assert "switching to xray" in r.stdout and "verify:" in r.stdout
+    assert _state_changes(box.calls.read_text()) == [
+        "systemctl disable --now roxira-singbox.service",
+        "systemctl enable --now xray.service",
+    ]
+
+
+def test_box_status_shows_singbox(box):
+    assert "roxira-singbox.service: active" in box.run("box-status").stdout
+
