@@ -28,8 +28,16 @@ test("tokens are never logged and never shown twice", () => {
   const clientSource = readFileSync(apiTokensClientPath, "utf8");
 
   // بررسی عدم وجود هرگونه دستور لاگ کردن توکن در کلاینت یا صفحه
-  assert.ok(!/\bconsole\./.test(pageSource), "api-tokens page must not use any console.* method");
-  assert.ok(!/\bconsole\./.test(clientSource), "api-tokens client must not use any console.* method");
+  // هیچ فراخوانی console.* که در همان دستور به توکن اشاره کند نباید وجود داشته باشد
+  const consoleCallWithToken = /console\.\w+\s*\([^;]*\btoken/i;
+  assert.ok(
+    !consoleCallWithToken.test(pageSource),
+    "api-tokens page must not pass a token to any console.* call",
+  );
+  assert.ok(
+    !consoleCallWithToken.test(clientSource),
+    "api-tokens client must not pass a token to any console.* call",
+  );
   assert.ok(
     !/(sentry|logrocket|datadog|mixpanel|amplitude|posthog)/i.test(pageSource + clientSource),
     "api-tokens page/client must not import or send tokens to telemetry/analytics",

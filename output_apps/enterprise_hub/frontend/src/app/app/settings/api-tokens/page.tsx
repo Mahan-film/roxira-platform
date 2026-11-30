@@ -46,6 +46,9 @@ import {
   type CreatedApiTokenView,
 } from "@/types/api-tokens";
 
+/** مدت نمایش کلید تازه ساخته‌شده پیش از پاک‌شدن خودکار (۱۰ دقیقه) */
+const REVEAL_TTL_SECONDS = 10 * 60;
+
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
   try {
@@ -83,6 +86,10 @@ export default function ApiTokensPage() {
   const rawTokenRef = useRef<string | null>(null);
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<CreatedApiTokenView | null>(null);
   const [copied, setCopied] = useState(false);
+  // کپی خودکار ناموفق: کلید کامل فقط در این حالت نمایش داده می‌شود تا قابل انتخاب باشد
+  const [manualToken, setManualToken] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [revealSecondsLeft, setRevealSecondsLeft] = useState(REVEAL_TTL_SECONDS);
 
   // تأیید ابطال
   const [revokingId, setRevokingId] = useState<number | null>(null);
@@ -154,6 +161,9 @@ export default function ApiTokensPage() {
       // ذخیره در وضعیت نمایش یک‌باره و به‌روزرسانی فهرست
       rawTokenRef.current = created.token;
       setNewlyCreatedToken({ ...created, token: created.token.slice(-4) });
+      setManualToken(null);
+      setCopyError(null);
+      setRevealSecondsLeft(REVEAL_TTL_SECONDS);
       setShowCreateForm(false);
       setName("");
       setSelectedScopes(["invoices:read", "items:read"]);
@@ -185,37 +195,47 @@ export default function ApiTokensPage() {
     if (!raw) return;
     try {
       await navigator.clipboard.writeText(raw);
-      rawTokenRef.current = null;
-      setNewlyCreatedToken((prev) => (prev ? { ...prev, token: "••••" } : null));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 3000);
     } catch {
-      rawTokenRef.current = null;
-      setNewlyCreatedToken((prev) => (prev ? { ...prev, token: "••••" } : null));
-      setError("دسترسی به کلیپ‌بورد امکان‌پذیر نیست؛ کلید پاک شد.");
+      // کپی ناموفق: کلید کامل نمایش داده می‌ماند تا کاربر به‌صورت دستی کپی کند
+      setManualToken(raw);
+      setCopyError("کپی خودکار انجام نشد. کلید را انتخاب کرده و با Ctrl+C (یا ⌘+C) کپی کنید.");
+      return;
     }
+    // فقط پس از موفقیت کپی، کلید از حافظه و از نمایش پاک می‌شود
+    rawTokenRef.current = null;
+    setManualToken(null);
+    setCopyError(null);
+    setNewlyCreatedToken((prev) => (prev ? { ...prev, token: "••••" } : null));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 3000);
   }
 
   function handleDismissRevealedToken() {
     // پاک‌سازی فوری کلید از حافظه به نحوی که هرگز دوباره نمایش داده نشود
     rawTokenRef.current = null;
+    setManualToken(null);
+    setCopyError(null);
     setNewlyCreatedToken(null);
     setCopied(false);
   }
 
+  // کلید تا ۱۰ دقیقه نمایش داده می‌شود و سپس خودکار پاک می‌شود. تغییر تب مرورگر آن را پاک نمی‌کند.
   useEffect(() => {
     if (!newlyCreatedToken) return;
     const clear = () => handleDismissRevealedToken();
-    const onVisibility = () => {
-      if (document.hidden) clear();
-    };
+    const startedAt = Date.now();
     window.addEventListener("beforeunload", clear);
-    document.addEventListener("visibilitychange", onVisibility);
-    const timer = setTimeout(clear, 60_000);
+    const tick = setInterval(() => {
+      const left = REVEAL_TTL_SECONDS - Math.floor((Date.now() - startedAt) / 1000);
+      if (left <= 0) {
+        clear();
+        return;
+      }
+      setRevealSecondsLeft(left);
+    }, 1000);
     return () => {
       window.removeEventListener("beforeunload", clear);
-      document.removeEventListener("visibilitychange", onVisibility);
-      clearTimeout(timer);
+      clearInterval(tick);
     };
   }, [newlyCreatedToken]);
 
@@ -249,7 +269,7 @@ export default function ApiTokensPage() {
           }
         />
 
-        {error && <ErrorNotice error={error} />}
+        {error && <ErrorNotice title="خطا" message={error} />}
 
         {/* جعبه هشدار امنیتی نمایش یک‌باره کلید تازه ساخته‌شده */}
         {newlyCreatedToken && (
@@ -266,12 +286,13 @@ export default function ApiTokensPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
+              {copyError && <ErrorNotice title="کپی انجام نشد" message={copyError} />}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <code
-                  className="flex h-10 flex-1 items-center rounded-md border border-input bg-background px-3 font-mono text-sm text-start direction-ltr"
+                  className="flex min-h-10 flex-1 items-center break-all select-all rounded-md border border-input bg-background px-3 py-2 font-mono text-sm text-start direction-ltr"
                   aria-label="کلید ایجاد شده"
                 >
-                  {`••••••${newlyCreatedToken.token.slice(-4)}`}
+                  {manualToken ?? `••••••${newlyCreatedToken.token.slice(-4)}`}
                 </code>
                 <Button
                   type="button"
@@ -292,6 +313,11 @@ export default function ApiTokensPage() {
                   )}
                 </Button>
               </div>
+
+              <p className="text-xs text-muted-foreground" aria-live="off">
+                زمان باقی‌مانده تا پاک‌شدن خودکار کلید: {formatNumber(Math.floor(revealSecondsLeft / 60))} دقیقه و{" "}
+                {formatNumber(revealSecondsLeft % 60)} ثانیه
+              </p>
 
               <div className="flex justify-end pt-2">
                 <Button
@@ -318,7 +344,7 @@ export default function ApiTokensPage() {
             </CardHeader>
             <CardContent>
               <form onSubmit={handleCreateToken} className="flex flex-col gap-5">
-                {createError && <ErrorNotice error={createError} />}
+                {createError && <ErrorNotice title="خطا در ساخت کلید" message={createError} />}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-1.5">
