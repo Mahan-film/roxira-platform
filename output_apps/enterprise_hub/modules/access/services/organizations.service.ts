@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { AuthRepository } from '../../auth/repositories/auth.repository';
 import { TenantsService } from '../../tenants/services/tenants.service';
+import { TenantProvisioningService } from '../../tenants/services/tenant-provisioning.service';
 import { TenantsRepository } from '../../tenants/repositories/tenants.repository';
 import { AccessContext } from '../access-context';
 import { SystemRole } from '../catalogue';
@@ -24,6 +25,8 @@ export class OrganizationsService {
     private readonly entitlements: EntitlementsService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    /** Optional so existing unit tests build the service unchanged. */
+    @Optional() private readonly provisioning?: TenantProvisioningService,
   ) {}
 
   listMine(userId: string): Promise<MembershipWithTenant[]> {
@@ -39,6 +42,7 @@ export class OrganizationsService {
     const tenant = await this.tenantsService.create(name);
     await this.memberships.create({ tenantId: tenant.id, userId, roleKey: SystemRole.OWNER, status: 'ACTIVE' });
     await this.entitlements.grantDefaults(tenant.id);
+    await this.provisioning?.run(tenant.id);
     const user = await this.users.findById(userId, { callerUserId: userId });
     if (user && !user.tenantId) {
       user.tenantId = tenant.id;

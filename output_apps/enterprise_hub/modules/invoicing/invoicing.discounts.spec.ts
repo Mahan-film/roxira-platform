@@ -41,15 +41,17 @@ class MemoryRepo {
 const build = () => {
   const repo = new MemoryRepo();
   const service = new InvoicingService(
-    repo as unknown as InvoicingRepository,
-    { getRate: () => 1, round: (v: number) => v } as unknown as CurrencyService,
-    undefined,
-    undefined,
-    { findDefaultVatRate: async () => 0.1 } as unknown as TenantsRepository,
-    undefined,
-    undefined,
-    fixtureVatRates(),
-  );
+      repo as unknown as InvoicingRepository,
+      { getRate: () => 1, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      { findDefaultVatRate: async () => 0.1 } as unknown as TenantsRepository,
+      undefined,
+      undefined,
+      fixtureVatRates(),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
   return { service, repo };
 };
 

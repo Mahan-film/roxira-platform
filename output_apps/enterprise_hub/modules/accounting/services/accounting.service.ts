@@ -31,9 +31,9 @@ import {
   NormalisedCurrency,
   normalizeCurrency,
 } from '../../currency/normaliser/currency-normaliser';
+import { chartTemplateRows } from './chart-template.service';
 import { CurrencyService } from '../../currency/services/currency.service';
 import {
-  DEFAULT_CHART_OF_ACCOUNTS,
   FX_SCALE,
 } from '../constants/accounting.constants';
 import {
@@ -446,6 +446,9 @@ export class AccountingService {
    *
    * جایگزین بذرگذاری سراسری قبلی در Migration شده است تا هر سازمان دفتر کل
    * مستقل خود را داشته باشد؛ هیچ ردیفی برای سازمان دیگر ساخته نمی‌شود.
+   *
+   * Seeds the default 4-level template (same rows as chart-template apply) so a company that
+   * missed the sign-up seed converges to the same chart; companies with accounts are untouched.
    */
   private async ensureDefaultAccounts(
     tenantId: string,
@@ -457,13 +460,7 @@ export class AccountingService {
     }
     await this.accountingRepository.insertMissingAccounts(
       tenantId,
-      DEFAULT_CHART_OF_ACCOUNTS.map((account) => ({
-        code: account.code,
-        name: account.name,
-        accountType: account.accountType,
-        currency: Currency.IRR,
-        balance: '0',
-      })),
+      chartTemplateRows(),
       manager,
     );
   }
@@ -720,6 +717,51 @@ export class AccountingService {
     manager: EntityManager,
   ): Promise<JournalEntryResponseDto> {
     return this.postEntry(tenantId, dto, { entryType }, manager);
+  }
+
+  /**
+   * Persists an imported opening voucher inside an existing transaction (`manager`),
+   * routing through `AccountingRepository.persistJournalEntry` so the shared ledger
+   * advisory lock, period-lock / closed-fiscal-year assert, and atomic balance updates
+   * cannot be bypassed.
+   */
+  async persistImportedOpeningEntry(
+    tenantId: string,
+    header: {
+      entryNumber: string;
+      date: Date;
+      description: string;
+      status: JournalEntryStatus;
+      entryType?: JournalEntryType;
+      idempotencyKey?: string | null;
+      idempotencyFingerprint?: string | null;
+    },
+    lineInputs: JournalLineInput[],
+    manager: EntityManager,
+  ): Promise<JournalEntryEntity> {
+    try {
+      return await this.accountingRepository.persistJournalEntry(
+        tenantId,
+        header,
+        lineInputs,
+        manager,
+      );
+    } catch (error) {
+      if (error instanceof LockedPeriodError) {
+        throw new PeriodLockedException(this.lockedPeriodMessage(error.date));
+      }
+      if (error instanceof DuplicateEntryNumberError) {
+        throw new ConflictException(
+          `سندی با شماره ${header.entryNumber} قبلاً ثبت شده است.`,
+        );
+      }
+      if (error instanceof IdempotentReplayError) {
+        throw new ConflictException(
+          `کلید یکتایی ${header.idempotencyKey ?? ''} قبلاً برای سند دیگری ثبت شده است.`,
+        );
+      }
+      throw error;
+    }
   }
 
   /** Exact check in integer minor units: debit equals credit and the total is above zero. */
