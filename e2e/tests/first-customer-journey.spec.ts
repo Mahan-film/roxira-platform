@@ -259,8 +259,11 @@ test.describe('T354 · First-customer journey through the UI', () => {
     await expect(logoutBtn).toBeVisible({ timeout: 15_000 });
     await logoutBtn.click();
 
-    // Verify redirect away from /app
-    await page.waitForURL((url) => !url.pathname.startsWith('/app'), { timeout: 20_000 });
+    // Logout clears the session in place: the /app shell (EnterpriseRouteGuard) swaps the content for a
+    // sign-in prompt and the URL stays on /app. There is no redirect, so assert what logout must guarantee:
+    // the session is gone and no app content is reachable without signing in again.
+    await expect(page.getByText('برای دسترسی به این بخش ابتدا وارد شوید.')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('button', { name: 'خروج از حساب' })).toHaveCount(0);
     const clearedSession = await page.evaluate((key) => window.localStorage.getItem(key), SESSION_KEY);
     expect(clearedSession, 'session cleared from localStorage after logout').toBeFalsy();
   });

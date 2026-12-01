@@ -811,7 +811,7 @@ jobs:
     needs: [pick-runner, changes]
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.e2e == 'true'
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.docker || '"ubuntu-latest"') }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     services:
       postgres:
         image: ${{ needs.pick-runner.outputs.image_registry || vars.CI_IMAGE_REGISTRY || 'mirror.gcr.io/library' }}/postgres:17
@@ -927,6 +927,35 @@ jobs:
           APP_E2E_SESSION_FILE_ACCOUNTANT: ${{ runner.temp }}/session.m1-accountant.json
           CI: "true"
         run: npx playwright test m1-shop-month m1-accountant-day --project=chromium --reporter=list,html
+      - name: Mint fresh tenants for the extra acceptance specs (#1473)
+        # onboarding needs a company that has never opened the dashboard; the import and voucher specs
+        # get their own tenant so they never touch the two M1 tenants above.
+        working-directory: output_apps/enterprise_hub
+        run: |
+          NODE_PATH="$PWD/node_modules" node ../../scripts/ci/mint_e2e_session.js "$RUNNER_TEMP/session.onboarding.json"
+          NODE_PATH="$PWD/node_modules" node ../../scripts/ci/mint_e2e_session.js "$RUNNER_TEMP/session.app.json"
+      - name: Run onboarding and first-customer-journey specs (#1473)
+        # Same stack and tests/ config as the M1 gate. first-customer-journey signs up its own tenant
+        # through /signup and reads APP_E2E_BASE_URL, not E2E_BASE_URL.
+        working-directory: e2e
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.environment == 'self-hosted' && (vars.CI_BOX_PLAYWRIGHT_PATH || '/srv/data/ci-jit/ms-playwright') || '' }}
+          E2E_BASE_URL: http://127.0.0.1:3001
+          APP_E2E_BASE_URL: http://127.0.0.1:3001
+          APP_E2E_SESSION_FILE_M1: ${{ runner.temp }}/session.onboarding.json
+          CI: "true"
+        run: npx playwright test tests/onboarding.spec.ts tests/first-customer-journey.spec.ts --project=chromium --reporter=list,html
+      - name: Run import-formats and voucher-actions specs (#1473)
+        # These live in e2e/app and need playwright.app.config.ts (testDir ./app, workers 1, chromium+webkit).
+        # Chromium only here: CI installs chromium only.
+        working-directory: e2e
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.environment == 'self-hosted' && (vars.CI_BOX_PLAYWRIGHT_PATH || '/srv/data/ci-jit/ms-playwright') || '' }}
+          APP_E2E_BASE_URL: http://127.0.0.1:3001
+          APP_E2E_SESSION_FILE: ${{ runner.temp }}/session.app.json
+          CI: "true"
+          PLAYWRIGHT_HTML_OUTPUT_DIR: app-report
+        run: npx playwright test -c playwright.app.config.ts app/08-import-formats.spec.ts app/13-voucher-actions.spec.ts --project=chromium --reporter=list,html
       - name: Upload report and service logs
         if: always()
         continue-on-error: true
@@ -935,6 +964,7 @@ jobs:
           name: m1-gate-report
           path: |
             e2e/playwright-report
+            e2e/app-report
             ${{ runner.temp }}/backend.log
             ${{ runner.temp }}/frontend.log
           if-no-files-found: ignore
