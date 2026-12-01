@@ -18,7 +18,7 @@ services:
       - roxira_mesh
 
   twenty_redis:
-    image: redis:7.4.11-alpine
+    image: valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
     container_name: roxira_twenty_redis
     restart: always
     mem_limit: 256m
@@ -26,7 +26,7 @@ services:
     pids_limit: 128
     security_opt:
       - no-new-privileges:true
-    command: redis-server --appendonly yes
+    command: valkey-server --appendonly yes --maxmemory 192mb --maxmemory-policy noeviction
     volumes:
       - /opt/roxira_platform/twenty_data/redis:/data
     networks:
@@ -45,6 +45,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      - NODE_OPTIONS=--max-old-space-size=1400
       - PORT=3002
       - PG_DATABASE_URL=postgres://twenty:${TWENTY_DB_PASSWORD:?set TWENTY_DB_PASSWORD in .env}@twenty_db:5432/default
       - REDIS_URL=redis://twenty_redis:6379
