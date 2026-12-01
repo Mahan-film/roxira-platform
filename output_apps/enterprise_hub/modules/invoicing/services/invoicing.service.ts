@@ -14,6 +14,7 @@ import { AccountType } from '../../accounting/enums/accounting.enum';
 import { fromMinor } from '../../accounting/money';
 import { PeriodLockedException } from '../../accounting/exceptions/ledger.exceptions';
 import { AccountingService } from '../../accounting/services/accounting.service';
+import { CountryPackCls } from '../../country_packs/country-pack.context';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
 import { PipelineStage } from '../../crm/enums/crm.enums';
 import { invoiceRuleFor } from '../country/invoice-country-rules';
@@ -232,7 +233,7 @@ export class InvoicingService {
     if (!Number.isFinite(value) || value < 0) {
       throw new BadRequestException('نرخ مالیات ارزش افزوده نامعتبر است.');
     }
-    const rate = value > 1 ? value / 100 : value;
+    const rate = value >= 1 ? value / 100 : value;
     if (rate > 1) {
       throw new BadRequestException('نرخ مالیات ارزش افزوده نمی‌تواند بیش از ۱۰۰٪ باشد.');
     }
@@ -243,8 +244,10 @@ export class InvoicingService {
     if (!Number.isFinite(value) || value < 0) {
       throw new BadRequestException('نرخ مالیات ارزش افزوده نامعتبر است.');
     }
-    let rate = value > 1 ? value / 100 : value;
-    if (rate > 1) rate = 1;
+    const rate = value >= 1 ? value / 100 : value;
+    if (rate > 1) {
+      throw new BadRequestException('نرخ مالیات ارزش افزوده نمی‌تواند بیش از ۱۰۰٪ باشد.');
+    }
     // Six decimals: the same precision the statutory store accepts for rates (statutory-catalogue RATE).
     return Math.round((rate + Number.EPSILON) * 1_000_000) / 1_000_000;
   }
@@ -265,11 +268,20 @@ export class InvoicingService {
     return currency === Currency.IRR || currency === Currency.IRT;
   }
 
-  /** حوزه قضایی پیش‌فرض بر مبنای ارز: IRR/IRT داخلی، سایر ارزها بین‌المللی. */
-  private defaultJurisdiction(currency: Currency): InvoiceJurisdiction {
-    return this.isIranianCurrency(currency)
-      ? InvoiceJurisdiction.IR
-      : InvoiceJurisdiction.INTL;
+  /**
+   * حوزه قضایی پیش‌فرض از بسته کشور مستأجر (نه از ارز صورتحساب).
+   * CountryPackCls is AsyncLocalStorage-scoped per request; countryOf() reads the
+   * root `tenants` row by primary key via TenantsRepository.findById(tenantId).
+   */
+  private async defaultJurisdiction(tenantId: string): Promise<InvoiceJurisdiction> {
+    const country = (
+      CountryPackCls.current()?.country ??
+      (await this.countryOf(tenantId)) ??
+      'IR'
+    )
+      .trim()
+      .toUpperCase();
+    return country === 'IR' ? InvoiceJurisdiction.IR : InvoiceJurisdiction.INTL;
   }
 
   /**
@@ -710,7 +722,7 @@ export class InvoicingService {
 
     const currency = source.currency ?? Currency.IRR;
     const jurisdiction =
-      source.jurisdiction ?? this.defaultJurisdiction(currency);
+      source.jurisdiction ?? (await this.defaultJurisdiction(tenantId));
     // A new invoice is dated today: issued now, or a draft that takes today's rate.
     const defaultVatRate = await this.defaultVatRateForJurisdiction(
       tenantId,
@@ -1056,7 +1068,7 @@ export class InvoicingService {
     >,
   ): Promise<{ items: InvoiceItem[]; totals: InvoiceTotals; currency: Currency }> {
     const currency = source.currency ?? Currency.IRR;
-    const jurisdiction = source.jurisdiction ?? this.defaultJurisdiction(currency);
+    const jurisdiction = source.jurisdiction ?? (await this.defaultJurisdiction(tenantId));
     const defaultVatRate = await this.defaultVatRateForJurisdiction(
       tenantId,
       jurisdiction,
@@ -1296,8 +1308,6 @@ export class InvoicingService {
 
     if (dto.jurisdiction !== undefined) {
       entity.jurisdiction = dto.jurisdiction;
-    } else if (currencyChanged) {
-      entity.jurisdiction = this.defaultJurisdiction(entity.currency);
     }
 
     if (currencyChanged || dto.fxRate !== undefined) {
