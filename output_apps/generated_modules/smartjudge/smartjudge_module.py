@@ -2485,7 +2485,7 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
         if gate_decision.should_abstain:
             return _consult_body(
                 conv_id=conv_id or str(uuid.uuid4()),
-                reply=_chat_safety.to_latin_digits(gate_decision.message or "اطلاعات حقوقی معتبر برای پاسخ قطعی یافت نشد."),
+                reply=_chat_safety.to_latin_digits(gate_decision.message or "برای پاسخ قابل‌اتکا به این پرسش، اطلاعات حقوقی معتبر کافی پیدا نکردم؛ اگر جزئیات بیشتری بدهید دوباره بررسی می‌کنم."),
                 prob=None,
                 draft=None,
                 laws=[],
