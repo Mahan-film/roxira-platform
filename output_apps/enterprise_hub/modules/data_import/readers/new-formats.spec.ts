@@ -5,6 +5,8 @@ import { detectFormat, readFormat } from './format-registry';
 import { ReaderError } from './reader.types';
 import { iterateRows } from '../analysis/package-analysis';
 import { ParsedPackage } from '../parsers/package-source.types';
+import { detectPackageKind } from '../services/package-store.service';
+import { parseNumber } from '../normaliser/normalise';
 
 const FIX = path.join(__dirname, '..', '__fixtures__', 'formats');
 const load = (name: string): Buffer => fs.readFileSync(path.join(FIX, name));
@@ -89,16 +91,20 @@ describe('DATEV EXTF reader', () => {
   it('is detected by the EXTF header, not by the extension', () => {
     expect(detectFormat(load('datev-buchungsstapel.csv'), 'a.csv').id).toBe('datev');
     expect(detectFormat(load('datev-buchungsstapel.csv'), 'a.txt').id).toBe('datev');
+    expect(detectFormat(datevCp1252(), 'a.csv').id).toBe('datev');
   });
 
-  it('uses row 2 as the header and decodes Windows-1252 umlauts', async () => {
-    const pkg = await readFormat(load('datev-buchungsstapel.csv'), 'EXTF_Buchungsstapel.csv');
+  // The committed fixture is UTF-8 (BOM); DATEV itself writes Windows-1252, so build that variant here.
+  const datevCp1252 = (): Buffer => Buffer.from(load('datev-buchungsstapel.csv').toString('utf8').replace('\uFEFF', ''), 'latin1');
+
+  it.each([['UTF-8 BOM', () => load('datev-buchungsstapel.csv')], ['Windows-1252', datevCp1252]])('uses row 2 as the header and decodes umlauts (%s)', async (_label, make) => {
+    const pkg = await readFormat(make(), 'EXTF_Buchungsstapel.csv');
     expect(pkg.formatId).toBe('datev');
     expect(pkg.tables[0].name).toBe('Buchungsstapel');
     const rows = rowsOf(pkg);
     expect(rows).toHaveLength(3);
     expect(pkg.tables[0].columns[0].name).toBe('Umsatz (ohne Soll/Haben-Kz)');
-    expect(rows[0]['Umsatz (ohne Soll/Haben-Kz)']).toBe('1190,00');
+    expect(rows[0]['Umsatz (ohne Soll/Haben-Kz)']).toBe('1190.00');
     expect(rows[0].Buchungstext).toBe('Büroartikel Müller');
     expect(rows[1].Buchungstext).toBe('Straße & Größe');
   });
@@ -162,5 +168,64 @@ describe('SQL dumps with hostile content are read as text only', () => {
     const pkg = await readFormat(Buffer.from(sql), 'x.sql');
     expect(pkg.formatId).toBe('sql-mssql');
     expect(rowsOf(pkg)).toHaveLength(1);
+  });
+});
+
+describe('new readers: caps and fuzz-ish robustness', () => {
+  const OLD = process.env.IMPORT_MAX_ROWS;
+  afterEach(() => {
+    if (OLD === undefined) delete process.env.IMPORT_MAX_ROWS;
+    else process.env.IMPORT_MAX_ROWS = OLD;
+  });
+
+  it('row cap is enforced by every new reader', async () => {
+    process.env.IMPORT_MAX_ROWS = '3';
+    const mdRows = Array.from({ length: 20 }, (_, i) => '| ' + i + ' | x |').join('\n');
+    await expect(readFormat(Buffer.from('| a | b |\n|---|---|\n' + mdRows + '\n'), 'a.md')).rejects.toBeInstanceOf(ReaderError);
+    const trs = Array.from({ length: 20 }, (_, i) => '<w:tr><w:tc><w:p><w:r><w:t>' + i + '</w:t></w:r></w:p></w:tc></w:tr>').join('');
+    await expect(readFormat(docxWith('<w:document ' + W + '><w:body><w:tbl>' + trs + '</w:tbl></w:body></w:document>'), 'a.docx')).rejects.toBeInstanceOf(ReaderError);
+    const dv = '"EXTF";700;21;"Buchungsstapel";13;20240131093000000;;"RE";"";"";1;2;20240101;4\n' + 'A;B\n' + Array.from({ length: 20 }, (_, i) => i + ';x').join('\n') + '\n';
+    await expect(readFormat(Buffer.from(dv), 'a.csv')).rejects.toBeInstanceOf(Error);
+  });
+
+  it('truncated and byte-flipped inputs either read or fail with a ReaderError', async () => {
+    const files = ['tables.docx', 'journal.md', 'datev-buchungsstapel.csv'];
+    let seed = 12345;
+    const rand = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    for (const file of files) {
+      const original = load(file);
+      for (let round = 0; round < 40; round += 1) {
+        const copy = Buffer.from(original);
+        if (round % 2 === 0) {
+          copy[rand(copy.length)] = rand(256);
+          copy[rand(copy.length)] = rand(256);
+        }
+        const input = round % 4 === 1 ? copy.subarray(0, rand(copy.length)) : copy;
+        try {
+          await readFormat(input, file);
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          expect((error as Error).message.length).toBeGreaterThan(0);
+          expect((error as Error).name).not.toBe('TypeError');
+          expect((error as Error).name).not.toBe('RangeError');
+        }
+      }
+    }
+  });
+});
+
+describe('DATEV amounts survive the shared number parser', () => {
+  it('1190,00 reads as 1190, not 119000', async () => {
+    const pkg = await readFormat(load('datev-buchungsstapel.csv'), 'a.csv');
+    expect(parseNumber(String(rowsOf(pkg)[0]['Umsatz (ohne Soll/Haben-Kz)']))).toBe(1190);
+  });
+});
+
+describe('the package upload gate accepts the new formats', () => {
+  it.each([['tables.docx', 'docx'], ['journal.md', 'markdown'], ['datev-buchungsstapel.csv', 'datev']])('%s is detected as %s', (file, id) => {
+    expect(detectPackageKind(file, load(file))).toBe(id);
   });
 });

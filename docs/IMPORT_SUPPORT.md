@@ -18,7 +18,7 @@
 | OpenDocument ODS | `.ods` | ✅ پشتیبانی کامل | همهٔ برگه‌ها؛ تکرار سطر/ستون انفجاری رد می‌شود. | `formats/journal.ods` |
 | جدول‌های Word (DOCX) | `.docx` | ✅ پشتیبانی کامل | هر جدول Word یک جدول ورود است؛ سلول‌های ادغام‌شده خالی می‌مانند، متن بیرون از جدول و جدول تودرتو خوانده نمی‌شود. ماکرو و شیء جاسازی‌شده هرگز باز نمی‌شود. | `formats/tables.docx` |
 | جدول Markdown | `.md` `.markdown` `.txt` | ✅ پشتیبانی کامل | جدول‌های pipe (GFM) با سطر خط‌تیره؛ عنوان بالای هر جدول نام آن می‌شود. | `formats/journal.md` |
-| DATEV EXTF (Buchungsstapel، حساب‌ها، اشخاص) | `.csv` | ✅ پشتیبانی کامل | سطر اول فراداده، سطر دوم نام ستون‌ها؛ Windows-1252 یا UTF-8. مبلغ‌ها با ممیز اعشاری و تاریخ‌ها به‌صورت متن می‌مانند و در نگاشت بررسی می‌شوند. | `formats/datev-buchungsstapel.csv` |
+| DATEV EXTF (Buchungsstapel، حساب‌ها، اشخاص) | `.csv` | 🟡 با محدودیت | سطر اول فراداده، سطر دوم نام ستون‌ها؛ Windows-1252 یا UTF-8؛ ممیز اعشاری مبلغ به نقطه تبدیل می‌شود. محدودیت: نشانگر S/H با حساب و حساب مقابل به سطر سند تراز تبدیل نمی‌شود و تاریخ ddmm سال ندارد؛ هر دو باید در نگاشت و بازبینی تعیین شوند. | `formats/datev-buchungsstapel.csv` |
 | DBF (dBase / FoxPro / Clipper) | `.dbf` | ✅ پشتیبانی کامل | فایل memo (.dbt/.fpt) خوانده نمی‌شود. Iran System رد می‌شود. | `formats/journal.dbf` |
 | دیتابیس SQLite | `.sqlite` `.db` | ✅ پشتیبانی کامل | فقط خواندن جدول‌ها. | `erp_multicurrency_small.sqlite` |
 | دامپ SQL با دیالکت SQLite | `.sql` | 🟡 با محدودیت | فهرست مجاز دستورها + اجرا در ورکر جداشده با timeout/سقف حافظه (PR 906)؛ بر خلاف MySQL/PostgreSQL، این مسیر اجرا می‌کند. | `formats/sqlite-dump.sql.txt` |
