@@ -13,6 +13,10 @@ MODULE = (
     pathlib.Path(__file__).resolve().parents[1]
     / "output_apps/generated_modules/smartjudge/smartjudge_module.py"
 )
+VERIFIER_MODULE = (
+    pathlib.Path(__file__).resolve().parents[1]
+    / "output_apps/generated_modules/smartjudge/verification/citation_verifier.py"
+)
 
 REQUIRED = {
     "_build_law_alias_index",
@@ -26,13 +30,26 @@ REQUIRED = {
 }
 
 
-def _top_level_definitions() -> set:
-    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+def _defs_in(path: pathlib.Path) -> set:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     return {
         node.name
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
+
+
+def _top_level_definitions() -> set:
+    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+    names = _defs_in(MODULE)
+    verifier_defs = _defs_in(VERIFIER_MODULE)
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("citation_verifier"):
+            for alias in node.names:
+                local_name = alias.asname or alias.name
+                if alias.name in verifier_defs:
+                    names.add(local_name)
+    return names
 
 
 def test_citation_guard_definitions_exist():
