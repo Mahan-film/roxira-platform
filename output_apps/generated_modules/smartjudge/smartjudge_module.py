@@ -2469,12 +2469,7 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
     # Abstention gate (R6 Decision 3): low score / no grounding, version conflict, out of scope, false premise, or missing as-of
     if not review_mode and not case_records:
         all_chunks = list(laws) + list(precedents)
-        chunk_scores = [
-            float(c.get("rerank_score") if c.get("rerank_score") is not None else c.get("score"))
-            for c in all_chunks
-            if isinstance(c, dict) and (c.get("rerank_score") is not None or c.get("score") is not None)
-        ]
-        top_rerank_score = max(chunk_scores) if chunk_scores else None
+        top_rerank_score = _abstention_gate.top_gate_confidence(all_chunks)
         gate_decision = _abstention_gate.evaluate_abstention_gate(
             user_text,
             retrieved_chunks=all_chunks,
@@ -5640,7 +5635,7 @@ def _resolve_citation_collection(environ=None) -> str:
 CITATION_QDRANT_COLLECTION = _resolve_citation_collection()
 CITATION_MISMATCH_FLAG = "[فاقد تطابق رسمی]"
 CITATION_GUARD_QDRANT_ENABLED = os.environ.get("ROXIRA_CITATION_GUARD_QDRANT", "1") != "0"
-CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "1.5"))
+CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "3.0"))
 # پالایش قوانین منسوخ: هنگام پرس‌وجو از iran_laws_bge_m3 پالایهٔ {"is_active": True}
 # به‌صورت پیشفرض اعمال می‌شود تا هرگز مادهٔ منسوخ در تولید پیش‌نویس استناد نشود.
 CITATION_QDRANT_ACTIVE_ONLY = os.environ.get("ROXIRA_CITATION_QDRANT_ACTIVE_ONLY", "1") != "0"

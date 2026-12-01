@@ -49,9 +49,14 @@ def normalize_text(text: Any) -> str:
     return s
 
 
+# (suffix, minimum length of the remaining stem). "خواهی" is long, so the stem must stay a
+# real word ("تجدیدنظرخواهی" -> "تجدیدنظر") and "دادخواهی" is left alone.
+_SUFFIXES: Tuple[Tuple[str, int], ...] = (("های", 3), ("خواهی", 4), ("ها", 3), ("ات", 3), ("ان", 3))
+
+
 def _stem(token: str) -> str:
-    for suffix in ("های", "ها", "ان"):
-        if len(token) > len(suffix) + 2 and token.endswith(suffix):
+    for suffix, min_stem in _SUFFIXES:
+        if token.endswith(suffix) and len(token) - len(suffix) >= min_stem:
             return token[: -len(suffix)]
     return token
 
