@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { toMinor } from '../../accounting/money';
+import { fromMinor, toMinor } from '../../accounting/money';
 import { AccountingService } from '../../accounting/services/accounting.service';
 import { Currency } from '../../currency/enums/currency.enum';
 import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
@@ -16,7 +16,7 @@ import {
   STOCK_INVENTORY_ACCOUNT,
   StockAccountSpec,
 } from '../constants/stock-accounts';
-import { MONEY_SCALE } from '../constants/inventory.constants';
+import { MONEY_SCALE, QUANTITY_SCALE } from '../constants/inventory.constants';
 import {
   CreateAdjustmentDto,
   CreateDeliveryDto,
@@ -176,8 +176,20 @@ export class StockDocumentsService {
           { sku, quantity, fromWarehouseId: dto.fromWarehouseId, toWarehouseId: dto.toWarehouseId },
           manager,
         );
-        const value = this.money(moved.reduce((sum, layer) => sum + layer.quantity * layer.unitCost, 0));
-        lines.push({ itemId: null, sku, quantity, unitCost: this.money(value / quantity), value, batchNumber: null });
+        const qtyFactorNum = 10 ** QUANTITY_SCALE;
+        const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
+        let valueMinor = 0n;
+        for (const layer of moved) {
+          const qtyH = BigInt(Math.round(layer.quantity * qtyFactorNum));
+          valueMinor += (qtyH * toMinor(layer.unitCost)) / qtyFactorBig;
+        }
+        const totalQtyH = BigInt(Math.round(quantity * qtyFactorNum));
+        const unitCostMinor = totalQtyH > 0n
+          ? (valueMinor * qtyFactorBig + totalQtyH / 2n) / totalQtyH
+          : 0n;
+        const value = fromMinor(valueMinor) as number;
+        const unitCost = fromMinor(unitCostMinor) as number;
+        lines.push({ itemId: null, sku, quantity, unitCost, value, batchNumber: null });
       }
       return this.save(tenantId, userId, manager, {
         docNumber,
