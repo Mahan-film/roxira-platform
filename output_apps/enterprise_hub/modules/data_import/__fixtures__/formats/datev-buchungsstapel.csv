@@ -1,0 +1,5 @@
+"EXTF";700;21;"Buchungsstapel";13;20240131093000000;;"RE";"";"";29098;55003;20240101;4;20240101;20240131;"Testbuchungen";"";1;0;0;"EUR";;"";;;"03";;;"";""
+Umsatz (ohne Soll/Haben-Kz);Soll/Haben-Kennzeichen;WKZ Umsatz;Konto;Gegenkonto (ohne BU-Schlüssel);BU-Schlüssel;Belegdatum;Belegfeld 1;Buchungstext
+"1190,00";"S";"EUR";8400;10000;"";1501;"RE-001";"Büroartikel Müller"
+"250,50";"H";"EUR";1200;4980;"";2501;"ER-002";"Straße & Größe"
+"99,99";"S";"EUR";1576;1200;"9";3101;"ER-003";"Vorsteuer"
