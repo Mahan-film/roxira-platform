@@ -10,6 +10,7 @@ import { CommandPalette } from "@/components/app/command-palette";
 import { OrgOnboarding } from "@/components/app/org-onboarding";
 import { OrgSwitcher } from "@/components/app/org-switcher";
 import { DropOverlay } from "@/components/app/drop-overlay";
+import { FinanceAssistantFab } from "@/components/app/finance-assistant-fab";
 import { ImportHandoffProvider } from "@/components/app/import-handoff";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ClientErrorReporter } from "@/components/observability/client-error-reporter";
@@ -355,6 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:py-8">
               <ShellContent pathname={pathname}>{children}</ShellContent>
             </main>
+            <FinanceAssistantFab pathname={pathname} />
           </div>
 
           {drawerOpen && (

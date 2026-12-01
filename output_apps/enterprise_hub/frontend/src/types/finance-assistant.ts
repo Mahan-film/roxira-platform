@@ -1,0 +1,66 @@
+/** Contract of /enterprise-hub/assistant/finance/* (FinanceChatDto / FinanceChatResponseDto). */
+
+import type { AssistantHistoryMessage, AssistantToolCall } from "@/types/assistant";
+
+export type FinanceLanguage = "fa" | "de" | "en";
+export type FinanceDirection = "rtl" | "ltr";
+
+export interface FinanceContext {
+  enabled: boolean;
+  language: FinanceLanguage;
+  direction: FinanceDirection;
+  /** ISO 4217 code of the ledger currency of the country pack. */
+  currency: string;
+  /** BCP 47 tag used for Intl number and date formatting. */
+  numberLocale: string;
+  voiceMaxBytes: number;
+  voiceMaxSeconds: number;
+}
+
+export interface FinanceChatRequest {
+  message: string;
+  history?: AssistantHistoryMessage[];
+  language?: FinanceLanguage;
+}
+
+export type FinanceCell = string | number | null;
+
+export interface FinanceTableColumn {
+  key: string;
+  label: string;
+  kind: "text" | "money" | "int" | "rate";
+}
+
+export interface FinanceTable {
+  tool: string;
+  columns: FinanceTableColumn[];
+  rows: Array<Record<string, FinanceCell>>;
+  currency: string;
+}
+
+/** Period, data date and currency of one tool result. */
+export interface FinanceMeta {
+  tool: string;
+  period: { from: string; to: string; label: string } | null;
+  asOf: string;
+  currency: string;
+  note?: string;
+}
+
+export interface FinanceChatResponse {
+  answer: string;
+  toolCalls: AssistantToolCall[];
+  model: string | null;
+  abstained: boolean;
+  unverifiedNumbers: string[];
+  language: FinanceLanguage;
+  direction: FinanceDirection;
+  currency: string;
+  numberLocale: string;
+  tables: FinanceTable[];
+  meta: FinanceMeta[];
+}
+
+export interface FinanceTranscribeResponse {
+  text: string;
+}
