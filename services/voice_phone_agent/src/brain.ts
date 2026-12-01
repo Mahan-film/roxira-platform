@@ -8,6 +8,8 @@ export interface Turn { role: 'user' | 'assistant'; content: string }
 export interface JudgeInfo {
   /** true: an answer that cites no source at all (see noSourceAnswer). */
   noSource: boolean;
+  /** The `done` event body (set when the stream ends normally); the phone health check reads tier and upsell from it. */
+  done?: Record<string, unknown>;
 }
 
 const SOURCE_KEYS = ['statutory_basis', 'unified_precedents', 'judicial_practice', 'regulations'];
@@ -33,10 +35,35 @@ export class JudgeError extends Error {
   constructor(public status: number, msg: string) { super(msg); }
 }
 
+/** True when a spoken piece closes a sentence (. ! ? ؟). Clause pieces (ending in ، ؛ :) do not. */
+export function endsSentence(piece: string): boolean {
+  const m = /([.!?؟۔]+)["\u00bb)\u201d]*\s*$/.exec(piece);
+  if (!m) return false;
+  const word = piece.slice(0, m.index).trim().split(/\s+/).at(-1) ?? '';
+  return !(m[1] === '.' && /^(?:\p{L}\.)*\p{L}$/u.test(word));
+}
+
+/**
+ * Caps what the caller hears: a phone answer is at most `max` sentences (0 = no cap). Counts sentence
+ * ends, not yielded pieces, because the splitter also flushes long clauses. Pieces after the cap are dropped.
+ */
+export class SentenceCap {
+  private ended = 0;
+  constructor(private readonly max: number) {}
+  /** true: speak this piece. */
+  take(piece: string): boolean {
+    if (this.max > 0 && this.ended >= this.max) return false;
+    if (endsSentence(piece)) this.ended++;
+    return true;
+  }
+}
+
 /**
  * Streams the Smart Judge answer (SSE: meta -> delta* -> done | error) and yields complete
  * sentences as soon as they are available, so TTS can start on sentence 1.
  * Voice mode = short spoken answers and client-held history (server keeps the last 6 turns).
+ * At most `cfg.phoneMaxSentences` sentences are yielded; if the first one is not there within
+ * `cfg.judgeFirstSentenceMs` the call ends with JudgeError 504 (the session then says errorText).
  */
 export async function* askJudge(
   message: string, history: Turn[], signal: AbortSignal, info?: JudgeInfo,
@@ -45,37 +72,60 @@ export async function* askJudge(
   if (cfg.judgeToken) headers.Authorization = `Bearer ${cfg.judgeToken}`;
   if (cfg.judgeGatewayKey) headers['X-Phone-Gateway-Key'] = cfg.judgeGatewayKey;
   const timeout = AbortSignal.timeout(cfg.judgeTimeoutMs);
-  const r = await fetchDirect(`${cfg.judgeBase}/chat/stream`, {
-    method: 'POST', headers, signal: AbortSignal.any([signal, timeout]),
-    body: JSON.stringify({ message, is_voice_mode: true, channel: 'voice', history: history.slice(-6) }),
-  });
-  if (!r.ok || !r.body) {
-    const t = await r.text().catch(() => '');
-    throw new JudgeError(r.status, t.slice(0, 300));
-  }
+  const deadline = new AbortController();
+  let firstTimer: NodeJS.Timeout | undefined = cfg.judgeFirstSentenceMs > 0
+    ? setTimeout(() => deadline.abort(), cfg.judgeFirstSentenceMs) : undefined;
+  const gotFirst = () => { if (firstTimer) { clearTimeout(firstTimer); firstTimer = undefined; } };
+  const cap = new SentenceCap(cfg.phoneMaxSentences);
+  try {
+    const r = await fetchDirect(`${cfg.judgeBase}/chat/stream`, {
+      method: 'POST', headers, signal: AbortSignal.any([signal, timeout, deadline.signal]),
+      body: JSON.stringify({ message, is_voice_mode: true, channel: 'voice', history: history.slice(-6) }),
+    });
+    if (!r.ok || !r.body) {
+      const t = await r.text().catch(() => '');
+      throw new JudgeError(r.status, t.slice(0, 300));
+    }
 
-  const splitter = new SentenceSplitter();
-  const dec = new TextDecoder();
-  let buf = '';
-  for await (const chunk of r.body) {
-    buf += dec.decode(chunk as Uint8Array, { stream: true });
-    let sep: number;
-    while ((sep = buf.indexOf('\n\n')) >= 0) {
-      const raw = buf.slice(0, sep);
-      buf = buf.slice(sep + 2);
-      const { event, data } = parseFrame(raw);
-      if (event === 'delta') {
-        for (const s of splitter.push(String(data?.content ?? ''))) yield s;
-      } else if (event === 'error') {
-        throw new JudgeError(500, String(data?.message ?? data?.code ?? 'stream error'));
-      } else if (event === 'done') {
-        if (info) info.noSource = noSourceAnswer(data);
-        for (const s of splitter.flush()) yield s;
-        return;
+    const splitter = new SentenceSplitter();
+    const dec = new TextDecoder();
+    let buf = '';
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk as Uint8Array, { stream: true });
+      let sep: number;
+      while ((sep = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        const { event, data } = parseFrame(raw);
+        if (event === 'delta') {
+          for (const s of splitter.push(String(data?.content ?? ''))) {
+            if (cap.take(s)) { gotFirst(); yield s; }
+          }
+        } else if (event === 'error') {
+          throw new JudgeError(500, String(data?.message ?? data?.code ?? 'stream error'));
+        } else if (event === 'done') {
+          if (info) {
+            info.noSource = noSourceAnswer(data);
+            if (data && typeof data === 'object') info.done = data as Record<string, unknown>;
+          }
+          for (const s of splitter.flush()) {
+            if (cap.take(s)) { gotFirst(); yield s; }
+          }
+          return;
+        }
       }
     }
+    for (const s of splitter.flush()) {
+      if (cap.take(s)) { gotFirst(); yield s; }
+    }
+  } catch (e) {
+    if (deadline.signal.aborted && !signal.aborted) {
+      throw new JudgeError(504, `no sentence within ${cfg.judgeFirstSentenceMs} ms`);
+    }
+    throw e;
+  } finally {
+    gotFirst();
   }
-  for (const s of splitter.flush()) yield s;
 }
 
 function parseFrame(raw: string): { event: string; data: any } {
@@ -155,8 +205,9 @@ export function clean(t: string): string {
   return t
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // markdown links
     .replace(/https?:\/\/\S+/g, '')
+    .replace(/\[[^\]]*(?:فاقد|ماده|تأییدنشده|تاییدنشده)[^\]]*\]/g, '') // server legal tags, not words to read
     .replace(/[*#_`>|~]/g, ' ')
-    .replace(/^\s*[-•]\s+/gm, '')
+    .replace(/^\s*(?:[-•]|\d{1,2}[.)])\s+/gm, '')
     .replace(/\s+/g, ' ')
     .trim();
 }

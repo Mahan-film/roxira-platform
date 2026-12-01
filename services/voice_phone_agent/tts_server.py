@@ -15,25 +15,22 @@ import re
 import sys
 from typing import Optional
 
-try:
-    from output_apps.generated_modules.smartjudge.persian_spoken_normaliser import (
-        StreamingClauseFlusher,
-        normalize_persian_speech,
-    )
-except ImportError:
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    try:
-        from output_apps.generated_modules.smartjudge.persian_spoken_normaliser import (
-            StreamingClauseFlusher,
-            normalize_persian_speech,
-        )
-    except ImportError:
-        def normalize_persian_speech(t: str) -> str:
-            return t
+def _identity(t: str) -> str:
+    return t
 
-        StreamingClauseFlusher = None
+
+# The agent copy on the phone box has no repo tree, so the normaliser ships next to this file
+# (persian_spoken_normaliser.py, identical to the smartjudge one; a test keeps them equal).
+# Repo-tree imports stay as a fallback for development.
+NORMALISER_LOADED = True
+try:
+    from persian_spoken_normaliser import normalize_persian_speech
+except ImportError:
+    try:
+        from output_apps.generated_modules.smartjudge.persian_spoken_normaliser import normalize_persian_speech
+    except ImportError:
+        normalize_persian_speech = _identity
+        NORMALISER_LOADED = False
 
 import edge_tts
 from aiohttp import web
@@ -43,9 +40,22 @@ PORT = int(os.environ.get("EDGE_TTS_PORT", "5055"))
 PITCH_RE = re.compile(r"^[+-]\d{1,2}Hz$")
 
 LOCAL_TTS_ENABLED = os.environ.get("LOCAL_TTS_ENABLED", "0").lower() in ("1", "true", "yes")
+# Numbers, Jalali dates and article numbers are spoken as words for every engine (edge-tts too), not only the local one.
+SPOKEN_NORMALISE = os.environ.get("SPOKEN_NORMALISE", "1").lower() in ("1", "true", "yes")
 SHERPA_TTS_MODEL = os.environ.get("SHERPA_TTS_MODEL", "/srv/data/phone/models/sherpa-fa/model.onnx")
 SHERPA_TTS_TOKENS = os.environ.get("SHERPA_TTS_TOKENS", "/srv/data/phone/models/sherpa-fa/tokens.txt")
 SHERPA_TTS_DATA_DIR = os.environ.get("SHERPA_TTS_DATA_DIR", "")
+
+
+def spoken_text(raw_text: str) -> str:
+    """Text as it should be read aloud: digits, dates and article numbers in words (see SPOKEN_NORMALISE)."""
+    if not SPOKEN_NORMALISE:
+        return raw_text
+    try:
+        return normalize_persian_speech(raw_text) or raw_text
+    except Exception as exc:  # noqa: BLE001 - never lose a sentence to the normaliser
+        print(f"[tts] normaliser error {type(exc).__name__}", flush=True)
+        return raw_text
 
 
 def pitch_of(body: dict) -> str:
@@ -55,6 +65,17 @@ def pitch_of(body: dict) -> str:
 
 
 FALLBACK_VOICE = {"fa-IR-DilaraNeural": "fa-IR-FaridNeural", "fa-IR-FaridNeural": "fa-IR-DilaraNeural"}
+
+
+_SHERPA_ENGINE = None
+
+
+def _sherpa_files_present() -> bool:
+    try:
+        import sherpa_onnx  # noqa: F401
+    except ImportError:
+        return False
+    return os.path.exists(SHERPA_TTS_MODEL) and os.path.exists(SHERPA_TTS_TOKENS)
 
 
 def synth_sherpa(text: str) -> Optional[bytes]:
@@ -70,17 +91,19 @@ def synth_sherpa(text: str) -> Optional[bytes]:
         return None
 
     try:
-        config = sherpa_onnx.OfflineTtsConfig(
-            model=sherpa_onnx.OfflineTtsModelConfig(
-                vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-                    model=SHERPA_TTS_MODEL,
-                    tokens=SHERPA_TTS_TOKENS,
-                    data_dir=SHERPA_TTS_DATA_DIR,
+        global _SHERPA_ENGINE
+        if _SHERPA_ENGINE is None:  # load the model once, not per sentence
+            config = sherpa_onnx.OfflineTtsConfig(
+                model=sherpa_onnx.OfflineTtsModelConfig(
+                    vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                        model=SHERPA_TTS_MODEL,
+                        tokens=SHERPA_TTS_TOKENS,
+                        data_dir=SHERPA_TTS_DATA_DIR,
+                    )
                 )
             )
-        )
-        tts_engine = sherpa_onnx.OfflineTts(config)
-        audio = tts_engine.generate(text)
+            _SHERPA_ENGINE = sherpa_onnx.OfflineTts(config)
+        audio = _SHERPA_ENGINE.generate(text)
         if not audio or len(audio.samples) == 0:
             return None
 
@@ -116,7 +139,7 @@ async def tts(request: web.Request) -> web.Response:
     raw_text = str(body.get("text") or "").strip()[:1500]
     if not raw_text:
         return web.json_response({"error": "empty text"}, status=400)
-    text = normalize_persian_speech(raw_text) if LOCAL_TTS_ENABLED else raw_text
+    text = spoken_text(raw_text)
 
     # 1. Try local permissive sherpa-onnx voice if enabled and present
     if LOCAL_TTS_ENABLED:
@@ -143,7 +166,7 @@ async def tts_stream(request: web.Request) -> web.StreamResponse:
     raw_text = str(body.get("text") or "").strip()[:1500]
     if not raw_text:
         return web.json_response({"error": "empty text"}, status=400)
-    text = normalize_persian_speech(raw_text) if LOCAL_TTS_ENABLED else raw_text
+    text = spoken_text(raw_text)
 
     # 1. Local sherpa-onnx if enabled and present
     if LOCAL_TTS_ENABLED:
@@ -184,7 +207,12 @@ async def tts_stream(request: web.Request) -> web.StreamResponse:
 
 
 async def health(_request: web.Request) -> web.Response:
-    return web.json_response({"ok": True, "local_tts_enabled": LOCAL_TTS_ENABLED})
+    return web.json_response({
+        "ok": True,
+        "local_tts_enabled": LOCAL_TTS_ENABLED,
+        "spoken_normaliser": bool(SPOKEN_NORMALISE and NORMALISER_LOADED),
+        "local_engine_ready": bool(LOCAL_TTS_ENABLED and _sherpa_files_present()),
+    })
 
 
 app = web.Application(client_max_size=64 * 1024)
