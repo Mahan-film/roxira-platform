@@ -52,9 +52,14 @@ def normalize_text(text: Any) -> str:
 # (suffix, minimum length of the remaining stem). "خواهی" is long, so the stem must stay a
 # real word ("تجدیدنظرخواهی" -> "تجدیدنظر") and "دادخواهی" is left alone.
 _SUFFIXES: Tuple[Tuple[str, int], ...] = (("های", 3), ("خواهی", 4), ("ها", 3), ("ات", 3), ("ان", 3))
+# Words that end in "ات" but are not plurals; stripping would merge them with unrelated words
+# ("مجازات" punishment vs "مجاز" permitted, "مالیات" tax vs "مالی" financial).
+_NO_STRIP = frozenset({"مجازات", "مالیات", "اثبات", "حیات", "نجات", "ثبات", "مقررات"})
 
 
 def _stem(token: str) -> str:
+    if token in _NO_STRIP:
+        return token
     for suffix, min_stem in _SUFFIXES:
         if token.endswith(suffix) and len(token) - len(suffix) >= min_stem:
             return token[: -len(suffix)]
@@ -187,7 +192,9 @@ def rewrite_query(query: Any) -> str:
     text = normalize_text(original)
     if not text:
         return original
-    have = tokens(original)
+    # raw words too: the stemmer maps "تجدیدنظرخواهی" to "تجدیدنظر", but the expanded text
+    # must still contain the literal canonical term for the embedding.
+    have = set(_WORD_RE.findall(text))
     additions: List[str] = []
     for trigger, expansion in LEGAL_TERM_EXPANSIONS:
         if normalize_text(trigger) not in text:

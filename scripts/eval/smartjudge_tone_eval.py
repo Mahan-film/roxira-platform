@@ -7,7 +7,8 @@ naturalness checklist:
 
   no_forced_headings   no markdown headings / bold-only lines / "label:" section titles
   max_one_disclaimer   at most one lawyer-consultation / not-legal-advice disclaimer
-  has_article_citation the answer names an article ("ماده N") or the response has statutory_basis
+  has_article_citation the answer TEXT names an article ("ماده N"); retrieved sources are
+                       recorded separately under "citations" (they are not what the answer cites)
 
 Usage (token is read from the environment only; never write it into a file):
   SMARTJUDGE_TONE_TOKEN=... python3 smartjudge_tone_eval.py https://host --out result.json
@@ -46,11 +47,11 @@ _DISCLAIMER = re.compile(
 _ARTICLE = re.compile(r"ماده\s*(?:ی|ٔ)?\s*\d+")
 
 
-def check_naturalness(answer: str, citations: List[Dict[str, Any]]) -> Dict[str, Any]:
+def check_naturalness(answer: str) -> Dict[str, Any]:
     text = (answer or "").translate(_DIGITS)
     headings = len(_HEADING_MD.findall(text)) + len(_HEADING_BOLD.findall(text)) + len(_HEADING_LABEL.findall(text))
     disclaimers = len(_DISCLAIMER.findall(text))
-    has_article = bool(_ARTICLE.search(text)) or bool(citations)
+    has_article = bool(_ARTICLE.search(text))
     return {
         "headings_found": headings,
         "disclaimer_count": disclaimers,
@@ -111,7 +112,7 @@ def main(argv: List[str] | None = None) -> int:
                 "abstained": bool(body.get("abstained")),
                 "abstention_reason": body.get("abstention_reason"),
                 "citations": citations,
-                "checklist": check_naturalness(answer, citations),
+                "checklist": check_naturalness(answer),
             })
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             rec["error"] = type(exc).__name__ + ": " + str(exc)[:200]
@@ -120,13 +121,15 @@ def main(argv: List[str] | None = None) -> int:
         time.sleep(max(0.0, args.pause))
 
     ok = [r for r in results if "checklist" in r]
+    answered = [r for r in ok if not r["abstained"]]  # tone checks only make sense on real answers
     summary = {
         "total": len(results),
         "errors": len(results) - len(ok),
+        "answered": len(answered),
         "abstained": sum(1 for r in ok if r["abstained"]),
-        "no_forced_headings": sum(1 for r in ok if r["checklist"]["no_forced_headings"]),
-        "max_one_disclaimer": sum(1 for r in ok if r["checklist"]["max_one_disclaimer"]),
-        "has_article_citation": sum(1 for r in ok if r["checklist"]["has_article_citation"]),
+        "no_forced_headings": sum(1 for r in answered if r["checklist"]["no_forced_headings"]),
+        "max_one_disclaimer": sum(1 for r in answered if r["checklist"]["max_one_disclaimer"]),
+        "has_article_citation": sum(1 for r in answered if r["checklist"]["has_article_citation"]),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.out:

@@ -33,6 +33,9 @@ from output_apps.generated_modules.smartjudge.authority_tiers import (
     resolve_chunk_status,
 )
 
+# Exact-article and keyword-boost rows are trusted by the retrieval layer (see retrieval_boost.is_relevant).
+_TRUSTED_MATCH_LEVELS = frozenset({"QDRANT_EXACT", "KEYWORD_BOOST"})
+
 # Re-use digit translation
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -72,6 +75,8 @@ def chunk_gate_confidence(chunk: Any, overlap_full: Optional[float] = None) -> O
     rerank = _num(chunk.get("rerank_score"))
     if rerank is not None:
         return rerank
+    if str(chunk.get("match_level") or "") in _TRUSTED_MATCH_LEVELS:
+        return 1.0  # exact article / keyword-boost rows match by identity, not by similarity
     full = overlap_full if overlap_full is not None else gate_overlap_full()
     vec = _num(chunk.get("vector_score"))
     overlap = _num(chunk.get("score"))
