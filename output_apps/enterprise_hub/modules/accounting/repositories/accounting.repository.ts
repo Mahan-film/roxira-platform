@@ -428,6 +428,7 @@ export class AccountingRepository {
       idempotencyFingerprint?: string | null;
       tag?: string | null;
       firmUserId?: string | null;
+      accountingPeriodId?: number | null;
     },
     lineInputs: JournalLineInput[],
     outerManager?: EntityManager,
@@ -468,6 +469,7 @@ export class AccountingRepository {
             idempotencyFingerprint: header.idempotencyFingerprint ?? null,
             tag: header.tag ?? null,
             firmUserId: header.firmUserId ?? null,
+            accountingPeriodId: header.accountingPeriodId ?? null,
           })
           .orIgnore()
           .returning('id')
@@ -1156,5 +1158,34 @@ export class AccountingRepository {
       qb.orderBy('fx.rateDate', 'DESC').addOrderBy('fx.baseCurrency', 'ASC');
       return qb.getMany();
     });
+  }
+
+  /**
+   * Seals a journal entry with its audit number and hash-chain pointers inside an active
+   * tenant-scoped transaction manager. Keeps all `UPDATE fin_journal_entries` statements inside
+   * `AccountingRepository`.
+   */
+  static async sealJournalEntry(
+    manager: EntityManager,
+    tenantId: string,
+    entryId: number,
+    seal: {
+      glAuditNumber: string;
+      prevChainHash: string;
+      chainHash: string;
+      postedAtIso: string;
+    },
+  ): Promise<boolean> {
+    const sealed: Array<{ id: number }> = await manager.query(
+      `UPDATE "fin_journal_entries"
+          SET "gl_audit_number" = $1,
+              "prev_chain_hash" = $2,
+              "chain_hash" = $3,
+              "posted_at_utc" = $4
+        WHERE "id" = $5 AND "tenant_id" = $6 AND "chain_hash" IS NULL
+      RETURNING "id"`,
+      [seal.glAuditNumber, seal.prevChainHash, seal.chainHash, seal.postedAtIso, entryId, tenantId],
+    );
+    return sealed.length > 0;
   }
 }
