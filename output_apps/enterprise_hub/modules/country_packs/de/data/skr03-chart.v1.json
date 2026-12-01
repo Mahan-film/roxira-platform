@@ -1,0 +1,663 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "country": "DE",
+  "key": "de-skr03",
+  "name": "SKR03 (Standard-Kontenrahmen, Prozessgliederung)",
+  "source": "DATEV SKR03 as publicly documented. Numbers recalled from public listings and not yet re-checked against the current DATEV Kontenrahmen. No row is verified yet (all verified=false). TODO: German tax advisor to confirm every row against the DATEV Kontenrahmen, then flip verified.",
+  "groups": [
+    {
+      "code": "0",
+      "name": "Anlage- und Kapitalkonten",
+      "accountType": "ASSET",
+      "parentCode": null
+    },
+    {
+      "code": "00",
+      "name": "Anlagevermögen",
+      "accountType": "ASSET",
+      "parentCode": "0"
+    },
+    {
+      "code": "08",
+      "name": "Kapital und Rücklagen",
+      "accountType": "EQUITY",
+      "parentCode": "0"
+    },
+    {
+      "code": "1",
+      "name": "Finanz- und Privatkonten",
+      "accountType": "ASSET",
+      "parentCode": null
+    },
+    {
+      "code": "10",
+      "name": "Kasse",
+      "accountType": "ASSET",
+      "parentCode": "1"
+    },
+    {
+      "code": "12",
+      "name": "Bank",
+      "accountType": "ASSET",
+      "parentCode": "1"
+    },
+    {
+      "code": "13",
+      "name": "Geldtransit",
+      "accountType": "ASSET",
+      "parentCode": "1"
+    },
+    {
+      "code": "14",
+      "name": "Forderungen aus Lieferungen und Leistungen",
+      "accountType": "ASSET",
+      "parentCode": "1"
+    },
+    {
+      "code": "15",
+      "name": "Sonstige Vermögensgegenstände und Vorsteuer",
+      "accountType": "ASSET",
+      "parentCode": "1"
+    },
+    {
+      "code": "16",
+      "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+      "accountType": "LIABILITY",
+      "parentCode": "1"
+    },
+    {
+      "code": "17",
+      "name": "Sonstige Verbindlichkeiten und Umsatzsteuer",
+      "accountType": "LIABILITY",
+      "parentCode": "1"
+    },
+    {
+      "code": "18",
+      "name": "Privatkonten",
+      "accountType": "EQUITY",
+      "parentCode": "1"
+    },
+    {
+      "code": "2",
+      "name": "Abgrenzungskonten",
+      "accountType": "EXPENSE",
+      "parentCode": null
+    },
+    {
+      "code": "21",
+      "name": "Zinsen und ähnliche Aufwendungen",
+      "accountType": "EXPENSE",
+      "parentCode": "2"
+    },
+    {
+      "code": "24",
+      "name": "Forderungsverluste",
+      "accountType": "EXPENSE",
+      "parentCode": "2"
+    },
+    {
+      "code": "26",
+      "name": "Zinserträge",
+      "accountType": "REVENUE",
+      "parentCode": "2"
+    },
+    {
+      "code": "27",
+      "name": "Sonstige betriebliche Erträge",
+      "accountType": "REVENUE",
+      "parentCode": "2"
+    },
+    {
+      "code": "3",
+      "name": "Wareneingangs- und Bestandskonten",
+      "accountType": "EXPENSE",
+      "parentCode": null
+    },
+    {
+      "code": "4",
+      "name": "Betriebliche Aufwendungen",
+      "accountType": "EXPENSE",
+      "parentCode": null
+    },
+    {
+      "code": "8",
+      "name": "Erlöskonten",
+      "accountType": "REVENUE",
+      "parentCode": null
+    },
+    {
+      "code": "9",
+      "name": "Vortragskonten",
+      "accountType": "ASSET",
+      "parentCode": null
+    }
+  ],
+  "accounts": [
+    {
+      "code": "0027",
+      "name": "EDV-Software",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0200",
+      "name": "Technische Anlagen und Maschinen",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0320",
+      "name": "Pkw",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0410",
+      "name": "Geschäftsausstattung",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0420",
+      "name": "Büroeinrichtung",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0480",
+      "name": "Geringwertige Wirtschaftsgüter",
+      "accountType": "ASSET",
+      "parentCode": "00",
+      "verified": false
+    },
+    {
+      "code": "0800",
+      "name": "Gezeichnetes Kapital",
+      "accountType": "EQUITY",
+      "parentCode": "08",
+      "verified": false
+    },
+    {
+      "code": "0840",
+      "name": "Kapitalrücklage",
+      "accountType": "EQUITY",
+      "parentCode": "08",
+      "verified": false
+    },
+    {
+      "code": "0860",
+      "name": "Gewinnvortrag vor Verwendung",
+      "accountType": "EQUITY",
+      "parentCode": "08",
+      "verified": false
+    },
+    {
+      "code": "0868",
+      "name": "Verlustvortrag vor Verwendung",
+      "accountType": "EQUITY",
+      "parentCode": "08",
+      "verified": false
+    },
+    {
+      "code": "1000",
+      "name": "Kasse",
+      "accountType": "ASSET",
+      "parentCode": "10",
+      "verified": false
+    },
+    {
+      "code": "1200",
+      "name": "Bank",
+      "accountType": "ASSET",
+      "parentCode": "12",
+      "verified": false
+    },
+    {
+      "code": "1360",
+      "name": "Geldtransit",
+      "accountType": "ASSET",
+      "parentCode": "13",
+      "verified": false
+    },
+    {
+      "code": "1400",
+      "name": "Forderungen aus Lieferungen und Leistungen",
+      "accountType": "ASSET",
+      "parentCode": "14",
+      "verified": false
+    },
+    {
+      "code": "1570",
+      "name": "Abziehbare Vorsteuer",
+      "accountType": "ASSET",
+      "parentCode": "15",
+      "verified": false
+    },
+    {
+      "code": "1571",
+      "name": "Abziehbare Vorsteuer 7 %",
+      "accountType": "ASSET",
+      "parentCode": "15",
+      "verified": false
+    },
+    {
+      "code": "1574",
+      "name": "Abziehbare Vorsteuer aus innergemeinschaftlichem Erwerb 19 %",
+      "accountType": "ASSET",
+      "parentCode": "15",
+      "verified": false
+    },
+    {
+      "code": "1576",
+      "name": "Abziehbare Vorsteuer 19 %",
+      "accountType": "ASSET",
+      "parentCode": "15",
+      "verified": false
+    },
+    {
+      "code": "1577",
+      "name": "Abziehbare Vorsteuer nach § 13b UStG 19 %",
+      "accountType": "ASSET",
+      "parentCode": "15",
+      "verified": false
+    },
+    {
+      "code": "1600",
+      "name": "Verbindlichkeiten aus Lieferungen und Leistungen",
+      "accountType": "LIABILITY",
+      "parentCode": "16",
+      "verified": false
+    },
+    {
+      "code": "1700",
+      "name": "Sonstige Verbindlichkeiten",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1710",
+      "name": "Erhaltene Anzahlungen",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1740",
+      "name": "Verbindlichkeiten aus Lohn und Gehalt",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1741",
+      "name": "Verbindlichkeiten aus Lohn- und Kirchensteuer",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1742",
+      "name": "Verbindlichkeiten im Rahmen der sozialen Sicherheit",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1770",
+      "name": "Umsatzsteuer",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1771",
+      "name": "Umsatzsteuer 7 %",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1774",
+      "name": "Umsatzsteuer aus innergemeinschaftlichem Erwerb 19 %",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1776",
+      "name": "Umsatzsteuer 19 %",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1780",
+      "name": "Umsatzsteuer-Vorauszahlungen",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1781",
+      "name": "Umsatzsteuer-Vorauszahlung 1/11",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1787",
+      "name": "Umsatzsteuer nach § 13b UStG 19 %",
+      "accountType": "LIABILITY",
+      "parentCode": "17",
+      "verified": false
+    },
+    {
+      "code": "1800",
+      "name": "Privatentnahmen allgemein",
+      "accountType": "EQUITY",
+      "parentCode": "18",
+      "verified": false
+    },
+    {
+      "code": "1890",
+      "name": "Privateinlagen",
+      "accountType": "EQUITY",
+      "parentCode": "18",
+      "verified": false
+    },
+    {
+      "code": "2100",
+      "name": "Zinsen und ähnliche Aufwendungen",
+      "accountType": "EXPENSE",
+      "parentCode": "21",
+      "verified": false
+    },
+    {
+      "code": "2400",
+      "name": "Forderungsverluste",
+      "accountType": "EXPENSE",
+      "parentCode": "24",
+      "verified": false
+    },
+    {
+      "code": "2650",
+      "name": "Sonstige Zinsen und ähnliche Erträge",
+      "accountType": "REVENUE",
+      "parentCode": "26",
+      "verified": false
+    },
+    {
+      "code": "2700",
+      "name": "Sonstige betriebliche Erträge",
+      "accountType": "REVENUE",
+      "parentCode": "27",
+      "verified": false
+    },
+    {
+      "code": "3100",
+      "name": "Fremdleistungen",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "3130",
+      "name": "Leistungen eines im Ausland ansässigen Unternehmers 19 % Vorsteuer und 19 % Umsatzsteuer",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "3200",
+      "name": "Wareneingang",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "3300",
+      "name": "Wareneingang 7 % Vorsteuer",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "3400",
+      "name": "Wareneingang 19 % Vorsteuer",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "3425",
+      "name": "Innergemeinschaftlicher Erwerb 19 % Vorsteuer und 19 % Umsatzsteuer",
+      "accountType": "EXPENSE",
+      "parentCode": "3",
+      "verified": false
+    },
+    {
+      "code": "4100",
+      "name": "Löhne und Gehälter",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4120",
+      "name": "Gehälter",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4130",
+      "name": "Gesetzliche soziale Aufwendungen",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4210",
+      "name": "Miete",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4240",
+      "name": "Gas, Strom, Wasser",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4320",
+      "name": "Gewerbesteuer",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4360",
+      "name": "Versicherungen",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4510",
+      "name": "Kfz-Steuer",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4520",
+      "name": "Kfz-Versicherungen",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4600",
+      "name": "Werbekosten",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4650",
+      "name": "Bewirtungskosten",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4660",
+      "name": "Reisekosten Arbeitnehmer",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4830",
+      "name": "Abschreibungen auf Sachanlagen",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4855",
+      "name": "Sofortabschreibung geringwertiger Wirtschaftsgüter",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4910",
+      "name": "Porto",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4920",
+      "name": "Telefon",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4930",
+      "name": "Bürobedarf",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4950",
+      "name": "Rechts- und Beratungskosten",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4955",
+      "name": "Buchführungskosten",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "4970",
+      "name": "Nebenkosten des Geldverkehrs",
+      "accountType": "EXPENSE",
+      "parentCode": "4",
+      "verified": false
+    },
+    {
+      "code": "8120",
+      "name": "Steuerfreie Umsätze § 4 Nr. 1a UStG",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8125",
+      "name": "Steuerfreie innergemeinschaftliche Lieferungen § 4 Nr. 1b UStG",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8195",
+      "name": "Erlöse als Kleinunternehmer i. S. d. § 19 Abs. 1 UStG",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8300",
+      "name": "Erlöse 7 % USt",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8337",
+      "name": "Erlöse aus Leistungen, für die der Leistungsempfänger die Umsatzsteuer nach § 13b UStG schuldet",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8400",
+      "name": "Erlöse 19 % USt",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8731",
+      "name": "Gewährte Skonti 7 % USt",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "8736",
+      "name": "Gewährte Skonti 19 % USt",
+      "accountType": "REVENUE",
+      "parentCode": "8",
+      "verified": false
+    },
+    {
+      "code": "9000",
+      "name": "Saldenvorträge, Sachkonten",
+      "accountType": "ASSET",
+      "parentCode": "9",
+      "verified": false
+    },
+    {
+      "code": "9008",
+      "name": "Saldenvorträge, Debitoren",
+      "accountType": "ASSET",
+      "parentCode": "9",
+      "verified": false
+    },
+    {
+      "code": "9009",
+      "name": "Saldenvorträge, Kreditoren",
+      "accountType": "ASSET",
+      "parentCode": "9",
+      "verified": false
+    }
+  ]
+}

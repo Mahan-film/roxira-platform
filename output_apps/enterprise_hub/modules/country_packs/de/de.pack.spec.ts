@@ -36,7 +36,7 @@ describe('Germany Country Pack (T188)', () => {
       expect(pack.country).toBe('DE');
       expect(pack.name).toBe('Germany');
       expect(pack.status).toBe('beta');
-      expect(pack.version).toBe('1.0.0');
+      expect(pack.version).toBe('1.1.0');
       expect(pack.locale).toEqual({
         languages: ['de-DE', 'en-DE'],
         direction: 'ltr',
