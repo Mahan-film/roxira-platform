@@ -22,6 +22,7 @@ import {
   TestDatabaseContext,
   TEST_T1 as T,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const SKU = 'KIND-1';
 
@@ -38,6 +39,9 @@ describePg('invoice kinds on PostgreSQL', () => {
     const accounting = new AccountingService(
       new AccountingRepository(testDb.scope),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     inventory = new InventoryService(
       new InventoryRepository(

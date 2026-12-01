@@ -15,6 +15,7 @@ import {
   JournalLineInput,
 } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const currencyService = {
   convert: (v: number) => v,
@@ -86,7 +87,7 @@ class MemoryRepo {
 
 const build = () => {
   const repo = new MemoryRepo();
-  return { repo, service: new AccountingService(repo as unknown as AccountingRepository, currencyService) };
+  return { repo, service: new AccountingService(repo as unknown as AccountingRepository, currencyService, undefined, undefined, noopDimensionService) };
 };
 const entry = (entryNumber: string, lines: object[]) =>
   ({ entryNumber, description: 'test', lines }) as never;

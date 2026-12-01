@@ -32,6 +32,7 @@ import { InvoicingRepository } from './repositories/invoicing.repository';
 import { InvoicePostingService } from './services/invoice-posting.service';
 import { PostingRulesRepository } from '../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../posting_rules/services/posting-rules.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -72,6 +73,9 @@ describePg('role accounts on the fixture chart (PostgreSQL)', () => {
     const accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     inventory = new InventoryService(
       new InventoryRepository(

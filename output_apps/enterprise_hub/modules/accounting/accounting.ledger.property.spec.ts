@@ -40,6 +40,7 @@ import {
   PeriodLockedException,
 } from './exceptions/ledger.exceptions';
 import { AccountingService } from './services/accounting.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -471,6 +472,9 @@ async function createLedgerFixture(tenantId = 'tenant-test') {
   const service = new AccountingService(
     repository as unknown as AccountingRepository,
     mockCurrencyService,
+    undefined,
+    undefined,
+    noopDimensionService,
   );
   return { repository, service, tenantId };
 }

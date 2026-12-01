@@ -17,6 +17,7 @@ import { AccountingController } from '../accounting/controllers/accounting.contr
 import { AccountingRepository } from '../accounting/repositories/accounting.repository';
 import { AccountingService } from '../accounting/services/accounting.service';
 import { VoucherToolsService } from '../accounting/services/voucher-tools.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 describe('T196 Accountant-firm access (R16 Test 12)', () => {
   const adminUserId = 'd0000001-0000-4000-8000-000000000001';
@@ -133,7 +134,7 @@ describe('T196 Accountant-firm access (R16 Test 12)', () => {
         },
       } as unknown as AccountingRepository;
 
-      const service = new AccountingService(repo, { convert: (v: number) => v, round: (v: number) => v } as any);
+      const service = new AccountingService(repo, { convert: (v: number) => v, round: (v: number) => v } as any, undefined, undefined, noopDimensionService);
       return { service, getCaptured: () => capturedHeader };
     };
 

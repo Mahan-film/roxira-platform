@@ -13,6 +13,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const lineView = (entry: Pick<JournalEntryResponseDto, 'lines'>) =>
   entry.lines
@@ -54,7 +55,7 @@ describePg('Voucher copy and edit lock on PostgreSQL', () => {
     testDb = await createTestDatabase('vc');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     tools = new VoucherToolsService(repo, accounting);
   }, 120000);
 

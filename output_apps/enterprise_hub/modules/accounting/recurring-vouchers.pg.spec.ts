@@ -12,6 +12,7 @@ import {
   describePg,
   TestDatabaseContext,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
 const T2 = '22222222-2222-4222-8222-222222222222';
@@ -50,7 +51,7 @@ describePg.each(['UTC', 'Asia/Tehran'])('Recurring vouchers on PostgreSQL (TZ=%s
     testDb = await createTestDatabase(`rv_${zone.replace(/\W/g, '')}`);
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const accountingRepo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(accountingRepo, currency);
+    accounting = new AccountingService(accountingRepo, currency, undefined, undefined, noopDimensionService);
     service = new RecurringVoucherService(new RecurringVoucherRepository(testDb.scope, testDb.app), accounting, { get: async () => 'draft_unless_auto_reverse' } as never);
   }, 120000);
 

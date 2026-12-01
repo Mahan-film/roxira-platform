@@ -16,6 +16,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Journal entry search on PostgreSQL', () => {
   let testDb: TestDatabaseContext;
@@ -46,7 +47,7 @@ describePg('Journal entry search on PostgreSQL', () => {
   beforeAll(async () => {
     testDb = await createTestDatabase('js');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency);
+    accounting = new AccountingService(new AccountingRepository(testDb.scope), currency, undefined, undefined, noopDimensionService);
     await entry(T1, 'S-1', '2026-04-01', '5000000.00', 'فروش نقدی', { partyCode: 'C-7' });
     await entry(T1, 'S-2', '2026-04-15', '120000.50', 'تخفیف 50% مشتری');
     await entry(T1, 'S-3', '2026-05-02', '5000000.00', 'خرید', { lineDescription: 'بابت فاکتور ۱۲۳' });

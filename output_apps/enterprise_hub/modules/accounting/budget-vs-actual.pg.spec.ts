@@ -14,6 +14,7 @@ import {
   describePg,
   TestDatabaseContext,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -29,7 +30,7 @@ describePg('Budget vs Actual report on PostgreSQL (T52)', () => {
     testDb = await createTestDatabase('budget_rep');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     const fiscal = new FiscalYearRepository(testDb.app);
     const ledger = new LedgerReportRepository(testDb.scope);
     years = new FiscalYearService(repo, fiscal, ledger, accounting, new CalendarService());

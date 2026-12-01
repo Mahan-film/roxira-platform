@@ -31,6 +31,7 @@ import { AccountingService } from '../accounting/services/accounting.service';
 import { AccountingRepository } from '../accounting/repositories/accounting.repository';
 import { CurrencyService } from '../currency/services/currency.service';
 import { JournalEntryStatus } from '../accounting/enums/accounting.enum';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST ?? (process.env.CI ? '127.0.0.1' : undefined);
 const describePg = HOST ? describe : describe.skip;
@@ -115,7 +116,7 @@ describePg('Controls & Policies on PostgreSQL (NOSUPERUSER NOBYPASSRLS, FORCE RL
     budgetControlService = new BudgetControlService(scope, policyService);
     const accountingRepo = new AccountingRepository(scope);
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
-    accountingService = new AccountingService(accountingRepo, currency, undefined, budgetControlService);
+    accountingService = new AccountingService(accountingRepo, currency, undefined, budgetControlService, noopDimensionService);
 
     // Seed tenant
     await owner.query(
