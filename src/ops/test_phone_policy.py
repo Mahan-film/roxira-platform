@@ -18,10 +18,16 @@ def _load(name: str, path: Path):
     return mod
 
 
-policy = _load("phone_voice_policy_under_test", SJ / "phone_voice_policy.py")
+import functools
+
+
+@functools.lru_cache(maxsize=1)
+def _policy():
+    return _load("phone_voice_policy_under_test", SJ / "phone_voice_policy.py")
 
 
 def test_policy_caps_sentences_and_strips_markup():
+    policy = _policy()
     raw = "**نتیجه:** مهلت بیست روز است. ماده 10 [ماده 10] را ببینید.\n1. الف.\n- ب.\nجزئیات https://example.com هست."
     out = policy.shape_phone_reply(raw)
     assert "*" not in out and "[" not in out and "http" not in out and "- " not in out
@@ -30,11 +36,13 @@ def test_policy_caps_sentences_and_strips_markup():
 
 
 def test_policy_abstain_fallback():
+    policy = _policy()
     assert policy.phone_abstain_reply(None) == policy.PHONE_ABSTAIN_FALLBACK
     assert policy.phone_abstain_reply("x " * 400) == policy.PHONE_ABSTAIN_FALLBACK
     assert policy.phone_abstain_reply("پیدا نکردم. بیشتر بگویید.") == "پیدا نکردم. بیشتر بگویید."
 
 
 def test_policy_abbreviation_dots_are_not_sentence_ends():
+    policy = _policy()
     text = "طبق ماده 10 ق.م. مهلت بیست روز است. این مهلت از ابلاغ شروع می‌شود. برای مقیم خارج دو ماه است. چهارم."
     assert policy.limit_sentences(text, 3).endswith("برای مقیم خارج دو ماه است.")
