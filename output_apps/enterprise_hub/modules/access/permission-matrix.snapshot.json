@@ -797,6 +797,18 @@
     "partner_advisor": true,
     "legacy_member": false
   },
+  "GET /enterprise-hub/assistant/finance/context (FinanceAssistantController.context)": {
+    "policy": "assistant:read",
+    "owner": true,
+    "admin": true,
+    "accountant": true,
+    "sales": true,
+    "cheque_reviewer": false,
+    "hr": true,
+    "read_only": true,
+    "partner_advisor": true,
+    "legacy_member": true
+  },
   "GET /enterprise-hub/assistant/memory/ (AssistantMemoryController.recall)": {
     "policy": "assistant:read",
     "owner": true,
@@ -3756,6 +3768,30 @@
     "legacy_member": false
   },
   "POST /enterprise-hub/assistant/chat (AssistantController.chat)": {
+    "policy": "assistant:read",
+    "owner": true,
+    "admin": true,
+    "accountant": true,
+    "sales": true,
+    "cheque_reviewer": false,
+    "hr": true,
+    "read_only": true,
+    "partner_advisor": true,
+    "legacy_member": true
+  },
+  "POST /enterprise-hub/assistant/finance/chat (FinanceAssistantController.chat)": {
+    "policy": "assistant:read",
+    "owner": true,
+    "admin": true,
+    "accountant": true,
+    "sales": true,
+    "cheque_reviewer": false,
+    "hr": true,
+    "read_only": true,
+    "partner_advisor": true,
+    "legacy_member": true
+  },
+  "POST /enterprise-hub/assistant/finance/transcribe (FinanceAssistantController.transcribe)": {
     "policy": "assistant:read",
     "owner": true,
     "admin": true,
