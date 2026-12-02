@@ -29,7 +29,12 @@ export class FinanceTableColumnDto {
 export class FinanceTableDto {
   @ApiProperty() tool: string;
   @ApiProperty({ type: [FinanceTableColumnDto] }) columns: FinanceTableColumnDto[];
-  @ApiProperty({ type: 'array', items: { type: 'object', additionalProperties: true } }) rows: Array<Record<string, string | number | null>>;
+  @ApiProperty({
+    type: 'array',
+    items: { type: 'object', additionalProperties: true },
+    description: 'Cells of a column with kind money are exact decimal strings ("1234.50"), never floats; format them in the client. int and rate cells are numbers.',
+  })
+  rows: Array<Record<string, string | number | null>>;
   @ApiProperty({ description: 'ISO 4217 code of money cells' }) currency: string;
 }
 

@@ -321,16 +321,22 @@ roles:
       return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok', tool_calls: [] } }] }) } as unknown as Response;
     }) as unknown as typeof fetch;
 
-  it('uses only the eu_tenant role and never the gateway when the EU profile is on', async () => {
+  it('fails closed with a 503 and makes no network call when the EU profile is on and no EU-resident client exists', async () => {
     process.env.ROXIRA_EU_TENANT_AI_PROFILE = '1';
     const urls: string[] = [];
     const models: string[] = [];
     global.fetch = okFetch(urls, models);
     const service = new AssistantLlmService(config);
     expect(service.euProfileActive()).toBe(true);
-    await service.complete([{ role: 'user', content: 'x' }], [], 'auto', undefined, { euTenant: true });
-    expect(models).toEqual(['mistral-medium-latest']);
-    expect(urls.some((u) => u.includes('gateway.invalid'))).toBe(false);
+    const call = service.complete([{ role: 'user', content: 'x' }], [], 'auto', undefined, { euTenant: true });
+    await expect(call).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(call).rejects.toThrow(/EU-resident/);
+    expect(urls).toEqual([]);
+  });
+
+  it('keeps the EU profile off by default: unset env means standard routing for EU tenants', () => {
+    delete process.env.ROXIRA_EU_TENANT_AI_PROFILE;
+    expect(new AssistantLlmService(config).euProfileActive()).toBe(false);
   });
 
   it('ignores the EU hint while the EU profile is off (standard routing, gateway first)', async () => {

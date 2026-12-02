@@ -1,7 +1,7 @@
 import { BadRequestException, HttpException, Injectable, Optional } from '@nestjs/common';
 import { requireFieldVisibility, requireModulePermission, AccessRequest } from '../../access/access-context';
 import { AccessAction, AccessModule } from '../../access/catalogue';
-import { fromMinor, toMinor } from '../../accounting/money';
+import { minorToDecimal, toMinor } from '../../accounting/money';
 import { AgeingReport } from '../../accounting/reports/ageing';
 import { FinancialReportsService } from '../../accounting/services/financial-reports.service';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
@@ -43,6 +43,7 @@ export const FINANCE_TOOL_MODULE: Record<FinanceToolName, AccessModule> = {
   get_sales_summary: AccessModule.INVOICING,
 };
 
+/** Money cells are exact decimal strings ("1000.00"); only int counts and rates are numbers. */
 export type TableCell = string | number | null;
 export interface FinanceTable {
   /** Tool that produced the table. */
@@ -115,10 +116,16 @@ export const stringArg = (args: Args, key: string): string | undefined => {
 
 export const periodArgs = (args: Args) => ({ period: stringArg(args, 'period'), from: stringArg(args, 'from'), to: stringArg(args, 'to') });
 
-/** Amount as a JSON safe number or exact string (see accounting/money). */
-export const amt = (minor: bigint): number | string => fromMinor(minor);
-/** Toman is rial / 10; only shown for the IRR ledger. Integer math on minor units. */
-export const tmn = (minor: bigint): number | string => fromMinor(minor / 10n);
+/** Amount as an exact decimal string of the ledger minor units (never a JS float). */
+export const amt = (minor: bigint): string => minorToDecimal(minor);
+/** Toman is rial / 10; only shown for the IRR ledger. bigint math on minor units, exact string out. */
+export const tmn = (minor: bigint): string => minorToDecimal(minor / 10n);
+/**
+ * Exact string of an amount a service returns as a major-unit JSON number or string (VatReturnService,
+ * InvoicingService.summarize). toMinor is the one conversion from major to minor; the ledger services
+ * above return bigint minor units and use amt directly.
+ */
+export const amtFromMajor = (value: number | string): string => minorToDecimal(toMinor(value));
 
 /** Binds the finance tools to one request: tenant and pack come from the server, never from the model. */
 export class FinanceToolRunner {
@@ -424,6 +431,7 @@ export class FinanceToolsService {
         meta: { period: range, asOf: period.asOf, note: 'VAT summary not supported for this pack' },
       };
     }
+    // vatReturn returns major-unit amounts (fromMinor of its ledger sums), so amtFromMajor is the only conversion.
     const v = await this.vat.vatReturn(ctx.tenantId, Number(quarter[1]), Number(quarter[2]));
     if (!v.ledger.reconciled) {
       // Same rule as the vat_payable_season metric: a draft that does not match the ledger is not a certain figure.
@@ -441,20 +449,20 @@ export class FinanceToolsService {
         asOf: period.asOf,
         currency: ctx.currency,
         status: v.status,
-        outputVat: v.output.vat,
-        inputVat: v.input.vat,
-        carriedCreditIn: v.carriedCreditIn,
-        payable: v.payable,
-        payableToman: fromMinor(toMinor(v.payable) / 10n),
+        outputVat: amtFromMajor(v.output.vat),
+        inputVat: amtFromMajor(v.input.vat),
+        carriedCreditIn: amtFromMajor(v.carriedCreditIn),
+        payable: amtFromMajor(v.payable),
+        payableToman: tmn(toMinor(v.payable)),
         reconciledWithLedger: true,
       },
       table: {
         columns: [this.col(ctx, 'metric'), this.col(ctx, 'value', 'money')],
         rows: [
-          { metric: ml(ctx, 'outputVat'), value: v.output.vat },
-          { metric: ml(ctx, 'inputVat'), value: v.input.vat },
-          { metric: ml(ctx, 'carriedCreditIn'), value: v.carriedCreditIn },
-          { metric: ml(ctx, 'payable'), value: v.payable },
+          { metric: ml(ctx, 'outputVat'), value: amtFromMajor(v.output.vat) },
+          { metric: ml(ctx, 'inputVat'), value: amtFromMajor(v.input.vat) },
+          { metric: ml(ctx, 'carriedCreditIn'), value: amtFromMajor(v.carriedCreditIn) },
+          { metric: ml(ctx, 'payable'), value: amtFromMajor(v.payable) },
         ],
       },
       meta: { period: range, asOf: period.asOf },
@@ -470,6 +478,7 @@ export class FinanceToolsService {
       to: dayStart(nextDay(period.to), ctx),
     });
     const byCurrency = new Map<string, { count: number; total: bigint; tax: bigint }>();
+    // summarize returns major-unit sums of numeric columns (SUM of finalPayable / totalTax), not minor units.
     for (const row of rows) {
       const entry = byCurrency.get(row.currency) ?? { count: 0, total: 0n, tax: 0n };
       entry.count += row.count;

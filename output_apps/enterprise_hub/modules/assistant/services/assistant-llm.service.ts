@@ -255,6 +255,16 @@ export class AssistantLlmService {
       }
     }
 
+    if (euRouting) {
+      // Intentionally fail closed: the EU role lists provider-native ids (not OpenRouter ids) and this client only
+      // speaks to the gateway and OpenRouter, neither of which is known to be EU-resident. Until an EU-resident
+      // client exists, an EU tenant gets a clear 503 and no tenant data leaves for a non-EU route.
+      throw new ServiceUnavailableException(
+        'EU-resident AI processing is switched on but no EU-resident AI client is configured, so the assistant is unavailable for this company. / ' +
+          'پردازش هوش مصنوعی داخل اتحادیه اروپا فعال است ولی کلاینت مجاز پیکربندی نشده؛ دستیار برای این شرکت در دسترس نیست.',
+      );
+    }
+
     // ۲. مسیر مستقیم OpenRouter
     const apiKey = this.config.get<string>('OPENROUTER_API_KEY', '').trim();
     if (!apiKey) {

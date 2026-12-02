@@ -169,7 +169,7 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const runner = f.tools.forContext(ctx, NOW);
     const pl = await runner.run(owner, 'get_profit_and_loss', { period: 'this_month' });
     expect(f.reports.incomeStatement).toHaveBeenCalledWith('tenant-a', { from: '2026-12-01', to: '2026-12-31' });
-    expect(pl.result).toMatchObject({ period: { from: '2026-12-01', to: '2026-12-31' }, asOf: '2026-12-01', currency: 'EUR', netProfit: 123456.78 });
+    expect(pl.result).toMatchObject({ period: { from: '2026-12-01', to: '2026-12-31' }, asOf: '2026-12-01', currency: 'EUR', netProfit: '123456.78' });
     expect(pl.result).not.toHaveProperty('netProfitToman');
     await runner.run(owner, 'get_cash_balance', {});
     const { tables, meta } = runner.collected();
@@ -179,9 +179,9 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     ]);
     expect(tables[0].columns.map((c) => c.label)).toEqual(['Kennzahl', 'Wert']);
     expect(tables[1].rows).toEqual([
-      { metric: 'Kasse', value: 1000 },
-      { metric: 'Bank', value: 2500.5 },
-      { metric: 'Summe', value: 3500.5 },
+      { metric: 'Kasse', value: '1000.00' },
+      { metric: 'Bank', value: '2500.50' },
+      { metric: 'Summe', value: '3500.50' },
     ]);
   });
 
@@ -190,7 +190,7 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const faCtx = buildFinanceContext(owner, irPack);
     const runner = f.tools.forContext(faCtx, NOW);
     const out = await runner.run(owner, 'get_cash_balance', {});
-    expect(out.result).toMatchObject({ currency: 'IRR', cash: 1000, cashToman: 100 });
+    expect(out.result).toMatchObject({ currency: 'IRR', cash: '1000.00', cashToman: '100.00' });
     await runner.run(owner, 'get_profit_and_loss', { period: 'this_month' });
     expect(f.reports.incomeStatement).toHaveBeenCalledWith('tenant-a', { from: '2026-11-22', to: '2026-12-21' });
     expect(runner.collected().tables[0].columns[0].label).toBe('شاخص');
@@ -201,9 +201,9 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const f = build();
     const runner = f.tools.forContext(ctx, NOW);
     const ageing = await runner.run(owner, 'get_ageing', { side: 'receivable' });
-    expect(ageing.result).toMatchObject({ totalOpen: 1650, netBalance: 1650, unappliedCredits: 0, overThirtyDays: 750, asOf: '2026-12-01' });
+    expect(ageing.result).toMatchObject({ totalOpen: '1650.00', netBalance: '1650.00', unappliedCredits: '0.00', overThirtyDays: '750.00', asOf: '2026-12-01' });
     const top = await runner.run(owner, 'get_top_parties', { side: 'receivable', limit: 1 });
-    expect(top.result).toMatchObject({ parties: [{ code: 'P2', name: 'Beta', balance: 900 }] });
+    expect(top.result).toMatchObject({ parties: [{ code: 'P2', name: 'Beta', balance: '900.00' }] });
     const all = await runner.run(owner, 'get_top_parties', { side: 'receivable', limit: 99 });
     // P3 has a credit balance and the row without a party is skipped.
     expect((all.result as { parties: Array<{ code: string }> }).parties.map((p) => p.code)).toEqual(['P2', 'P1']);
@@ -213,14 +213,14 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const f = build();
     const out = await f.tools.forContext(ctx, NOW).run(owner, 'get_trial_balance', { date: '2026-11-30' });
     expect(f.reports.trialBalance).toHaveBeenCalledWith('tenant-a', { to: '2026-11-30' });
-    expect(out.result).toMatchObject({ asOf: '2026-11-30', totalDebit: 900, totalCredit: 900, balanced: true, accountsShown: 2 });
+    expect(out.result).toMatchObject({ asOf: '2026-11-30', totalDebit: '900.00', totalCredit: '900.00', balanced: true, accountsShown: 2 });
   });
 
   it('VAT summary: computed for the default pack, honestly unsupported for the DE pack', async () => {
     const f = build();
     const fa = await f.tools.forContext(buildFinanceContext(owner, irPack), NOW).run(owner, 'get_vat_summary', { period: 'this_quarter' });
     expect(f.vat.vatReturn).toHaveBeenCalledWith('tenant-a', 1405, 3);
-    expect(fa.result).toMatchObject({ supported: true, payable: 500 });
+    expect(fa.result).toMatchObject({ supported: true, payable: '500.00', payableToman: '50.00', outputVat: '900.00' });
     const de = await f.tools.forContext(ctx, NOW).run(owner, 'get_vat_summary', {});
     expect(de.result).toMatchObject({ supported: false });
     expect(f.vat.vatReturn).toHaveBeenCalledTimes(1);
@@ -247,6 +247,49 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const runner = f.tools.forContext(ctx, NOW);
     await runner.run(owner, 'get_fx_rate', {});
     expect(runner.collected().meta[0]).toMatchObject({ tool: 'get_fx_rate', asOf: null, period: null });
+  });
+
+  it('units: ledger bigint minor units go out as exact decimal strings, never floats', async () => {
+    const f = build();
+    f.reports.dashboard.mockResolvedValueOnce({ cash: 1_000_00n, bank: 0n });
+    const out = await f.tools.forContext(buildFinanceContext(owner, irPack), NOW).run(owner, 'get_cash_balance', {});
+    expect(out.result).toMatchObject({ cash: '1000.00', cashToman: '100.00' });
+    // beyond 2^53 a float cannot carry the amount; the string stays exact
+    f.reports.dashboard.mockResolvedValueOnce({ cash: 123_456_789_012_345_678_90n, bank: 1n });
+    const big = await f.tools.forContext(ctx, NOW).run(owner, 'get_cash_balance', {});
+    expect(big.result).toMatchObject({ cash: '123456789012345678.90', bank: '0.01' });
+  });
+
+  it('units: get_sales_summary reads InvoicingService.summarize as major units (1000.5 in -> "1000.50" out, no x100)', async () => {
+    const f = build();
+    f.invoicing.summarize.mockResolvedValueOnce([
+      { currency: 'IRR', status: 'issued', count: 2, total: 1000, tax: 90 },
+      { currency: 'IRR', status: 'paid', count: 1, total: 0.5, tax: 0.05 },
+    ]);
+    const out = await f.tools.forContext(ctx, NOW).run(owner, 'get_sales_summary', {});
+    expect(out.result).toMatchObject({ byCurrency: [{ currency: 'IRR', invoices: 3, total: '1000.50', vat: '90.05' }] });
+  });
+
+  it('units: get_vat_summary reads VatReturnService amounts as major units ("1000" in -> "1000.00", toman "100.00")', async () => {
+    const f = build();
+    f.vat.vatReturn.mockResolvedValueOnce({ status: 'draft', output: { vat: '2000' }, input: { vat: 1000 }, carriedCreditIn: 0, payable: 1000, ledger: { reconciled: true } });
+    const runner = f.tools.forContext(buildFinanceContext(owner, irPack), NOW);
+    const out = await runner.run(owner, 'get_vat_summary', {});
+    expect(out.result).toMatchObject({ outputVat: '2000.00', inputVat: '1000.00', payable: '1000.00', payableToman: '100.00' });
+    expect(runner.collected().tables[0].rows.map((row) => row.value)).toEqual(['2000.00', '1000.00', '0.00', '1000.00']);
+  });
+
+  it('money cells in tables and results are strings, not numbers', async () => {
+    const f = build();
+    const runner = f.tools.forContext(ctx, NOW);
+    for (const [name, args] of [['get_profit_and_loss', {}], ['get_cash_balance', {}], ['get_trial_balance', {}], ['get_ageing', { side: 'receivable' }], ['get_top_parties', { side: 'receivable' }], ['get_sales_summary', {}]] as const) {
+      await runner.run(owner, name, args);
+    }
+    for (const table of runner.collected().tables) {
+      const moneyKeys = table.columns.filter((c) => c.kind === 'money').map((c) => c.key);
+      expect(moneyKeys.length).toBeGreaterThan(0);
+      for (const row of table.rows) for (const key of moneyKeys) expect(typeof row[key]).toBe('string');
+    }
   });
 
   it('sales summary converts civil days to zone instants', async () => {
@@ -291,7 +334,7 @@ describe('FinanceAssistantService (LLM mocked)', () => {
     expect(out.toolCalls).toEqual([expect.objectContaining({ name: 'get_profit_and_loss', ok: true })]);
     expect(out).toMatchObject({ language: 'de', direction: 'ltr', currency: 'EUR', numberLocale: 'de-DE', abstained: false });
     expect(out.meta[0]).toMatchObject({ asOf: '2026-12-01', period: { from: '2026-12-01' } });
-    expect(out.tables[0].rows[5]).toMatchObject({ value: 123456.78 });
+    expect(out.tables[0].rows[5]).toMatchObject({ value: '123456.78' });
     // The system prompt is built on the server from the pack.
     const system = llm.complete.mock.calls[0][0][0].content as string;
     expect(system).toContain('German');
@@ -315,7 +358,7 @@ describe('FinanceAssistantService (LLM mocked)', () => {
     const out = await service.chat(owner, plainToInstance(FinanceChatDto, { message: 'cash?' }), NOW);
     expect(out.abstained).toBe(true);
     expect(out.answer).toMatch(/Tabelle/);
-    expect(out.tables[0].rows[0]).toMatchObject({ value: 1000 });
+    expect(out.tables[0].rows[0]).toMatchObject({ value: '1000.00' });
   });
 
   it('answer language: hint wins, pack is the default, bad hint fails DTO validation', async () => {
