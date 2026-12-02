@@ -6,6 +6,7 @@ import {
   buildCreateBody,
   buildUpdateBody,
   groupLabel,
+  normalizeAmountText,
   normalizeDigits,
   roleLabel,
   validatePartyForm,
@@ -54,4 +55,22 @@ test("buildUpdateBody never sends the code", () => {
   const body = buildUpdateBody(valid);
   assert.ok(!("code" in body));
   assert.equal(body.name, "شرکت نمونه");
+});
+
+test("creditLimit stays a rial decimal string on the wire (backend converts to minor units)", () => {
+  assert.equal(buildCreateBody({ ...valid, creditLimit: "100000000" }).creditLimit, "100000000");
+  assert.equal(buildCreateBody({ ...valid, creditLimit: "100.5" }).creditLimit, "100.5");
+  assert.equal(buildCreateBody({ ...valid, creditLimit: "۱٬۰۰۰٫۵۰" }).creditLimit, "1000.50");
+  assert.equal(buildCreateBody({ ...valid, creditLimit: "1,000,000" }).creditLimit, "1000000");
+  assert.ok(!("creditLimit" in buildCreateBody({ ...valid, creditLimit: "  " })));
+  assert.equal(buildUpdateBody({ ...valid, creditLimit: "۲۵" }).creditLimit, "25");
+  // Large values stay exact (no float round-trip).
+  assert.equal(buildCreateBody({ ...valid, creditLimit: "9007199254740993.01" }).creditLimit, "9007199254740993.01");
+});
+
+test("normalizeAmountText and validation reject malformed amounts", () => {
+  assert.equal(normalizeAmountText(" ۱۲٬۳۴۵٫۶ "), "12345.6");
+  assert.ok(validatePartyForm({ ...valid, creditLimit: "1.234" }, "create"));
+  assert.ok(validatePartyForm({ ...valid, creditLimit: "abc" }, "create"));
+  assert.equal(validatePartyForm({ ...valid, creditLimit: "۱٬۰۰۰٫۵" }, "create"), null);
 });

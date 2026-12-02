@@ -98,9 +98,18 @@ export function validatePartyForm(input: PartyFormInput, mode: "create" | "edit"
   if (phone && !/^\+?\d{8,15}$/.test(phone)) return "شمارهٔ تلفن معتبر نیست.";
   const email = input.email.trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "نشانی ایمیل معتبر نیست.";
-  const credit = normalizeDigits(input.creditLimit.trim());
+  const credit = normalizeAmountText(input.creditLimit);
   if (credit && !/^\d+(\.\d{1,2})?$/.test(credit)) return "سقف اعتبار باید یک مبلغ معتبر باشد.";
   return null;
+}
+
+/**
+ * The backend CreatePartyDto/UpdatePartyDto take creditLimit as a RIAL decimal string (`^\d+(\.\d{1,2})?$`) and
+ * convert to minor units themselves (toMinor), and responses return rial too. So the wire value stays rial text:
+ * only digits and separators are normalised here (string ops, no float math); do not pre-convert to minor units.
+ */
+export function normalizeAmountText(value: string): string {
+  return normalizeDigits(value.trim()).replace(/[٫]/g, ".").replace(/[,٬\s]/g, "");
 }
 
 function optional(value: string): string | undefined {
@@ -119,7 +128,7 @@ export function buildCreateBody(input: PartyFormInput): CreatePartyBody {
   const nationalId = optional(input.nationalId);
   const economicCode = optional(input.economicCode);
   const phone = optional(input.phone);
-  const creditLimit = optional(input.creditLimit);
+  const creditLimit = normalizeAmountText(input.creditLimit) || undefined;
   const email = input.email.trim() || undefined;
   if (nationalId) body.nationalId = nationalId;
   if (economicCode) body.economicCode = economicCode;
