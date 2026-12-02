@@ -27,6 +27,9 @@ export interface MenuGroup {
  *
  * Footer: تنظیمات (Settings - /app/settings)
  */
+/** The finance assistant (typed or spoken CEO questions) lives under accounting. */
+export const FINANCE_ASSISTANT_HREF = "/app/accounting/assistant";
+
 export const MENU_GROUPS: MenuGroup[] = [
   {
     id: "home",
@@ -181,6 +184,13 @@ export const MENU_GROUPS: MenuGroup[] = [
     label: "حسابداری و مالیات",
     icon: "BookOpenCheck",
     items: [
+      {
+        href: FINANCE_ASSISTANT_HREF,
+        label: "دستیار مالی",
+        icon: "MessageSquareText",
+        module: "accounting",
+        keywords: ["finance assistant", "ai", "دستیار", "دستیار مالی", "سود", "نرخ دلار", "بدهکاران", "voice", "صوتی"],
+      },
       {
         href: "/app/accounting/vouchers",
         label: "اسناد حسابداری",
@@ -389,7 +399,9 @@ export function visibleGroups(
   opts: { assistantEnabled: boolean },
 ): MenuGroup[] {
   const isVisible = (item: MenuLeaf): boolean => {
-    if (item.href === "/app/assistant" && !opts.assistantEnabled) return false;
+    if ((item.href === "/app/assistant" || item.href === FINANCE_ASSISTANT_HREF) && !opts.assistantEnabled) return false;
+    // The endpoints need assistant:read on top of the accounting read the entry is listed under.
+    if (item.href === FINANCE_ASSISTANT_HREF && !can("assistant", "read")) return false;
     if (item.href === "/app") return true;
     if (!item.module) return true;
     return can(item.module, "read");
