@@ -43,7 +43,7 @@ async function main() {
   const utterance = args.find((a) => !a.startsWith('--')) ?? 'مهلت تجدیدنظرخواهی از رأی دادگاه حقوقی چقدر است؟';
   const lines: CheckLine[] = [];
   if (!cfg.judgeGatewayKey) lines.push({ ok: false, name: 'gateway key in env', detail: 'SMARTJUDGE_PHONE_GATEWAY_KEY empty' });
-  else lines.push({ ok: true, name: 'gateway key in env', detail: `set, ${cfg.judgeGatewayKey.length} chars` });
+  else lines.push({ ok: true, name: 'gateway key in env', detail: "set" });
   const o = await observe(utterance);
   lines.push(...evaluate(o));
   lines.push(...evaluateTts(await ttsHealth()));
