@@ -188,6 +188,18 @@ _TEXT_STYLE = (
     "مثل دوستی که حقوق می‌داند صمیمی ولی دقیق باش و هرگز ادعای حقوقی بدون پشتوانه نکن."
 )
 
+# Situation check: a retrieved article must match WHO wants WHAT before it is applied.
+# (Prod failure 2026-12: tenant who wants to STAY got the key-delivery procedure meant for a
+# tenant who wants to LEAVE.)
+_SITUATION_CHECK = (
+    "بررسی تطابق وضعیت: پیش از استناد به هر ماده، شرایط آن را با وقایع کاربر مقایسه کن (چه کسی چه می‌خواهد: "
+    "مثلاً مستأجر می‌خواهد بماند یا برود، موجر می‌خواهد تخلیه کند یا تحویل بگیرد). "
+    "اگر مادهٔ بازیابی‌شده حالت عکسِ وضعیت کاربر را پوشش می‌دهد، آن را به‌عنوان راه‌حل ارائه نکن؛ "
+    "بگو قانون در وضعیت خود کاربر چه می‌خواهد (مثلاً بدون دلیل قانونی و حکم مرجع صالح نمی‌شود کسی را بیرون کرد) "
+    "و در صورت نیاز فقط یک سؤال روشن‌کننده بپرس. "
+    "هر وقت به ماده‌ای استناد می‌کنی، هم نام قانون و هم شمارهٔ ماده را بگو."
+)
+
 _DISCLAIMER_GROUNDED = (
     "در پایان فقط یک جملهٔ کوتاه و به زبان خودت بگو که این راهنمایی جای مشورت با وکیل یا مرجع صالح را نمی‌گیرد؛ "
     "این جمله را در هر پاسخ تکرار نکن و اگر پرسش ساده و کم‌ریسک است می‌توانی حذفش کنی."
@@ -272,6 +284,8 @@ def build_system_prompt(domains: list[dict[str, Any]], grounded: bool, user_text
     parts: list[str] = [_ROLE]
     parts.append((_GROUNDING_RULES + " " + _TEXT_GROUNDING_RULES) if grounded else _UNGROUNDED_RULES)
     parts.append(_TEXT_STYLE)
+    if grounded:
+        parts.append(_SITUATION_CHECK)
     parts.append(_DISCLAIMER_GROUNDED if grounded else _DISCLAIMER_UNGROUNDED)
     parts.append(_cs.LATIN_DIGITS_INSTRUCTION)
     case_domains = _case_domains(domains)
@@ -298,6 +312,7 @@ def build_text_prompt_basic(grounded: bool, user_text: str = "") -> str:
         _ROLE,
         (_GROUNDING_RULES + " " + _TEXT_GROUNDING_RULES) if grounded else _UNGROUNDED_RULES,
         _TEXT_STYLE,
+        _SITUATION_CHECK if grounded else "",
         _DISCLAIMER_GROUNDED if grounded else _DISCLAIMER_UNGROUNDED,
         _cs.LATIN_DIGITS_INSTRUCTION,
         *_ln.prompt_addenda(user_text),
