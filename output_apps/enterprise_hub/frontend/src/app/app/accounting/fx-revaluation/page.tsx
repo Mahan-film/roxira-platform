@@ -14,7 +14,8 @@ import { JalaliDateInput } from "@/components/ui/jalali-date-input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { postRevaluation, type ForeignCurrency, type RevaluationResult } from "@/lib/api/fx-revaluation-client";
-import { formatNumber } from "@/lib/fa-format";
+import { formatMoneyRial } from "@/lib/fa-format";
+import { minorToRialString } from "@/lib/minor-money";
 import {
   FOREIGN_CURRENCIES,
   MAX_BALANCES,
@@ -29,7 +30,7 @@ import {
 const SELECT_CLASS = "h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm";
 
 export default function FxRevaluationPage() {
-  const { can } = useAccess();
+  const { can, loading: accessLoading } = useAccess();
   const canPost = can("accounting", "post");
 
   const [period, setPeriod] = useState("");
@@ -71,7 +72,11 @@ export default function FxRevaluationPage() {
           icon={<RefreshCcw className="size-6" aria-hidden="true" />}
         />
 
-        {!canPost ? (
+        {accessLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            در حال بررسی دسترسی…
+          </p>
+        ) : !canPost ? (
           <ErrorNotice title="دسترسی کافی نیست" message="ثبت سند تسعیر ارز به دسترسی «قطعی‌سازی» در حسابداری نیاز دارد." />
         ) : (
           <Card>
@@ -117,7 +122,7 @@ export default function FxRevaluationPage() {
                         <Input id={`fx-amt-${index}`} inputMode="numeric" dir="ltr" value={row.foreignAmountMinor} onChange={(e) => setRow(index, "foreignAmountMinor", e.target.value)} />
                       </div>
                       <div className="grid gap-1">
-                        <Label htmlFor={`fx-book-${index}`}>ارزش دفتری ریالی</Label>
+                        <Label htmlFor={`fx-book-${index}`}>ارزش دفتری (ریال)</Label>
                         <Input id={`fx-book-${index}`} inputMode="numeric" dir="ltr" value={row.bookValueRialMinor} onChange={(e) => setRow(index, "bookValueRialMinor", e.target.value)} />
                       </div>
                       <div className="grid gap-1">
@@ -173,7 +178,7 @@ export default function FxRevaluationPage() {
             </CardHeader>
             <CardContent className="flex flex-col gap-3 overflow-x-auto">
               <p className="text-sm">
-                جمع سود: {formatNumber(result.plan.totalGainMinor)} — جمع زیان: {formatNumber(result.plan.totalLossMinor)} — اثر خالص: {formatNumber(result.plan.netImpactMinor)}
+                جمع سود: {formatMoneyRial(minorToRialString(result.plan.totalGainMinor))} — جمع زیان: {formatMoneyRial(minorToRialString(result.plan.totalLossMinor))} — اثر خالص: {formatMoneyRial(minorToRialString(result.plan.netImpactMinor))}
               </p>
               <Table>
                 <TableHeader>
@@ -197,10 +202,10 @@ export default function FxRevaluationPage() {
                         </span>
                       </TableCell>
                       <TableCell dir="ltr">{item.currency}</TableCell>
-                      <TableCell>{formatNumber(item.rateRialPerUnit)}</TableCell>
-                      <TableCell>{formatNumber(item.currentValueRialMinor)}</TableCell>
-                      <TableCell>{formatNumber(item.bookValueRialMinor)}</TableCell>
-                      <TableCell>{formatNumber(item.diffRialMinor)}</TableCell>
+                      <TableCell>{formatMoneyRial(item.rateRialPerUnit)}</TableCell>
+                      <TableCell>{formatMoneyRial(minorToRialString(item.currentValueRialMinor))}</TableCell>
+                      <TableCell>{formatMoneyRial(minorToRialString(item.bookValueRialMinor))}</TableCell>
+                      <TableCell>{formatMoneyRial(minorToRialString(item.diffRialMinor))}</TableCell>
                       <TableCell>{itemTypeLabel(item.type)}</TableCell>
                     </TableRow>
                   ))}

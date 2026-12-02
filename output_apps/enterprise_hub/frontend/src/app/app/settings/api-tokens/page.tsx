@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { JalaliDateInput } from "@/components/ui/jalali-date-input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -24,7 +25,7 @@ import { buildTokenBody, scopeLabel, STATE_LABELS, toggleScope, tokenState, vali
 import { formatJalaliDate, formatJalaliDateTime, formatNumber } from "@/lib/fa-format";
 
 export default function ApiTokensPage() {
-  const { can } = useAccess();
+  const { can, loading: accessLoading } = useAccess();
   const isAdmin = can("security", "admin");
 
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -54,6 +55,7 @@ export default function ApiTokensPage() {
   }, []);
 
   useEffect(() => {
+    if (accessLoading) return;
     if (!isAdmin) {
       setLoading(false);
       return;
@@ -61,7 +63,7 @@ export default function ApiTokensPage() {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [isAdmin, load]);
+  }, [accessLoading, isAdmin, load]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -106,7 +108,11 @@ export default function ApiTokensPage() {
           icon={<KeyRound className="size-6" aria-hidden="true" />}
         />
 
-        {!isAdmin ? (
+        {accessLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            در حال بررسی دسترسی…
+          </p>
+        ) : !isAdmin ? (
           <ErrorNotice title="دسترسی کافی نیست" message="مدیریت توکن‌های API به دسترسی «مدیریت» در امنیت سازمان نیاز دارد." />
         ) : (
           <>
@@ -145,8 +151,8 @@ export default function ApiTokensPage() {
                       <Input id="token-rate" inputMode="numeric" dir="ltr" value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} />
                     </div>
                     <div className="grid gap-1">
-                      <Label htmlFor="token-expiry">انقضا (میلادی، اختیاری)</Label>
-                      <Input id="token-expiry" type="date" dir="ltr" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
+                      <Label htmlFor="token-expiry">انقضا (اختیاری)</Label>
+                      <JalaliDateInput id="token-expiry" value={expiresOn} onChange={setExpiresOn} />
                     </div>
                   </div>
                   <fieldset className="flex flex-wrap gap-x-4 gap-y-2">

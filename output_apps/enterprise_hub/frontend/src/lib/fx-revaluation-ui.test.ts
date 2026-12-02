@@ -34,7 +34,7 @@ test("row fields follow the backend patterns", () => {
   assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, accountCode: "1" }] }));
   assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, accountName: " " }] }));
   assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, foreignAmountMinor: "-5" }] }));
-  assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, bookValueRialMinor: "1.5" }] }));
+  assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, bookValueRialMinor: "1.234" }] }));
   assert.ok(validateRevaluationForm({ ...form, rows: [{ ...row, rateRialPerUnit: "0" }] }));
   assert.equal(validateRevaluationForm({ ...form, rows: [{ ...row, rateRialPerUnit: "920000" }] }), null);
 });
@@ -42,6 +42,11 @@ test("row fields follow the backend patterns", () => {
 test("the same account and currency twice is rejected, a different currency is fine", () => {
   assert.ok(validateRevaluationForm({ ...form, rows: [row, { ...row }] }));
   assert.equal(validateRevaluationForm({ ...form, rows: [row, { ...row, currency: "EUR" }] }), null);
+});
+
+test("the book value is typed in rial and sent in minor units", () => {
+  const body = buildRevaluationBody({ ...form, rows: [{ ...row, bookValueRialMinor: "50,000.5" }] });
+  assert.equal(body.balances[0].bookValueRialMinor, "5000050");
 });
 
 test("buildRevaluationBody omits an empty rate and a false liability flag", () => {

@@ -38,7 +38,7 @@ import type { Warehouse } from "@/types/inventory";
 const SELECT_CLASS = "h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm";
 
 export default function InventoryOpeningsPage() {
-  const { can } = useAccess();
+  const { can, loading: accessLoading } = useAccess();
   const canDraft = can("inventory", "create");
   const canPost = can("inventory", "approve");
 
@@ -131,7 +131,11 @@ export default function InventoryOpeningsPage() {
         <ErrorNotice title="خطا" message={error} />
         <ErrorNotice title="خطا در دریافت انبارها" message={loadError} />
 
-        {!canDraft ? (
+        {accessLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            در حال بررسی دسترسی…
+          </p>
+        ) : !canDraft ? (
           <ErrorNotice title="دسترسی کافی نیست" message="ثبت موجودی اول دوره به دسترسی «ثبت و ویرایش» در کالا و انبار نیاز دارد." />
         ) : !review ? (
           <Card>

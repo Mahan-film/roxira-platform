@@ -16,7 +16,7 @@ import { formatNumber } from "@/lib/fa-format";
 import { buildReturnBody, emptyReturnLine, validateReturnForm, type ReturnLineInput } from "@/lib/sales-returns-ui";
 
 export default function SalesReturnsPage() {
-  const { can } = useAccess();
+  const { can, loading: accessLoading } = useAccess();
   const canCreate = can("invoicing", "create");
 
   const [invoiceId, setInvoiceId] = useState("");
@@ -60,7 +60,11 @@ export default function SalesReturnsPage() {
           icon={<PackageX className="size-6" aria-hidden="true" />}
         />
 
-        {!canCreate ? (
+        {accessLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            در حال بررسی دسترسی…
+          </p>
+        ) : !canCreate ? (
           <ErrorNotice title="دسترسی کافی نیست" message="ثبت برگشت از فروش به دسترسی «ثبت و ویرایش» در صورتحساب نیاز دارد." />
         ) : (
           <Card>

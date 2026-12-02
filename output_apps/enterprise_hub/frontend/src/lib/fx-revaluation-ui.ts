@@ -1,7 +1,11 @@
 import type { ForeignCurrency, RevaluationBody, RevaluationItem } from "./api/fx-revaluation-client.ts";
 import { isIsoDate } from "./iso-date.ts";
+import { rialToMinorString } from "./minor-money.ts";
 
-/** Pure helpers for the currency revaluation page (no React, no network). */
+/**
+ * Pure helpers for the currency revaluation page (no React, no network).
+ * `bookValueRialMinor` in the form is typed in rial and sent as minor units (x100); the foreign amount is typed in minor units.
+ */
 
 export const FOREIGN_CURRENCIES: ReadonlyArray<{ code: ForeignCurrency; label: string }> = [
   { code: "USD", label: "دلار آمریکا" },
@@ -64,7 +68,8 @@ export function validateRevaluationForm(input: RevaluationFormInput): string | n
     if (!row.accountName.trim()) return `${label}: عنوان حساب را وارد کنید.`;
     if (row.accountName.trim().length > 120) return `${label}: عنوان حساب حداکثر ۱۲۰ نویسه است.`;
     if (!/^\d{1,18}$/.test(asciiDigits(row.foreignAmountMinor.trim()))) return `${label}: مبلغ ارزی باید عدد صحیح (واحد جزء) باشد.`;
-    if (!/^\d{1,18}$/.test(asciiDigits(row.bookValueRialMinor.trim()))) return `${label}: ارزش دفتری ریالی باید عدد صحیح باشد.`;
+    const bookMinor = rialToMinorString(row.bookValueRialMinor);
+    if (bookMinor === null || bookMinor.length > 18) return `${label}: ارزش دفتری باید مبلغ ریالی نامنفی با حداکثر دو رقم اعشار باشد.`;
     const rate = asciiDigits(row.rateRialPerUnit.trim());
     if (rate && !/^[1-9]\d{0,17}$/.test(rate)) return `${label}: نرخ باید عدد صحیح مثبت باشد.`;
     const key = `${code}:${row.currency}`;
@@ -85,7 +90,7 @@ export function buildRevaluationBody(input: RevaluationFormInput): RevaluationBo
         accountName: row.accountName.trim(),
         currency: row.currency,
         foreignAmountMinor: asciiDigits(row.foreignAmountMinor.trim()),
-        bookValueRialMinor: asciiDigits(row.bookValueRialMinor.trim()),
+        bookValueRialMinor: rialToMinorString(row.bookValueRialMinor) ?? "0",
         ...(rate ? { rateRialPerUnit: rate } : {}),
         ...(row.isLiability ? { isLiability: true } : {}),
       };
