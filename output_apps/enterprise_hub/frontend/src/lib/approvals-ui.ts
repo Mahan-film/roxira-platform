@@ -1,4 +1,5 @@
 import type { ApprovalRequestStatus } from "./api/approvals-client.ts";
+import { rialToMinorString } from "./minor-money.ts";
 
 /** Pure helpers for the approvals page (no React, no network). */
 
@@ -19,12 +20,9 @@ export const STATUS_FILTERS: ReadonlyArray<{ value: ApprovalRequestStatus | ""; 
   { value: "EXPIRED", label: STATUS_LABELS.EXPIRED },
 ];
 
+/** Only resource types the backend itself defines get a label; any other type is shown as-is. */
 const RESOURCE_LABELS: Record<string, string> = {
   policy_change: "تغییر قاعدهٔ حفاظتی",
-  journal_entry: "سند حسابداری",
-  invoice: "صورتحساب",
-  payment: "پرداخت",
-  purchase_order: "سفارش خرید",
 };
 
 /** Persian label for a resource type; unknown types are shown as-is. */
@@ -69,17 +67,19 @@ export interface RuleFormInput {
   approverRole: string;
 }
 
-const DIGITS = /^\d+$/;
-
-/** Returns a Persian error message, or null when the approval-rule form may be submitted. */
+/**
+ * Amounts in the rule form are typed in rial (up to two decimals) and sent as minor units
+ * (hundredths of a rial), the same unit the approval engine compares against.
+ * Returns a Persian error message, or null when the approval-rule form may be submitted.
+ */
 export function validateRuleForm(input: RuleFormInput): string | null {
   if (!input.resourceType.trim()) return "نوع منبع را وارد کنید.";
   if (!/^[1-9]\d*$/.test(input.stepOrder.trim())) return "شمارهٔ مرحله باید عدد صحیح مثبت باشد.";
   if (!input.approverRole.trim()) return "نقش تأییدکننده را وارد کنید.";
-  const min = input.minAmountMinor.trim();
-  const max = input.maxAmountMinor.trim();
-  if (min && !DIGITS.test(min)) return "حداقل مبلغ باید عدد صحیح باشد.";
-  if (max && !DIGITS.test(max)) return "سقف مبلغ باید عدد صحیح باشد.";
+  const min = input.minAmountMinor.trim() ? rialToMinorString(input.minAmountMinor) : "";
+  const max = input.maxAmountMinor.trim() ? rialToMinorString(input.maxAmountMinor) : "";
+  if (min === null) return "حداقل مبلغ باید مبلغ ریالی نامنفی با حداکثر دو رقم اعشار باشد.";
+  if (max === null) return "سقف مبلغ باید مبلغ ریالی نامنفی با حداکثر دو رقم اعشار باشد.";
   if (min && max && BigInt(min) > BigInt(max)) return "حداقل مبلغ نباید از سقف بیشتر باشد.";
   return null;
 }
@@ -91,8 +91,8 @@ export function buildRuleBody(input: RuleFormInput): {
   maxAmountMinor?: string;
   approverRole: string;
 } {
-  const min = input.minAmountMinor.trim();
-  const max = input.maxAmountMinor.trim();
+  const min = input.minAmountMinor.trim() ? (rialToMinorString(input.minAmountMinor) ?? "") : "";
+  const max = input.maxAmountMinor.trim() ? (rialToMinorString(input.maxAmountMinor) ?? "") : "";
   return {
     resourceType: input.resourceType.trim(),
     stepOrder: Number(input.stepOrder.trim()),
