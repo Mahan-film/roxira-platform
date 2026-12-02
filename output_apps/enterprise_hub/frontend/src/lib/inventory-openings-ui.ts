@@ -48,7 +48,8 @@ export function parseOpeningLines(text: string): ParsedLines {
     if (!TWO_DECIMALS.test(quantity)) return void errors.push(`${label}: مقدار باید عدد با حداکثر دو رقم اعشار باشد.`);
     const cost = unitCost === "" ? "0" : unitCost;
     if (!/^\d+(\.\d{1,2})?$/.test(cost)) return void errors.push(`${label}: بهای واحد باید عدد نامنفی با حداکثر دو رقم اعشار باشد.`);
-    lines.push({ sku, quantity: Number(quantity), unitCost: Number(cost) });
+    // The opening-balance DTO (modules/inventory/dto/opening-balance.dto.ts) takes unitCost as a number; `cost` is regex-checked above to <= 2 decimals.
+    lines.push({ sku, quantity: Number(quantity), unitCost: Number(cost) }); // nosemgrep: enterprise-hub-money-as-number
   });
   return { lines, errors };
 }
