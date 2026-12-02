@@ -1367,6 +1367,30 @@
     "partner_advisor": false,
     "legacy_member": false
   },
+  "GET /enterprise-hub/data-import/export/sql (TenantSqlExportController.exportSql)": {
+    "policy": "data_import:export",
+    "owner": true,
+    "admin": true,
+    "accountant": false,
+    "sales": false,
+    "cheque_reviewer": false,
+    "hr": false,
+    "read_only": false,
+    "partner_advisor": false,
+    "legacy_member": false
+  },
+  "GET /enterprise-hub/data-import/export/sqlite (TenantSqlExportController.exportSqlite)": {
+    "policy": "data_import:export",
+    "owner": true,
+    "admin": true,
+    "accountant": false,
+    "sales": false,
+    "cheque_reviewer": false,
+    "hr": false,
+    "read_only": false,
+    "partner_advisor": false,
+    "legacy_member": false
+  },
   "GET /enterprise-hub/data-import/export/tabular (TenantExportController.exportTabular)": {
     "policy": "data_import:export",
     "owner": true,
