@@ -7,6 +7,8 @@ export type FinanceDirection = "rtl" | "ltr";
 
 export interface FinanceContext {
   enabled: boolean;
+  /** False when voice must not be used (EU routing without an EU speech provider). */
+  voiceAvailable: boolean;
   language: FinanceLanguage;
   direction: FinanceDirection;
   /** ISO 4217 code of the ledger currency of the country pack. */
@@ -42,7 +44,8 @@ export interface FinanceTable {
 export interface FinanceMeta {
   tool: string;
   period: { from: string; to: string; label: string } | null;
-  asOf: string;
+  /** Null for a configured reference value (exchange rate) that carries no date. */
+  asOf: string | null;
   currency: string;
   note?: string;
 }

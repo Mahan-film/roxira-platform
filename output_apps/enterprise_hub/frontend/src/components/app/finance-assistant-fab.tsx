@@ -19,7 +19,7 @@ export function FinanceAssistantFab({ pathname }: { pathname: string }) {
   const [open, setOpen] = useState(false);
   const [everOpened, setEverOpened] = useState(false);
 
-  if (!enabled || !can("accounting", "read") || pathname.startsWith(FINANCE_ASSISTANT_HREF)) {
+  if (!enabled || !can("accounting", "read") || !can("assistant", "read") || pathname.startsWith(FINANCE_ASSISTANT_HREF)) {
     return null;
   }
 

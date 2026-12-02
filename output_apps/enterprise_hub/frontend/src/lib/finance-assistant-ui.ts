@@ -1,3 +1,4 @@
+import { formatMoneyRial } from "./fa-format.ts";
 import type { FinanceCell, FinanceLanguage, FinanceTableColumn } from "../types/finance-assistant";
 
 /** Panel texts per language. The app itself is Persian; a DE-pack company gets German or English. */
@@ -121,11 +122,13 @@ export function formatFinanceCell(
   // Huge exact amounts arrive as decimal strings: show them untouched instead of rounding.
   if (typeof value === "string") return value;
   try {
+    // Rial amounts follow the platform rule (fa-format), never raw Intl.
+    if (kind === "money" && currency === "IRR") return formatMoneyRial(value);
     if (kind === "money") {
       return new Intl.NumberFormat(locale, {
         style: "currency",
         currency,
-        maximumFractionDigits: currency === "IRR" ? 0 : 2,
+        maximumFractionDigits: 2,
       }).format(value);
     }
     if (kind === "int") return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);

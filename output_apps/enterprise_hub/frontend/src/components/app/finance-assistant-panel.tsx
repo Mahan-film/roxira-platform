@@ -48,9 +48,11 @@ function MetaLine({
           {" · "}
         </span>
       )}
-      <span>
-        {labels.asOf}: <span dir="ltr">{meta.asOf}</span>
-      </span>
+      {meta.asOf && (
+        <span>
+          {labels.asOf}: <span dir="ltr">{meta.asOf}</span>
+        </span>
+      )}
       {meta.note && <span> · {meta.note}</span>}
     </p>
   );
@@ -153,6 +155,7 @@ export function FinanceAssistantPanel({
           ? current
           : {
               enabled: true,
+              voiceAvailable: true,
               language: response.language,
               direction: response.direction,
               currency: response.currency,
@@ -311,12 +314,13 @@ export function FinanceAssistantPanel({
           aria-label={recorder.recording ? ui.micStop : ui.micStart}
           aria-pressed={recorder.recording}
           data-testid="finance-mic"
-          disabled={busy && !recorder.recording}
+          disabled={(busy && !recorder.recording) || context?.voiceAvailable === false}
+          title={context?.voiceAvailable === false ? ui.micUnsupported : undefined}
           onClick={() => (recorder.recording ? recorder.stop() : void recorder.start())}
         >
           {recorder.recording ? <Square className="size-4" aria-hidden="true" /> : <Mic className="size-4" aria-hidden="true" />}
         </Button>
-        <Button type="submit" disabled={busy || !input.trim()} aria-label={ui.send} data-testid="finance-send">
+        <Button type="submit" disabled={busy || recorder.recording || !input.trim()} aria-label={ui.send} data-testid="finance-send">
           <SendHorizontal className={cn("size-4", direction === "rtl" && "rotate-180")} aria-hidden="true" />
         </Button>
       </form>

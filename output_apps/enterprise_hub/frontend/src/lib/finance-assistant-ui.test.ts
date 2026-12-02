@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { formatMoneyRial } from "./fa-format.ts";
 import {
   FINANCE_UI,
   directionOf,
@@ -29,7 +30,7 @@ test("money, int and rate cells use the locale and currency of the company", () 
   assert.match(formatFinanceCell(1234.5, "money", "EUR", "en-US"), /€1,234\.50/);
   assert.equal(formatFinanceCell(3, "int", "EUR", "en-US"), "3");
   assert.equal(formatFinanceCell(0.92, "rate", "EUR", "en-US"), "0.92");
-  assert.doesNotMatch(formatFinanceCell(1000, "money", "IRR", "en-US"), /\.00/);
+  assert.equal(formatFinanceCell(1000, "money", "IRR", "fa-IR"), formatMoneyRial(1000));
 });
 
 test("null and exact-string cells are never rounded", () => {
