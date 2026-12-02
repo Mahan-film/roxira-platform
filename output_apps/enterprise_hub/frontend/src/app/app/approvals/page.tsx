@@ -34,7 +34,8 @@ import {
   stepProgress,
   validateRuleForm,
 } from "@/lib/approvals-ui";
-import { formatJalaliDateTime, formatNumber } from "@/lib/fa-format";
+import { formatJalaliDateTime, formatMoneyRial, formatNumber } from "@/lib/fa-format";
+import { minorToRialString } from "@/lib/minor-money";
 
 const EMPTY_RULE = { resourceType: "", stepOrder: "1", minAmountMinor: "", maxAmountMinor: "", approverRole: "" };
 
@@ -263,8 +264,8 @@ export default function ApprovalsPage() {
                       <TableRow key={rule.id}>
                         <TableCell>{resourceTypeLabel(rule.resourceType)}</TableCell>
                         <TableCell>{formatNumber(rule.stepOrder)}</TableCell>
-                        <TableCell>{formatNumber(rule.minAmountMinor)}</TableCell>
-                        <TableCell>{rule.maxAmountMinor === null ? "بدون سقف" : formatNumber(rule.maxAmountMinor)}</TableCell>
+                        <TableCell>{formatMoneyRial(minorToRialString(rule.minAmountMinor))}</TableCell>
+                        <TableCell>{rule.maxAmountMinor === null ? "بدون سقف" : formatMoneyRial(minorToRialString(rule.maxAmountMinor))}</TableCell>
                         <TableCell>{rule.approverRole}</TableCell>
                         <TableCell>
                           <Badge variant={rule.active ? "default" : "secondary"}>{rule.active ? "فعال" : "غیرفعال"}</Badge>
@@ -287,12 +288,12 @@ export default function ApprovalsPage() {
                   <Input id="rule-step" inputMode="numeric" value={ruleForm.stepOrder} onChange={(e) => field("stepOrder", e.target.value)} />
                 </div>
                 <div className="grid gap-1">
-                  <Label htmlFor="rule-min">از مبلغ (کوچک‌ترین واحد)</Label>
-                  <Input id="rule-min" inputMode="numeric" value={ruleForm.minAmountMinor} onChange={(e) => field("minAmountMinor", e.target.value)} />
+                  <Label htmlFor="rule-min">از مبلغ (ریال)</Label>
+                  <Input id="rule-min" inputMode="decimal" value={ruleForm.minAmountMinor} onChange={(e) => field("minAmountMinor", e.target.value)} />
                 </div>
                 <div className="grid gap-1">
-                  <Label htmlFor="rule-max">تا مبلغ (خالی = بدون سقف)</Label>
-                  <Input id="rule-max" inputMode="numeric" value={ruleForm.maxAmountMinor} onChange={(e) => field("maxAmountMinor", e.target.value)} />
+                  <Label htmlFor="rule-max">تا مبلغ (ریال، خالی = بدون سقف)</Label>
+                  <Input id="rule-max" inputMode="decimal" value={ruleForm.maxAmountMinor} onChange={(e) => field("maxAmountMinor", e.target.value)} />
                 </div>
                 <div className="grid gap-1">
                   <Label htmlFor="rule-role">نقش تأییدکننده</Label>
@@ -340,7 +341,7 @@ function RequestRows({ request, open, detail, canDecide, comment, onComment, dec
             {request.resourceId}
           </span>
         </TableCell>
-        <TableCell>{formatNumber(request.amountMinor)}</TableCell>
+        <TableCell>{formatMoneyRial(minorToRialString(request.amountMinor))}</TableCell>
         <TableCell>
           <Badge variant={statusVariant(request.status)}>{statusLabel(request.status)}</Badge>
         </TableCell>
