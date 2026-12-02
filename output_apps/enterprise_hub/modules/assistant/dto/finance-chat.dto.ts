@@ -37,7 +37,7 @@ export class FinanceMetaDto {
   @ApiProperty() tool: string;
   @ApiProperty({ nullable: true, type: 'object', additionalProperties: true, description: '{ from, to, label } inclusive civil days; null for point-in-time data' })
   period: { from: string; to: string; label: string } | null;
-  @ApiProperty({ description: 'Civil day the data was read at' }) asOf: string;
+  @ApiProperty({ nullable: true, type: String, description: 'Civil day the data was read at; null for a configured reference value without a date' }) asOf: string | null;
   @ApiProperty() currency: string;
   @ApiPropertyOptional() note?: string;
 }

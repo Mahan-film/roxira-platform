@@ -24,6 +24,7 @@ import {
 } from '../validator/numeric-validator';
 import {
   AssistantLlmService,
+  CompleteOptions,
   CustomerDataDegradedException,
   LlmMessage,
 } from './assistant-llm.service';
@@ -97,6 +98,11 @@ export interface AssistantProfile {
   tableOnlyMessage: string;
   /** Retry instruction naming the unsupported numbers. */
   retryPrompt(unsupported: string): string;
+  /** Texts of the loop that would otherwise be Persian. */
+  noAnswerMessage: string;
+  incompleteMessage: string;
+  /** Routing options of the model call (for example EU-resident providers only). */
+  llmOptions?: CompleteOptions;
 }
 
 /**
@@ -169,11 +175,12 @@ export class AssistantService {
         const allowTools =
           round < ASSISTANT_MAX_ROUNDS - 1 && used.length < ASSISTANT_MAX_TOOL_CALLS;
 
-        const turn = await this.llm.complete(
+        const turn = await this.complete(
           messages,
           toolset.definitions(),
           allowTools ? 'auto' : 'none',
           deadlineAt,
+          profile,
         );
 
         model = turn.model;
@@ -186,7 +193,7 @@ export class AssistantService {
 
         if (turn.toolCalls.length === 0 || !allowTools) {
           const verifiedOutcome = await this.verified({
-            draft: turn.content ?? 'پاسخی دریافت نشد.',
+            draft: turn.content ?? profile?.noAnswerMessage ?? 'پاسخی دریافت نشد.',
             messages,
             evidence,
             userTexts,
@@ -286,7 +293,7 @@ export class AssistantService {
     }
 
     const unreachedOutcome: AssistantChatResponseDto = {
-      answer: 'پاسخ کامل در تعداد مراحل مجاز به دست نیامد. پرسش را ساده‌تر کنید.',
+      answer: profile?.incompleteMessage ?? 'پاسخ کامل در تعداد مراحل مجاز به دست نیامد. پرسش را ساده‌تر کنید.',
       toolCalls: used,
       model,
       abstained: false,
@@ -308,6 +315,19 @@ export class AssistantService {
     });
 
     return unreachedOutcome;
+  }
+
+  /** One model turn; the finance profile may restrict the providers (EU tenant). */
+  private complete(
+    messages: LlmMessage[],
+    tools: AssistantToolDefinition[],
+    toolChoice: 'auto' | 'none',
+    deadlineAt: number,
+    profile?: AssistantProfile,
+  ) {
+    return profile?.llmOptions
+      ? this.llm.complete(messages, tools, toolChoice, deadlineAt, profile.llmOptions)
+      : this.llm.complete(messages, tools, toolChoice, deadlineAt);
   }
 
   /**
@@ -349,11 +369,12 @@ export class AssistantService {
         },
       );
       try {
-        const retry = await this.llm.complete(
+        const retry = await this.complete(
           input.messages,
           (input.profile?.tools ?? this.tools).definitions(),
           'none',
           input.deadlineAt,
+          input.profile,
         );
         model = retry.model;
         if (retry.content?.trim()) {

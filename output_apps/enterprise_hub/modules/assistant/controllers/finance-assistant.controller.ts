@@ -58,6 +58,7 @@ export class FinanceAssistantController {
       direction: ctx.direction,
       currency: ctx.currency,
       numberLocale: ctx.numberLocale,
+      voiceAvailable: this.finance.voiceAvailable(ctx),
       voiceMaxBytes: FINANCE_VOICE_MAX_BYTES,
       voiceMaxSeconds: 60,
     };

@@ -11,6 +11,7 @@ describe('FinanceAssistantController feature flag', () => {
     const service = {
       chat: jest.fn().mockResolvedValue({ answer: 'ok' }),
       transcribe: jest.fn().mockResolvedValue({ text: 'hi' }),
+      voiceAvailable: jest.fn().mockReturnValue(true),
       context: jest.fn().mockResolvedValue({ language: 'de', direction: 'ltr', currency: 'EUR', numberLocale: 'de-DE' }),
     };
     const config = { get: (_k: string, fallback?: string) => value ?? fallback };

@@ -282,3 +282,65 @@ describe('AssistantLlmService', () => {
     expect(pool['openrouter-free']?.customerData).toBe('forbidden');
   });
 });
+
+describe('AssistantLlmService EU tenant routing', () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'assistant-eu-'));
+  const file = path.join(dir, 'models.yaml');
+  fs.writeFileSync(
+    file,
+    `
+roles:
+  eu_tenant:
+    data_policy: eu_no_log
+    models:
+      - id: mistral-medium-latest
+  free:
+    data_policy: non_sensitive_only
+    models:
+      - id: vendor/free-a:free
+  cheap:
+    data_policy: standard
+    models:
+      - id: vendor/paid-a
+`,
+  );
+  fs.writeFileSync(path.join(dir, 'ai_data_policy.json'), fs.readFileSync(path.resolve(__dirname, '../../../../config/ai_data_policy.json'), 'utf8'));
+  const config = { get: (key: string, fallback?: string) => ({ OPENROUTER_API_KEY: 'test', MODELS_CONFIG_PATH: file, KEYPOOL_URL: 'http://gateway.invalid' })[key] ?? fallback } as never;
+  const originalFetch = global.fetch;
+  const originalEnv = process.env.ROXIRA_EU_TENANT_AI_PROFILE;
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (originalEnv === undefined) delete process.env.ROXIRA_EU_TENANT_AI_PROFILE;
+    else process.env.ROXIRA_EU_TENANT_AI_PROFILE = originalEnv;
+  });
+
+  const okFetch = (urls: string[], models: string[]) =>
+    jest.fn(async (url: unknown, init?: { body?: unknown }) => {
+      urls.push(String(url));
+      models.push(JSON.parse(String(init?.body)).model);
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok', tool_calls: [] } }] }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+  it('uses only the eu_tenant role and never the gateway when the EU profile is on', async () => {
+    process.env.ROXIRA_EU_TENANT_AI_PROFILE = '1';
+    const urls: string[] = [];
+    const models: string[] = [];
+    global.fetch = okFetch(urls, models);
+    const service = new AssistantLlmService(config);
+    expect(service.euProfileActive()).toBe(true);
+    await service.complete([{ role: 'user', content: 'x' }], [], 'auto', undefined, { euTenant: true });
+    expect(models).toEqual(['mistral-medium-latest']);
+    expect(urls.some((u) => u.includes('gateway.invalid'))).toBe(false);
+  });
+
+  it('ignores the EU hint while the EU profile is off (standard routing, gateway first)', async () => {
+    delete process.env.ROXIRA_EU_TENANT_AI_PROFILE;
+    const urls: string[] = [];
+    const models: string[] = [];
+    global.fetch = okFetch(urls, models);
+    const service = new AssistantLlmService(config);
+    expect(service.euProfileActive()).toBe(false);
+    await service.complete([{ role: 'user', content: 'x' }], [], 'auto', undefined, { euTenant: true });
+    expect(urls[0]).toContain('gateway.invalid');
+  });
+});

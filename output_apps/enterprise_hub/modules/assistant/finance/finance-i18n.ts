@@ -92,6 +92,25 @@ export const FINANCE_TABLE_ONLY: Record<FinanceLanguage, string> = {
   en: 'The written answer could not be verified; the verified data is in the table.',
 };
 
+export const FINANCE_NO_ANSWER: Record<FinanceLanguage, string> = {
+  fa: 'پاسخی دریافت نشد.',
+  de: 'Keine Antwort erhalten.',
+  en: 'No answer received.',
+};
+
+export const FINANCE_INCOMPLETE: Record<FinanceLanguage, string> = {
+  fa: 'پاسخ کامل در تعداد مراحل مجاز به دست نیامد. پرسش را ساده‌تر کنید.',
+  de: 'Die vollständige Antwort war in der erlaubten Schrittzahl nicht möglich. Bitte einfacher fragen.',
+  en: 'The full answer was not possible within the allowed steps. Please ask more simply.',
+};
+
+/** Message of the 429 answer (the limiter itself speaks Persian). */
+export const FINANCE_RATE_LIMITED: Record<FinanceLanguage, string> = {
+  fa: 'سقف پرسش در ساعت برای سازمان شما پر شده است.',
+  de: 'Das Fragenlimit pro Stunde für Ihr Unternehmen ist erreicht.',
+  en: 'The hourly question limit of your company has been reached.',
+};
+
 export const FINANCE_LANGUAGE_NAME: Record<FinanceLanguage, string> = {
   fa: 'Persian (Farsi)',
   de: 'German',

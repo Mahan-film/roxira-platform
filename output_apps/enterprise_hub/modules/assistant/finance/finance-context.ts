@@ -1,4 +1,5 @@
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
+import { EU_MEMBER_STATES } from '../../country_packs/de/de-vat';
 import { CountryPack } from '../../country_packs/country-pack.types';
 import { requireTenantId } from '../../tenants/tenant-context';
 
@@ -24,6 +25,8 @@ export interface FinanceContext {
   /** Locale tag the client should use for Intl number and date formatting. */
   numberLocale: string;
   packCountry: string | null;
+  /** The company is in an EU member state: only EU-resident, no-training AI providers may see its data. */
+  euTenant: boolean;
 }
 
 /** Used when no pack is bound to the request (the platform default pack). */
@@ -52,7 +55,7 @@ export function buildFinanceContext(
 ): FinanceContext {
   const tenantId = requireTenantId(request);
   if (!pack) {
-    return { tenantId, ...DEFAULT_CONTEXT, language: baseLanguage(hint) ?? DEFAULT_CONTEXT.language, packCountry: null };
+    return { tenantId, ...DEFAULT_CONTEXT, language: baseLanguage(hint) ?? DEFAULT_CONTEXT.language, packCountry: null, euTenant: false };
   }
   const packLanguage = baseLanguage(pack.locale.languages[0]) ?? 'en';
   return {
@@ -64,5 +67,7 @@ export function buildFinanceContext(
     calendar: pack.calendars.primary === 'jalali' ? 'jalali' : 'gregorian',
     numberLocale: pack.locale.languages[0] ?? 'en',
     packCountry: pack.country,
+    // EU_MEMBER_STATES leaves out DE (it lists the other member states), so DE is added here.
+    euTenant: pack.country === 'DE' || EU_MEMBER_STATES.has(pack.country),
   };
 }

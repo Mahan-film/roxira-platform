@@ -52,6 +52,8 @@ export interface KeyPoolProviderInfo {
 export interface CompleteOptions {
   dataClass?: 'customer_data' | 'standard';
   strictCustomerData?: boolean;
+  /** EU-resident, no-training providers only (eu_tenant profile of the AI data policy). Skips the gateway. */
+  euTenant?: boolean;
 }
 
 /** خطای اختصاصی عدم دسترسی به استخرهای مجاز داده مشتری هنگام غیرفعال بودن fallback رایگان. */
@@ -104,10 +106,10 @@ export function readRoleModelIds(yamlText: string, role: string): string[] {
 }
 
 /** فهرست مدل‌های نامزد: نقش رایگان اول، سپس نقش پولی (AGENTS.md §4). */
-export function buildCandidates(yamlText: string): ModelCandidate[] {
+export function buildCandidates(yamlText: string, roles: readonly string[] = ASSISTANT_MODEL_ROLES): ModelCandidate[] {
   const seen = new Set<string>();
   const candidates: ModelCandidate[] = [];
-  for (const role of ASSISTANT_MODEL_ROLES) {
+  for (const role of roles) {
     for (const id of readRoleModelIds(yamlText, role)) {
       if (!seen.has(id)) {
         seen.add(id);
@@ -199,7 +201,7 @@ export function selectAttempts(
 @Injectable()
 export class AssistantLlmService {
   private readonly logger = new Logger(AssistantLlmService.name);
-  private cachedCandidates: ModelCandidate[] | null = null;
+  private readonly cachedCandidates = new Map<string, ModelCandidate[]>();
 
   constructor(private readonly config: ConfigService) {}
 
@@ -232,7 +234,10 @@ export class AssistantLlmService {
       this.config.get<string>('LITELLM_API_KEY', '')
     ).trim();
 
-    if (gatewayUrl && remaining() > 0) {
+    // EU routing applies only when the EU tenant profile is switched on (ai_data_policy.json / ROXIRA_EU_TENANT_AI_PROFILE).
+    const euRouting = options?.euTenant === true && this.euProfileActive();
+    // The residency of the gateway upstream is unknown: an EU tenant never uses it.
+    if (gatewayUrl && remaining() > 0 && !euRouting) {
       try {
         const turn = await this.requestGateway(
           gatewayUrl,
@@ -259,7 +264,7 @@ export class AssistantLlmService {
     const freeFallbackAllowed =
       String(this.config.get<string>('CUSTOMER_DATA_FREE_FALLBACK', 'true')).toLowerCase() !== 'false';
 
-    let candidates = selectAttempts(this.candidates());
+    let candidates = selectAttempts(this.candidates(euRouting));
 
     // اگر داده مشتری اکید باشد و fallback رایگان خاموش باشد، مدل‌های رایگان حذف می‌شوند
     if (options?.strictCustomerData || !freeFallbackAllowed) {
@@ -449,19 +454,31 @@ export class AssistantLlmService {
     return turn;
   }
 
+  /** True when the EU tenant AI profile is switched on (config/ai_data_policy.json or ROXIRA_EU_TENANT_AI_PROFILE). */
+  euProfileActive(): boolean {
+    try {
+      return loadAiDataPolicy(this.modelConfigPaths()).euProfile.enabled === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** مدل‌های نامزد از `config/models.yaml` (یک‌بار خوانده و نگه داشته می‌شود). */
-  private candidates(): ModelCandidate[] {
-    if (this.cachedCandidates) {
-      return this.cachedCandidates;
+  private candidates(euTenant = false): ModelCandidate[] {
+    const cacheKey = euTenant ? 'eu' : 'standard';
+    const cached = this.cachedCandidates.get(cacheKey);
+    if (cached) {
+      return cached;
     }
     const paths = this.modelConfigPaths();
     // The assistant sees tenant accounting data through its tools: only providers the policy allows.
-    const policy = loadAiDataPolicy(paths);
+    const basePolicy = loadAiDataPolicy(paths);
+    const policy = euTenant ? basePolicy.forTenant({ isEuTenant: true }) : basePolicy;
     for (const file of paths) {
       try {
-        const found = policy.filterModels('tenant-business', buildCandidates(fs.readFileSync(file, 'utf8')));
+        const found = policy.filterModels('tenant-business', buildCandidates(fs.readFileSync(file, 'utf8'), euTenant ? ['eu_tenant'] : ASSISTANT_MODEL_ROLES));
         if (found.length > 0) {
-          this.cachedCandidates = found;
+          this.cachedCandidates.set(cacheKey, found);
           return found;
         }
       } catch {

@@ -56,7 +56,8 @@ export interface FinanceTable {
 export interface FinanceMeta {
   tool: FinanceToolName;
   period: { from: string; to: string; label: string } | null;
-  asOf: string;
+  /** Civil day the data was read at; null for a configured reference value that carries no date. */
+  asOf: string | null;
   currency: string;
   note?: string;
 }
@@ -184,7 +185,7 @@ export class FinanceToolsService {
   async execute(tool: FinanceToolName, request: AuthenticatedRequest, args: Args, ctx: FinanceContext, now: Date): Promise<HandlerOutput> {
     switch (tool) {
       case 'get_fx_rate':
-        return this.fxRate(args, ctx, now);
+        return this.fxRate(args, ctx);
       case 'get_profit_and_loss':
         return this.profitAndLoss(request, args, ctx, now);
       case 'get_cash_balance':
@@ -210,7 +211,7 @@ export class FinanceToolsService {
     return resolveFinancePeriod({ period: 'today' }, ctx, now).asOf;
   }
 
-  private async fxRate(args: Args, ctx: FinanceContext, now: Date): Promise<HandlerOutput> {
+  private async fxRate(args: Args, ctx: FinanceContext): Promise<HandlerOutput> {
     if (!this.currencies) throw new BadRequestException('Exchange rates are not available.');
     const from = (stringArg(args, 'from') ?? 'USD').toUpperCase();
     const to = (stringArg(args, 'to') ?? ctx.currency).toUpperCase();
@@ -218,23 +219,23 @@ export class FinanceToolsService {
       throw new BadRequestException(`Unsupported currency. Supported: ${Object.keys(CURRENCY_METADATA).join(', ')}`);
     }
     const rate = this.currencies.getRate(from as Currency, to as Currency);
-    const asOf = this.today(ctx, now);
+    // The rate is an environment override or a built-in default constant: it has no quote date, so none is shown.
     return {
       result: {
         source_record_id: `fx:${from}:${to}`,
         from,
         to,
         rate,
-        asOf,
         source: 'configured_reference_rate',
         isLiveMarketRate: false,
-        note: 'Reference rate configured in the platform, not a live market quote. Say so in the answer.',
+        quoteDate: null,
+        note: 'Reference rate configured in the platform, not a live market quote and without a quote date. Say so in the answer.',
       },
       table: {
         columns: [this.col(ctx, 'currency', 'text', 'from'), this.col(ctx, 'currency', 'text', 'to'), this.col(ctx, 'rate', 'rate')],
         rows: [{ from, to, rate }],
       },
-      meta: { period: null, asOf, currency: to, note: 'reference rate, not a live quote' },
+      meta: { period: null, asOf: null, currency: to, note: 'reference rate, not a live quote' },
     };
   }
 
@@ -351,9 +352,11 @@ export class FinanceToolsService {
         side,
         asOf,
         currency: ctx.currency,
-        totalOpen: amt(report.totals.balance),
+        totalOpen: amt(report.totals.open),
+        unappliedCredits: amt(report.totals.unapplied),
+        netBalance: amt(report.totals.balance),
         overThirtyDays: amt(over30),
-        ...(irr ? { totalOpenToman: tmn(report.totals.balance), overThirtyDaysToman: tmn(over30) } : {}),
+        ...(irr ? { totalOpenToman: tmn(report.totals.open), overThirtyDaysToman: tmn(over30) } : {}),
         buckets: buckets.map((b) => ({ bucket: b.bucket, amount: amt(b.amount) })),
       },
       table: {
@@ -422,10 +425,18 @@ export class FinanceToolsService {
       };
     }
     const v = await this.vat.vatReturn(ctx.tenantId, Number(quarter[1]), Number(quarter[2]));
+    if (!v.ledger.reconciled) {
+      // Same rule as the vat_payable_season metric: a draft that does not match the ledger is not a certain figure.
+      return {
+        result: { supported: true, certain: false, asOf: period.asOf, currency: ctx.currency, period: range, reason: 'The VAT draft of this quarter does not match the ledger, so the payable amount is not certain.' },
+        meta: { period: range, asOf: period.asOf, note: 'VAT draft not reconciled with the ledger' },
+      };
+    }
     return {
       result: {
         source_record_id: `vat:${quarter[1]}:${quarter[2]}`,
         supported: true,
+        certain: true,
         period: range,
         asOf: period.asOf,
         currency: ctx.currency,
@@ -435,7 +446,7 @@ export class FinanceToolsService {
         carriedCreditIn: v.carriedCreditIn,
         payable: v.payable,
         payableToman: fromMinor(toMinor(v.payable) / 10n),
-        reconciledWithLedger: v.ledger.reconciled,
+        reconciledWithLedger: true,
       },
       table: {
         columns: [this.col(ctx, 'metric'), this.col(ctx, 'value', 'money')],
@@ -446,7 +457,7 @@ export class FinanceToolsService {
           { metric: ml(ctx, 'payable'), value: v.payable },
         ],
       },
-      meta: { period: range, asOf: period.asOf, ...(v.ledger.reconciled ? {} : { note: 'draft, not reconciled with the ledger' }) },
+      meta: { period: range, asOf: period.asOf },
     };
   }
 

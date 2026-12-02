@@ -201,7 +201,7 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     const f = build();
     const runner = f.tools.forContext(ctx, NOW);
     const ageing = await runner.run(owner, 'get_ageing', { side: 'receivable' });
-    expect(ageing.result).toMatchObject({ totalOpen: 1650, overThirtyDays: 750, asOf: '2026-12-01' });
+    expect(ageing.result).toMatchObject({ totalOpen: 1650, netBalance: 1650, unappliedCredits: 0, overThirtyDays: 750, asOf: '2026-12-01' });
     const top = await runner.run(owner, 'get_top_parties', { side: 'receivable', limit: 1 });
     expect(top.result).toMatchObject({ parties: [{ code: 'P2', name: 'Beta', balance: 900 }] });
     const all = await runner.run(owner, 'get_top_parties', { side: 'receivable', limit: 99 });
@@ -226,11 +226,27 @@ describe('FinanceToolRunner (allowlist, tenant, permissions)', () => {
     expect(f.vat.vatReturn).toHaveBeenCalledTimes(1);
   });
 
+  it('VAT summary withholds the payable amount when the draft does not match the ledger', async () => {
+    const f = build();
+    f.vat.vatReturn.mockResolvedValueOnce({ status: 'draft', output: { vat: 1 }, input: { vat: 1 }, carriedCreditIn: 0, payable: 77, ledger: { reconciled: false } });
+    const out = await f.tools.forContext(buildFinanceContext(owner, irPack), NOW).run(owner, 'get_vat_summary', {});
+    expect(out.result).toMatchObject({ supported: true, certain: false });
+    expect(JSON.stringify(out.result)).not.toContain('77');
+  });
+
   it('FX rate is labelled as a configured reference rate, never as live', async () => {
     const f = build();
     const out = await f.tools.forContext(buildFinanceContext(owner, dePack), NOW).run(owner, 'get_fx_rate', {});
     expect(f.currencies.getRate).toHaveBeenCalledWith('USD', 'EUR');
-    expect(out.result).toMatchObject({ rate: 0.92, isLiveMarketRate: false, source: 'configured_reference_rate' });
+    expect(out.result).toMatchObject({ rate: 0.92, isLiveMarketRate: false, source: 'configured_reference_rate', quoteDate: null });
+    expect(out.result).not.toHaveProperty('asOf');
+  });
+
+  it('FX meta carries no data date, so the answer cannot claim one', async () => {
+    const f = build();
+    const runner = f.tools.forContext(ctx, NOW);
+    await runner.run(owner, 'get_fx_rate', {});
+    expect(runner.collected().meta[0]).toMatchObject({ tool: 'get_fx_rate', asOf: null, period: null });
   });
 
   it('sales summary converts civil days to zone instants', async () => {
@@ -310,6 +326,48 @@ describe('FinanceAssistantService (LLM mocked)', () => {
     expect((await validate(bad)).length).toBeGreaterThan(0);
     const ok = plainToInstance(FinanceChatDto, { message: 'x', language: 'de' });
     expect(await validate(ok)).toHaveLength(0);
+  });
+
+  it('EU routing: a DE company is routed to EU-resident providers only when the EU profile is on', async () => {
+    const on = setup(dePack, [textTurn('ok')]);
+    const llmStub = { euProfileActive: () => true };
+    const f = build();
+    const turns = { complete: jest.fn().mockResolvedValue(textTurn('ok')) };
+    const limiter = new AssistantRateLimiterService();
+    const service = new FinanceAssistantService(new AssistantService(turns as never, {} as never, limiter), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never, undefined, llmStub as never);
+    await service.chat(owner, plainToInstance(FinanceChatDto, { message: 'hi' }), NOW);
+    expect(turns.complete.mock.calls[0][4]).toEqual({ euTenant: true });
+    expect(service.voiceAvailable(buildFinanceContext(owner, dePack))).toBe(false);
+    expect(service.voiceAvailable(buildFinanceContext(owner, irPack))).toBe(true);
+    await expect(service.transcribe(owner, { buffer: Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(32)]), size: 44 })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    // Without the EU profile the standard routing applies (no routing options).
+    await on.service.chat(owner, plainToInstance(FinanceChatDto, { message: 'hi' }), NOW);
+    expect(on.llm.complete.mock.calls[0][4]).toBeUndefined();
+  });
+
+  it('uses the pack attached by the country pack interceptor, and refuses a country without a pack', async () => {
+    const attached = { ...(owner as object), countryPack: dePack } as never;
+    const { service, packs } = setup(irPack, []);
+    expect((await service.context(attached)).currency).toBe('EUR');
+    expect(packs.resolveForTenant).not.toHaveBeenCalled();
+    const { CountryPackNotFoundError } = jest.requireActual('../../country_packs/country-pack.types');
+    packs.resolveForTenant.mockRejectedValueOnce(new CountryPackNotFoundError('no pack'));
+    await expect(service.context(owner)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('answers the rate limit in the language of the user', async () => {
+    process.env.ASSISTANT_RATE_LIMIT_PER_HOUR = '1';
+    try {
+      const f = build();
+      const limiter = new AssistantRateLimiterService({ get: (k: string) => process.env[k] } as never);
+      const llm = { complete: jest.fn().mockResolvedValue(textTurn('ok')) };
+      const service = new FinanceAssistantService(new AssistantService(llm as never, {} as never, limiter), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never);
+      const dto = plainToInstance(FinanceChatDto, { message: 'hi' });
+      await service.chat(owner, dto, NOW);
+      await expect(service.chat(owner, dto, NOW)).rejects.toMatchObject({ status: 429, response: { message: expect.stringContaining('Fragenlimit'), retryAfterSeconds: expect.any(Number) } });
+    } finally {
+      delete process.env.ASSISTANT_RATE_LIMIT_PER_HOUR;
+    }
   });
 
   describe('voice transcription', () => {
