@@ -14,6 +14,7 @@ Implements R6 decisions 1, 3, 4, 5 (docs/strategy/research/R5_R6_R7_GTM_LEGAL_PO
 from __future__ import annotations
 
 import datetime
+import os
 import re
 import zoneinfo
 from dataclasses import dataclass, field
@@ -32,12 +33,65 @@ from output_apps.generated_modules.smartjudge.authority_tiers import (
     resolve_chunk_status,
 )
 
+# Exact-article and keyword-boost rows are trusted by the retrieval layer (see retrieval_boost.is_relevant).
+_TRUSTED_MATCH_LEVELS = frozenset({"QDRANT_EXACT", "KEYWORD_BOOST"})
+
 # Re-use digit translation
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 DEFAULT_RERANK_THRESHOLD = 0.35
+ENV_GATE_OVERLAP_FULL = "SMARTJUDGE_GATE_OVERLAP_FULL"
+DEFAULT_GATE_OVERLAP_FULL = 4.0
 BETA_MAX_HALLUCINATION_RATE = 0.10
 BETA_MIN_ABSTENTION_RECALL = 0.85
+
+
+def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def gate_overlap_full() -> float:
+    """Token overlap that counts as full (1.0) confidence; env ``SMARTJUDGE_GATE_OVERLAP_FULL``."""
+    raw = os.environ.get(ENV_GATE_OVERLAP_FULL, "").strip()
+    try:
+        val = float(raw) if raw else DEFAULT_GATE_OVERLAP_FULL
+    except ValueError:
+        return DEFAULT_GATE_OVERLAP_FULL
+    return val if val > 0 else DEFAULT_GATE_OVERLAP_FULL
+
+
+def chunk_gate_confidence(chunk: Any, overlap_full: Optional[float] = None) -> Optional[float]:
+    """Confidence of one retrieved chunk on a 0-1 scale, or None when it carries no signal.
+
+    ``rerank_score`` (already 0-1) wins. Otherwise ``max(vector_score, min(overlap / N, 1))``:
+    ``score`` on lexical rows is an integer token-overlap count, not a probability, so it must
+    be normalised before it is compared with the 0-1 threshold; a strong cosine
+    (``vector_score``) is not discarded just because a paraphrase shares no tokens.
+    """
+    if not isinstance(chunk, dict):
+        return None
+    rerank = _num(chunk.get("rerank_score"))
+    if rerank is not None:
+        return rerank
+    if str(chunk.get("match_level") or "") in _TRUSTED_MATCH_LEVELS:
+        return 1.0  # exact article / keyword-boost rows match by identity, not by similarity
+    full = overlap_full if overlap_full is not None else gate_overlap_full()
+    vec = _num(chunk.get("vector_score"))
+    overlap = _num(chunk.get("score"))
+    parts: List[float] = []
+    if vec is not None:
+        parts.append(max(0.0, min(vec, 1.0)))
+    if overlap is not None:
+        parts.append(max(0.0, min(overlap / full, 1.0)))
+    return max(parts) if parts else None
+
+
+def top_gate_confidence(chunks: Iterable[Any], overlap_full: Optional[float] = None) -> Optional[float]:
+    """Best chunk confidence (0-1), or None when no chunk carries a score (e.g. SQL-only rows)."""
+    vals = [v for v in (chunk_gate_confidence(c, overlap_full) for c in chunks) if v is not None]
+    return max(vals) if vals else None
 
 
 def norm(text: Any) -> str:
