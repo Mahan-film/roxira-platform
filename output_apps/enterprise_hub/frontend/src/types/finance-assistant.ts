@@ -25,6 +25,10 @@ export interface FinanceChatRequest {
   language?: FinanceLanguage;
 }
 
+/**
+ * Cell of a table row. Columns of kind "money" carry exact decimal strings ("1234.50", never floats,
+ * Toman too); "int" and "rate" columns carry numbers; "text" columns carry strings.
+ */
 export type FinanceCell = string | number | null;
 
 export interface FinanceTableColumn {
