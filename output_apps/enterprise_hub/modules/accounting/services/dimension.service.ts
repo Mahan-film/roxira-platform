@@ -216,8 +216,26 @@ export class DimensionService {
     }
 
     // Close any previous open-ended label history entry up to effectiveFrom - 1 day
-    const effectiveFromDate = new Date(renameDto.effectiveFrom);
-    const dayBefore = new Date(effectiveFromDate.getTime() - 86400000).toISOString().slice(0, 10);
+    const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(renameDto.effectiveFrom);
+    if (!dateMatch) {
+      throw new BadRequestException('effectiveFrom must be a YYYY-MM-DD date.');
+    }
+    if (renameDto.effectiveFrom <= '1970-01-01') {
+      throw new BadRequestException('effectiveFrom must be after 1970-01-01.');
+    }
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const utcMs = Date.UTC(year, month - 1, day);
+    const check = new Date(utcMs);
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      throw new BadRequestException('effectiveFrom is not a valid calendar date.');
+    }
+    const dayBefore = new Date(utcMs - 86_400_000).toISOString().slice(0, 10);
 
     await this.repository.closePreviousLabelHistory(tenantId, dimensionId, dayBefore);
 
