@@ -46,6 +46,7 @@ test.describe('S2 · import dry-run preview & locked-period refusal (#1473)', ()
         password,
         displayName: 'S2 DryRun Tester',
         organizationName: `شرکت تست پیش‌نمایش ورود ${suffix}`,
+        acceptTerms: true,
       },
     });
     const signupText = await signupRes.text();

@@ -51,6 +51,7 @@ test.describe('S9 · payroll run & statutory exports (#1473)', () => {
         password,
         displayName: 'S9 Payroll Tester',
         organizationName: `شرکت تست حقوق ${suffix}`,
+        acceptTerms: true,
       },
     });
     const signupText = await signupRes.text();

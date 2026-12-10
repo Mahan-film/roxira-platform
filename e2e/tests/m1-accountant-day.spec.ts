@@ -513,6 +513,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
       password,
       displayName: 'S1 Owner',
       organizationName: `شرکت اس‌یک ${suffix}`,
+      acceptTerms: true,
     });
     expect(signup.status, `POST auth/signup must return 201: ${signup.text.replace(password, '***').slice(0, 300)}`).toBe(
       201,
@@ -1152,6 +1153,7 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
         password,
         displayName: 'Accountant Day B',
         organizationName: `شرکت دوم روز حسابدار ${suffix}`,
+        acceptTerms: true,
       },
     });
     const text = await res.text();
@@ -2071,6 +2073,7 @@ test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () =
         password,
         displayName: 'Accountant Day C',
         organizationName: orgName,
+        acceptTerms: true,
       },
     });
     const text = await res.text();
