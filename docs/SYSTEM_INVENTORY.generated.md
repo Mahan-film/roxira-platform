@@ -13,7 +13,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | nginx_gateway | nginx:alpine@sha256:db35bfc6b2951e7f8a72db5db120288c127ffaeeb4a6d4b95a26fead017d5913 | 443:443<br>80:80 |
 | pgbouncer_prod | edoburu/pgbouncer:v1.26.1-p0 | 127.0.0.1:6432:6432 |
 | postgres_prod | postgres:17-alpine@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 | 127.0.0.1:5432:5432 |
-| qdrant_prod | qdrant/qdrant:v1.19.0@sha256:057ee3a8da769fe7310dd3537b4dc7583bf87a95ce8ac43c0af5a46bc580d1fc | 127.0.0.1:6333:6333 |
+| qdrant_prod | qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac | 127.0.0.1:6333:6333 |
 | redis_prod | redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf | 127.0.0.1:6379:6379 |
 | roxira_embeddings | ghcr.io/huggingface/text-embeddings-inference@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1 | - |
 | roxira_enterprise_backend | build | 127.0.0.1:3000:3000 |
@@ -39,6 +39,8 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent-automerge.yml | Agent auto-merge | workflow_dispatch, workflow_run |
 | agent-review.yml | Agent review | pull_request_target, workflow_dispatch |
 | agent-task.yml | Agent task | issues, workflow_dispatch |
+| box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
+| build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
 | deploy-prod.yml | Deploy prod | workflow_dispatch, workflow_run |
@@ -51,6 +53,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | model-eval.yml | Model eval (coding smoke + gate) | workflow_dispatch |
 | model-registry-check.yml | Model registry check | schedule, workflow_dispatch |
 | model-tournament.yml | Model Tournament | workflow_dispatch |
+| mutation-accounting.yml | Accounting Mutation Report (Stryker) | pull_request, schedule, workflow_dispatch |
 | preview-e2e.yml | Preview E2E | workflow_dispatch |
 | project-pages.yml | Factory project pages | workflow_dispatch |
 | review-desk.yml | Review desk | schedule, workflow_dispatch |
@@ -69,7 +72,7 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 ## Python
 
 - pyproject requires-python: `>=3.13`
-- Dockerfile.prod base image: `python:3.11-slim`
+- Dockerfile.prod base image: `python:3.13-slim`
 - pyproject.toml: fastapi >=0.115.0, httpx >=0.28.1, pydantic >=2.13.4
 - Dockerfile.prod: fastapi ==0.143.0, httpx (unpinned), pydantic (unpinned)
 

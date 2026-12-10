@@ -93,6 +93,48 @@ describePg('fin_document_counters & PostgresSequencerStore (NOSUPERUSER NOBYPASS
     );
     expect(doc.sequenceNumber).toBe(9);
     expect(doc.documentNumber).toBe('INV-2026-000009');
+
+    // Late-Assignment: validation failure (e.g. invalid country or missing credit-note ref)
+    // must NOT touch fin_document_counters even inside a committed TenantScope transaction.
+    await expect(
+      testDb.scope.run(TENANT_A, (manager) =>
+        generator.generateAsync(
+          {
+            tenantId: TENANT_A,
+            documentType: 'CREDIT_NOTE',
+            series: 'INV-2026',
+            channel: 'WEB',
+            fiscalYear: 2026,
+            issueDate: '2026-06-15',
+            supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+            customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+            items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+            currency: Currency.EUR,
+          },
+          manager,
+        ),
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const nextDoc = await testDb.scope.run(TENANT_A, (manager) =>
+      generator.generateAsync(
+        {
+          tenantId: TENANT_A,
+          documentType: 'INVOICE',
+          series: 'INV-2026',
+          channel: 'WEB',
+          fiscalYear: 2026,
+          issueDate: '2026-06-15',
+          supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+          customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+          items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+          currency: Currency.EUR,
+        },
+        manager,
+      ),
+    );
+    expect(nextDoc.sequenceNumber).toBe(10);
+    expect(nextDoc.documentNumber).toBe('INV-2026-000010');
   });
 
   it('isolates counters per tenant under FORCE RLS and rejects tenant mismatch or bare access', async () => {

@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish one-line CI_BOX_HEALTH every 10 minutes (B5, #1555)
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/10
+RandomizedDelaySec=20
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -314,7 +314,13 @@ def plan(db: sqlite3.Connection, now: float, only_lane: str | None = None) -> tu
     prs = gh_list(f"repos/{repo()}/pulls?state=open&per_page=100")
     lane_map = {i["number"]: lane_of(i, allowed) for i in issues}
     reviewing = awaiting_review(prs, {n: ln for n, ln in lane_map.items() if ln})
-    busy = {ln for i in issues if (ln := lane_of(i, allowed)) and any(lab["name"] == "in-progress" for lab in i["labels"])}
+    # WIP counts only the orch's own claims: in-progress issues that the orch's own job table claimed and did not
+    # release. Issues that people or other agents hold in-progress (even under the same GitHub login) are skipped one
+    # by one; they never block the whole lane (#965, 2026-11-30: every lane had a human-held in-progress issue, so
+    # the orch could never claim anything).
+    held = {i["number"] for i in issues if any(lab["name"] == "in-progress" for lab in i["labels"])}
+    claimed = {r[0] for r in db.execute("SELECT issue FROM jobs WHERE status IN ('claimed','running','reported')").fetchall()}
+    busy = {ln for i in issues if i["number"] in held and i["number"] in claimed and (ln := lane_of(i, allowed))}
     cfg = lane_budget.load_config()
     tdb = taskq.connect()
     worker = taskq.Worker(tdb, 1, 0)
@@ -337,6 +343,8 @@ def plan(db: sqlite3.Connection, now: float, only_lane: str | None = None) -> tu
             why = f"lane {lane}: one claim per tick"
         elif lane in busy:
             why = f"lane {lane}: WIP 1 in progress already"
+        elif n in held:
+            why = "in progress by someone else"
         elif reviewing.get(lane, 0) >= 2:
             why = f"lane {lane}: {reviewing[lane]} PRs awaiting review (max 2)"
         elif breaker_open(db, lane, now):

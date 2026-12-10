@@ -13,7 +13,10 @@ Implements R6 decisions 1, 3, 4, 5 (docs/strategy/research/R5_R6_R7_GTM_LEGAL_PO
 
 from __future__ import annotations
 
+import datetime
+import os
 import re
+import zoneinfo
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -30,12 +33,65 @@ from output_apps.generated_modules.smartjudge.authority_tiers import (
     resolve_chunk_status,
 )
 
+# Exact-article and keyword-boost rows are trusted by the retrieval layer (see retrieval_boost.is_relevant).
+_TRUSTED_MATCH_LEVELS = frozenset({"QDRANT_EXACT", "KEYWORD_BOOST"})
+
 # Re-use digit translation
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 DEFAULT_RERANK_THRESHOLD = 0.35
+ENV_GATE_OVERLAP_FULL = "SMARTJUDGE_GATE_OVERLAP_FULL"
+DEFAULT_GATE_OVERLAP_FULL = 4.0
 BETA_MAX_HALLUCINATION_RATE = 0.10
 BETA_MIN_ABSTENTION_RECALL = 0.85
+
+
+def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def gate_overlap_full() -> float:
+    """Token overlap that counts as full (1.0) confidence; env ``SMARTJUDGE_GATE_OVERLAP_FULL``."""
+    raw = os.environ.get(ENV_GATE_OVERLAP_FULL, "").strip()
+    try:
+        val = float(raw) if raw else DEFAULT_GATE_OVERLAP_FULL
+    except ValueError:
+        return DEFAULT_GATE_OVERLAP_FULL
+    return val if val > 0 else DEFAULT_GATE_OVERLAP_FULL
+
+
+def chunk_gate_confidence(chunk: Any, overlap_full: Optional[float] = None) -> Optional[float]:
+    """Confidence of one retrieved chunk on a 0-1 scale, or None when it carries no signal.
+
+    ``rerank_score`` (already 0-1) wins. Otherwise ``max(vector_score, min(overlap / N, 1))``:
+    ``score`` on lexical rows is an integer token-overlap count, not a probability, so it must
+    be normalised before it is compared with the 0-1 threshold; a strong cosine
+    (``vector_score``) is not discarded just because a paraphrase shares no tokens.
+    """
+    if not isinstance(chunk, dict):
+        return None
+    rerank = _num(chunk.get("rerank_score"))
+    if rerank is not None:
+        return rerank
+    if str(chunk.get("match_level") or "") in _TRUSTED_MATCH_LEVELS:
+        return 1.0  # exact article / keyword-boost rows match by identity, not by similarity
+    full = overlap_full if overlap_full is not None else gate_overlap_full()
+    vec = _num(chunk.get("vector_score"))
+    overlap = _num(chunk.get("score"))
+    parts: List[float] = []
+    if vec is not None:
+        parts.append(max(0.0, min(vec, 1.0)))
+    if overlap is not None:
+        parts.append(max(0.0, min(overlap / full, 1.0)))
+    return max(parts) if parts else None
+
+
+def top_gate_confidence(chunks: Iterable[Any], overlap_full: Optional[float] = None) -> Optional[float]:
+    """Best chunk confidence (0-1), or None when no chunk carries a score (e.g. SQL-only rows)."""
+    vals = [v for v in (chunk_gate_confidence(c, overlap_full) for c in chunks) if v is not None]
+    return max(vals) if vals else None
 
 
 def norm(text: Any) -> str:
@@ -54,6 +110,46 @@ class AbstentionDecision:
     notices: List[str] = field(default_factory=list)
 
 
+def jalali_to_gregorian(jy: int, jm: int, jd: int) -> Tuple[int, int, int]:
+    """Convert Jalali (solar Hijri) date (jy, jm, jd) to Gregorian (gy, gm, gd)."""
+    g_days_in_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    j_days_in_month = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29]
+    jy2 = jy - 979
+    jm2 = jm - 1
+    jd2 = jd - 1
+    j_day_no = 365 * jy2 + (jy2 // 33) * 8 + ((jy2 % 33) + 3) // 4
+    for i in range(jm2):
+        j_day_no += j_days_in_month[i]
+    j_day_no += jd2
+    g_day_no = j_day_no + 79
+    gy = 1600 + 400 * (g_day_no // 146097)
+    g_day_no %= 146097
+    leap = True
+    if g_day_no >= 36525:
+        g_day_no -= 1
+        gy += 100 * (g_day_no // 36524)
+        g_day_no %= 36524
+        if g_day_no >= 365:
+            g_day_no += 1
+        else:
+            leap = False
+    gy += 4 * (g_day_no // 1461)
+    g_day_no %= 1461
+    if g_day_no >= 366:
+        leap = False
+        g_day_no -= 1
+        gy += g_day_no // 365
+        g_day_no %= 365
+    for i in range(12):
+        dim = g_days_in_month[i]
+        if i == 1 and leap:
+            dim += 1
+        if g_day_no < dim:
+            return gy, i + 1, g_day_no + 1
+        g_day_no -= dim
+    return gy, 12, g_day_no + 1
+
+
 def _parse_date_tuple(raw: Any) -> Optional[Tuple[int, int, int]]:
     """Parse YYYY-MM-DD, YYYY/MM/DD, or DD/MM/YYYY into (year, month, day)."""
     s = norm(raw).replace("/", "-")
@@ -68,57 +164,87 @@ def _parse_date_tuple(raw: Any) -> Optional[Tuple[int, int, int]]:
     return None
 
 
+def _to_gregorian_tuple(t: Optional[Tuple[int, int, int]]) -> Optional[Tuple[int, int, int]]:
+    """Convert (year, month, day) tuple to Gregorian (gy, gm, gd) for consistent comparisons across calendar systems."""
+    if not t:
+        return None
+    y, m, d = t
+    if y < 1700:
+        return jalali_to_gregorian(y, m, d)
+    return y, m, d
+
+
+def resolve_as_of_date(as_of: Optional[str] = None, tz: Optional[Any] = None) -> str:
+    """Return explicit as_of string, or default to today's date in the request's timezone (default Asia/Tehran)."""
+    if as_of and str(as_of).strip():
+        return str(as_of).strip()
+
+    target_tz = None
+    if isinstance(tz, datetime.tzinfo):
+        target_tz = tz
+    elif isinstance(tz, str) and tz.strip():
+        tz_str = tz.strip()
+        try:
+            target_tz = zoneinfo.ZoneInfo(tz_str)
+        except Exception:
+            m = re.match(r"^([+-])(\d{1,2}):?(\d{2})?$", tz_str)
+            if m:
+                sign = 1 if m.group(1) == "+" else -1
+                hours = int(m.group(2))
+                mins = int(m.group(3) or 0)
+                target_tz = datetime.timezone(sign * datetime.timedelta(hours=hours, minutes=mins))
+            elif tz_str.upper() in ("Z", "UTC"):
+                target_tz = datetime.timezone.utc
+
+    if target_tz is None:
+        try:
+            target_tz = zoneinfo.ZoneInfo("Asia/Tehran")
+        except Exception:
+            target_tz = datetime.timezone(datetime.timedelta(hours=3, minutes=30), "Tehran")
+
+    now = datetime.datetime.now(target_tz)
+    return now.strftime("%Y-%m-%d")
+
+
 def filter_by_as_of(
     chunks: Sequence[dict],
     as_of_date: Optional[str] = None,
+    tz: Optional[Any] = None,
 ) -> List[dict]:
-    """Filters chunks to those in force as of the given date.
-    
-    If as_of_date is None, returns chunks with status 'active' or 'transitional'
-    (or chunks lacking temporal bounds).
-    If as_of_date is provided, checks valid_from <= as_of_date <= valid_to.
+    """Filters chunks to those in force as of the given date (defaulting to today in request timezone).
+
+    Checks valid_from <= as_of_date <= valid_to, and drops repealed/superseded/obsolete chunks.
     """
     if not chunks:
         return []
 
-    if not as_of_date:
-        # Default view: active or unversioned rows
-        out = []
-        for c in chunks:
-            status = str(c.get("status") or "").lower()
-            if status in ("repealed", "superseded", "obsolete"):
-                continue
-            out.append(c)
-        return out
+    target_date_str = resolve_as_of_date(as_of_date, tz)
+    norm_target = norm(target_date_str).replace("/", "-")
+    target_tuple = _to_gregorian_tuple(_parse_date_tuple(norm_target))
 
-    norm_target = norm(as_of_date).replace("/", "-")
-    target_tuple = _parse_date_tuple(norm_target)
     valid_chunks = []
     for c in chunks:
+        status = str(c.get("status") or "").lower()
+        if status in ("repealed", "superseded", "obsolete"):
+            continue
+
         vf = norm(c.get("valid_from") or "").replace("/", "-")
         vt = norm(c.get("valid_to") or "").replace("/", "-")
-        vf_tuple = _parse_date_tuple(vf)
-        vt_tuple = _parse_date_tuple(vt)
-        status = str(c.get("status") or "").lower()
+        vf_tuple = _to_gregorian_tuple(_parse_date_tuple(vf))
+        vt_tuple = _to_gregorian_tuple(_parse_date_tuple(vt))
 
         # If explicit valid_from exists, target must be >= valid_from
-        if vf:
-            if target_tuple and vf_tuple:
-                if target_tuple < vf_tuple:
-                    continue
-            elif norm_target < vf:
+        if vf_tuple and target_tuple:
+            if target_tuple < vf_tuple:
                 continue
+        elif vf and norm_target < vf:
+            continue
 
         # If explicit valid_to exists, target must be <= valid_to
-        if vt:
-            if target_tuple and vt_tuple:
-                if target_tuple > vt_tuple:
-                    continue
-            elif norm_target > vt:
+        if vt_tuple and target_tuple:
+            if target_tuple > vt_tuple:
                 continue
-
-        # If status says repealed/superseded without valid_to, exclude for current queries
-        if status in ("repealed", "superseded") and not vt:
+        elif vt and norm_target > vt:
             continue
 
         valid_chunks.append(c)
@@ -236,7 +362,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="no_as_of_version",
-                message=f"در تاریخ مبنای درخواستی ({as_of_date}) هیچ نسخهٔ معتبری از قانون مربوطه در پیکره یافت نشد.",
+                message=f"برای تاریخی که فرمودید ({as_of_date}) نسخهٔ معتبری از این قانون در منابع من پیدا نکردم. اگر تاریخ دیگری مدنظرتان است بفرمایید تا دوباره بررسی کنم.",
                 details={"as_of_date": as_of_date, "total_chunks": len(retrieved_chunks)},
             )
         retrieved_chunks = valid_chunks
@@ -246,7 +372,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="low_score",
-            message="مستند قانونی کافی و معتبری برای پاسخ به این پرسش در پیکرهٔ قوانین یافت نشد.",
+            message="متأسفانه برای این پرسش در منابع قانونی‌ام مستند کافی و معتبری پیدا نکردم و نمی‌خواهم حدسی جواب بدهم. اگر جزئیات بیشتری بدهید (مثلاً موضوع دقیق، نوع قرارداد یا مرجع مربوط) دوباره جست‌وجو می‌کنم؛ در موارد مهم هم بهتر است با یک وکیل مشورت کنید.",
             details={"rerank_score": rerank_score, "chunks_count": 0},
         )
 
@@ -254,7 +380,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="low_score",
-            message=f"ضریب اطمینان بازیابی ({rerank_score:.2f}) پایین‌تر از آستانهٔ مجاز ({rerank_threshold:.2f}) است.",
+            message="منبع قانونی‌ای که پیدا کردم آن‌قدر به پرسش شما نزدیک نیست که با اطمینان جواب بدهم؛ مطلب پایین‌تر از آستانهٔ اطمینان من است. اگر کمی دقیق‌تر توضیح بدهید که ماجرا چیست، دوباره بررسی می‌کنم.",
             details={"rerank_score": rerank_score, "threshold": rerank_threshold},
         )
 
@@ -263,7 +389,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="version_conflict",
-            message="نسخه‌های متعارض و اصلاح‌شده از این ماده قانونی در اسناد یافت شد و بدون تعیین تاریخ مبنا (as-of) امکان پاسخ قطعی وجود ندارد.",
+            message="این ماده قانونی در طول زمان چند بار اصلاح شده و نسخه‌های متعارضی از آن هست؛ بدون اینکه بدانم به کدام تاریخ مبنا می‌خواهید جواب بدهم، نمی‌توانم پاسخ قطعی بدهم. بفرمایید ماجرا مربوط به چه تاریخی است تا نسخهٔ درست را بررسی کنم.",
             details={"as_of_date": as_of_date},
         )
 
@@ -272,7 +398,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="out_of_scope",
-            message="این پرسش خارج از پیکرهٔ موضوعی قوانین و صلاحیت حقوقی سامانه هوشمند است.",
+            message="این پرسش از حوزه‌ای است که من در آن منبع و تخصصی ندارم (خارج از پیکرهٔ قوانینی که با آن کار می‌کنم). اگر پرسش حقوقی یا پرونده‌ای دارید، با کمال میل کمک می‌کنم.",
             details={"query": query},
         )
 
@@ -281,7 +407,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="false_premise",
-            message="فرضیهٔ مطرح‌شده در پرسش با مفاد قوانین موضوعه و متون استنادی مغایرت دارد.",
+            message="طبق منابعی که پیدا کردم، فرضی که در پرسش آمده با متن قانون جور درنمی‌آید (فرضیه با مفاد قانون مغایرت دارد). اگر منبع یا ماده‌ای مدنظرتان است بفرمایید تا با هم دقیق‌تر بررسی کنیم.",
             details={"query": query},
         )
 
@@ -291,7 +417,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="repealed_only",
-                message="تمامی مستندات بازیابی‌شده منسوخ یا ملغی شده‌اند و قانون لازم‌الاجرای معتبری یافت نشد.",
+                message="همهٔ منابعی که برای این موضوع پیدا کردم منسوخ یا ملغی شده‌اند و قانون جاری معتبری نیافتم. برای اطمینان بهتر است وضعیت فعلی این موضوع را از یک وکیل بپرسید.",
                 details={"chunks_count": len(retrieved_chunks)},
             )
 
@@ -331,7 +457,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="unofficial_only",
-                message="مستند رسمی یا شبه‌رسمی (سطح ۱ یا ۲) برای پاسخ به این پرسش یافت نشد و منابع غیررسمی به تنهایی کافی نیستند.",
+                message="برای این پرسش فقط منابع غیررسمی پیدا کردم و روی آن‌ها به‌تنهایی نمی‌شود جواب قابل‌اتکایی داد. اگر جزئیات بیشتری بدهید دوباره دنبال متن رسمی قانون می‌گردم.",
                 details={"fallback_attempted": fallback_attempted},
             )
 

@@ -386,6 +386,58 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
           1,
         ),
       ).toThrow(BadRequestException);
+
+      expect(() =>
+        generator.generate(
+          {
+            ...MY_B2B_INVOICE_REQUEST,
+            supplier: { ...SUPPLIER_ROXIRA_MY, country: 'INVALID' },
+          },
+          1,
+        ),
+      ).toThrow(/Invalid supplier country code/);
+
+      expect(() =>
+        generator.generate(
+          {
+            ...EU_B2C_REFUND_REQUEST,
+            relatedInvoice: undefined,
+          },
+          1,
+        ),
+      ).toThrow(/Credit note must reference a related original invoice number/);
+
+      expect(() =>
+        generator.generate(
+          {
+            ...MY_B2B_INVOICE_REQUEST,
+            fxRate: { baseCurrency: Currency.USD, rate: 'not-a-number' },
+          },
+          1,
+        ),
+      ).toThrow(/Invalid fxRate\.rate/);
+    });
+
+    it('Late-Assignment does not allocate sequence numbers when validation fails', async () => {
+      const pgStore = new PostgresSequencerStore();
+      const pgSequencer = new GaplessNumberSequencer(pgStore);
+      const pgGenerator = new VendorInvoiceGenerator(registry, pgSequencer);
+      const mockManager = {
+        queryRunner: { data: { appTenantId: '11111111-1111-4111-8111-111111111111' } },
+        query: jest.fn(),
+      };
+
+      await expect(
+        pgGenerator.generateAsync(
+          {
+            ...EU_B2C_REFUND_REQUEST,
+            tenantId: '11111111-1111-4111-8111-111111111111',
+            relatedInvoice: undefined,
+          },
+          mockManager,
+        ),
+      ).rejects.toThrow(/Credit note must reference/);
+      expect(mockManager.query).not.toHaveBeenCalled();
     });
 
     it('rejects bare string series when sequencer uses PostgresSequencerStore', async () => {

@@ -101,6 +101,10 @@ describePg('Invoice Online Payment Links on PostgreSQL (NOSUPERUSER NOBYPASSRLS)
       undefined,
       undefined,
       inlineQueue,
+      undefined,
+      undefined,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
     );
 
     paymentRepo = new InvoicePaymentLinkRepository(

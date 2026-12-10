@@ -120,8 +120,8 @@ def may_use_paid(tier: str | None) -> bool:
 
 
 UPSELL_MESSAGE = (
-    "در حال حاضر تقاضا بسیار زیاد است و پاسخ‌گویی رایگان موقتاً شلوغ است. "
-    "لطفاً یک دقیقه دیگر دوباره تلاش کنید. کاربران دارای اشتراک ویژه در این شرایط اولویت دارند."
+    "الان تعداد زیادی کاربر همزمان سؤال می‌پرسند و بخش رایگان موقتاً شلوغ است. "
+    "لطفاً یک دقیقه دیگر دوباره امتحان کنید؛ کاربران اشتراک ویژه در این شرایط اولویت دارند."
 )
 PLANS_URL = "/plans"
 
@@ -231,20 +231,21 @@ _HEADING = re.compile(r"^\s*(?:#+\s*|\*\*\s*)?(?:خلاصه|پاسخ|مبنای 
 def strip_leaked_reasoning(text: str) -> str:
     """Drop an English "thinking" preamble some free models put before the Persian answer.
 
-    Only removes text that comes BEFORE a Persian heading line (خلاصه / پاسخ / مبنای قانونی)
-    and is mostly Latin letters, e.g. "Need answer in Persian, structured four headings ...".
-    Anything else is returned unchanged.
+    Answers no longer use fixed headings, so the cut point is the first line that is mostly
+    Persian (or a legacy Persian heading line such as خلاصه / پاسخ / مبنای قانونی). Only a
+    leading block that is mostly Latin letters is removed; anything else is returned unchanged.
     """
     if not text:
         return text
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        if _HEADING.match(line):
+        persian = len(_PERSIAN.findall(line))
+        if _HEADING.match(line) or (persian >= 8 and persian > len(_LATIN.findall(line))):
             if i == 0:
                 return text
             prefix = "\n".join(lines[:i])
-            latin, persian = len(_LATIN.findall(prefix)), len(_PERSIAN.findall(prefix))
-            if latin > 20 and latin > 2 * persian:
+            latin, persian_prefix = len(_LATIN.findall(prefix)), len(_PERSIAN.findall(prefix))
+            if latin > 20 and latin > 2 * persian_prefix:
                 return "\n".join(lines[i:]).strip()
             return text
     return text

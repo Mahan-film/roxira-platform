@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException, Optional } from '@nestjs/common';
+import { fromMinor } from '../../accounting/money';
 import { Currency } from '../../currency/enums/currency.enum';
 import { ISO_4217_CURRENCY_EXPONENTS } from '../../country_packs/currency-exponents';
 import { CreateInvoiceDto, InvoiceItemDto, InvoicePartyInfoDto } from '../dto/create-invoice.dto';
@@ -431,11 +432,15 @@ export class PostgresSequencerStore implements SequencerStore {
        RETURNING "last_number"`,
       [k.tenantId, k.documentType ?? 'INVOICE', k.channel ?? 'DEFAULT', k.fiscalYear ?? 0, k.series.trim()],
     );
-    const parsed = Number(rows[0].last_number);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    const rawCounter = String(rows[0].last_number).trim();
+    if (!/^\d+$/.test(rawCounter)) {
+      throw new BadRequestException('Invalid document counter value returned by database.');
+    }
+    const counterBig = BigInt(rawCounter);
+    if (counterBig <= 0n || counterBig > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new BadRequestException('Document counter overflow.');
     }
-    return parsed;
+    return Number(counterBig);
   }
 }
 
@@ -502,7 +507,25 @@ export class GaplessNumberSequencer {
 }
 
 /**
+ * Converts a validated decimal string (e.g. from `minorToExactMajorString` or `rateDecimal`)
+ * into a JSON wire `number` required by `CreateInvoiceDto`. Internal invoice arithmetic stays
+ * strictly in `bigint` minor units; only the final DTO wire boundary converts safe values.
+ */
+function decimalTextToWireNumber(decimalText: string): number {
+  const parsed = Number(decimalText);
+  if (!Number.isFinite(parsed)) {
+    throw new BadRequestException(`Invalid decimal wire value: ${decimalText}`);
+  }
+  return parsed;
+}
+
+/**
  * Generator for vendor invoices and credit notes in our own ledger.
+ *
+ * Uses table-driven Late-Assignment gapless numbering (`fin_document_counters`):
+ * all request validation, tax-rule resolution, and bigint line totals run BEFORE
+ * touching the counter table, and counter increments execute on the caller's
+ * transactional EntityManager so aborted transactions never burn a number.
  */
 @Injectable()
 export class VendorInvoiceGenerator {
@@ -516,34 +539,45 @@ export class VendorInvoiceGenerator {
     manager?: any,
     sequenceNumber?: number,
   ): Promise<VendorInvoiceDocument> {
-    if (sequenceNumber !== undefined) {
-      return this.generate(request, sequenceNumber);
+    if (sequenceNumber !== undefined && (!Number.isInteger(sequenceNumber) || sequenceNumber <= 0)) {
+      throw new BadRequestException('sequenceNumber must be a positive integer.');
     }
-    if (!this.sequencer) {
-      throw new BadRequestException('A GaplessNumberSequencer or explicit sequenceNumber is required.');
+    // Late-Assignment: validate & compute all totals BEFORE locking/incrementing fin_document_counters.
+    const prepared = this.prepareDocument(request);
+
+    let seq = sequenceNumber;
+    if (seq === undefined) {
+      if (!this.sequencer) {
+        throw new BadRequestException('A GaplessNumberSequencer or explicit sequenceNumber is required.');
+      }
+      seq = (
+        await this.sequencer.nextNumberAsync(
+          {
+            tenantId: request.tenantId,
+            documentType: request.documentType,
+            channel: request.channel,
+            fiscalYear: request.fiscalYear,
+            series: request.series,
+          },
+          manager,
+        )
+      ).sequenceNumber;
     }
-    const { sequenceNumber: seq } = await this.sequencer.nextNumberAsync(
-      {
-        tenantId: request.tenantId,
-        documentType: request.documentType,
-        channel: request.channel,
-        fiscalYear: request.fiscalYear,
-        series: request.series,
-      },
-      manager,
-    );
-    return this.generate(request, seq);
+
+    return this.finalizeDocument(request, prepared, seq);
   }
 
   generate(
     request: VendorInvoiceRequest,
     sequenceNumber?: number,
   ): VendorInvoiceDocument {
-    assertValidIsoDate(request.issueDate, 'issueDate');
-    let seq = sequenceNumber;
-    if (seq !== undefined && (!Number.isInteger(seq) || seq <= 0)) {
+    if (sequenceNumber !== undefined && (!Number.isInteger(sequenceNumber) || sequenceNumber <= 0)) {
       throw new BadRequestException('sequenceNumber must be a positive integer.');
     }
+    // Late-Assignment: validate & compute all totals BEFORE incrementing the counter.
+    const prepared = this.prepareDocument(request);
+
+    let seq = sequenceNumber;
     if (seq === undefined) {
       if (!this.sequencer) {
         throw new BadRequestException(
@@ -575,8 +609,25 @@ export class VendorInvoiceGenerator {
       throw new BadRequestException('Sequence number must be a positive integer.');
     }
 
-    const documentNumber = `${request.series}-${String(seq).padStart(6, '0')}`;
-    const customerType = request.customer.isB2B ? 'B2B' : 'B2C';
+    return this.finalizeDocument(request, prepared, seq);
+  }
+
+  private prepareDocument(request: VendorInvoiceRequest): {
+    lines: VendorInvoiceLineItem[];
+    totalNet: bigint;
+    totalTax: bigint;
+    totalGross: bigint;
+    fxRateInfo?: VendorInvoiceDocument['fxRate'];
+    reverseCharge: boolean;
+    statutoryMentions: string[];
+  } {
+    assertValidIsoDate(request.issueDate, 'issueDate');
+    if (!request.series || request.series.trim() === '') {
+      throw new BadRequestException('Invoice series is required.');
+    }
+    if (!request.items || request.items.length === 0) {
+      throw new BadRequestException('Invoice must contain at least one line item.');
+    }
 
     const customerCountry = request.customer.country.trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(customerCountry)) {
@@ -584,10 +635,24 @@ export class VendorInvoiceGenerator {
         `Invalid country code: ${request.customer.country}. Expected 2-letter ISO 3166-1 alpha-2.`,
       );
     }
+    const supplierCountry = request.supplier.country.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(supplierCountry)) {
+      throw new BadRequestException(
+        `Invalid supplier country code: ${request.supplier.country}. Expected 2-letter ISO 3166-1 alpha-2.`,
+      );
+    }
 
+    if (request.documentType === 'CREDIT_NOTE') {
+      if (!request.relatedInvoice?.invoiceNumber) {
+        throw new BadRequestException('Credit note must reference a related original invoice number.');
+      }
+      assertValidIsoDate(request.relatedInvoice.issueDate, 'relatedInvoice.issueDate');
+    }
+
+    const customerType = request.customer.isB2B ? 'B2B' : 'B2C';
     const isEuCountry = EU_MEMBER_COUNTRIES.has(customerCountry);
     let jurisdiction: string;
-    if (customerCountry === request.supplier.country.trim().toUpperCase()) {
+    if (customerCountry === supplierCountry) {
       jurisdiction = customerCountry;
     } else if (isEuCountry) {
       jurisdiction = 'EU';
@@ -638,10 +703,14 @@ export class VendorInvoiceGenerator {
 
     let fxRateInfo: VendorInvoiceDocument['fxRate'];
     if (request.fxRate) {
+      const rateText = String(request.fxRate.rate ?? '').trim();
+      if (!/^\d+(?:\.\d+)?$/.test(rateText)) {
+        throw new BadRequestException(`Invalid fxRate.rate: ${request.fxRate.rate}`);
+      }
       const srcDecimals = getCurrencyExponent(request.currency);
       const baseDecimals = getCurrencyExponent(request.fxRate.baseCurrency);
       const expDiff = baseDecimals - srcDecimals;
-      const [rateInt, rateFrac = ''] = request.fxRate.rate.split('.');
+      const [rateInt, rateFrac = ''] = rateText.split('.');
       const scale = rateFrac.length;
       const rateScaled = BigInt(rateInt) * (10n ** BigInt(scale)) + BigInt(rateFrac || '0');
       const rateDenom = 10n ** BigInt(scale);
@@ -659,23 +728,37 @@ export class VendorInvoiceGenerator {
 
       fxRateInfo = {
         baseCurrency: request.fxRate.baseCurrency,
-        rate: request.fxRate.rate,
+        rate: rateText,
         totalTaxInBaseCurrencyMinor: taxInBase,
       };
       statutoryMentions.push(
-        `Exchange rate: 1 ${request.currency} = ${request.fxRate.rate} ${request.fxRate.baseCurrency}. Total tax: ${taxInBase} (minor) ${request.fxRate.baseCurrency}.`,
+        `Exchange rate: 1 ${request.currency} = ${rateText} ${request.fxRate.baseCurrency}. Total tax: ${taxInBase} (minor) ${request.fxRate.baseCurrency}.`,
       );
     }
 
-    if (request.documentType === 'CREDIT_NOTE') {
-      if (!request.relatedInvoice?.invoiceNumber) {
-        throw new BadRequestException('Credit note must reference a related original invoice number.');
-      }
+    if (request.documentType === 'CREDIT_NOTE' && request.relatedInvoice) {
       statutoryMentions.push(
         `Credit Note referencing original invoice ${request.relatedInvoice.invoiceNumber} dated ${request.relatedInvoice.issueDate}.`,
       );
     }
 
+    return {
+      lines,
+      totalNet,
+      totalTax,
+      totalGross,
+      fxRateInfo,
+      reverseCharge: treatment.isReverseCharge,
+      statutoryMentions,
+    };
+  }
+
+  private finalizeDocument(
+    request: VendorInvoiceRequest,
+    prepared: ReturnType<VendorInvoiceGenerator['prepareDocument']>,
+    seq: number,
+  ): VendorInvoiceDocument {
+    const documentNumber = `${request.series}-${String(seq).padStart(6, '0')}`;
     return {
       documentType: request.documentType,
       documentNumber,
@@ -685,17 +768,22 @@ export class VendorInvoiceGenerator {
       supplier: request.supplier,
       customer: request.customer,
       currency: request.currency,
-      fxRate: fxRateInfo,
-      lines,
-      totalNetMinor: totalNet,
-      totalTaxMinor: totalTax,
-      totalGrossMinor: totalGross,
-      reverseCharge: treatment.isReverseCharge,
-      statutoryMentions,
+      fxRate: prepared.fxRateInfo,
+      lines: prepared.lines,
+      totalNetMinor: prepared.totalNet,
+      totalTaxMinor: prepared.totalTax,
+      totalGrossMinor: prepared.totalGross,
+      reverseCharge: prepared.reverseCharge,
+      statutoryMentions: prepared.statutoryMentions,
       relatedInvoice: request.relatedInvoice,
     };
   }
 
+  /**
+   * Adapts a bigint `VendorInvoiceDocument` to `CreateInvoiceDto` (modules/invoicing/dto/create-invoice.dto.ts),
+   * whose wire contract defines `InvoiceItemDto.unitPrice: number` and `vatRate?: number`.
+   * Uses `fromMinor` (modules/accounting/money.ts) for 2-decimal currencies and guards > 2^51 minor units.
+   */
   toLedgerCreateInvoiceDto(doc: VendorInvoiceDocument): CreateInvoiceDto {
     const sellerInfo: InvoicePartyInfoDto = {
       name: doc.supplier.name,
@@ -714,22 +802,33 @@ export class VendorInvoiceGenerator {
     const exp = getCurrencyExponent(doc.currency);
 
     const items: InvoiceItemDto[] = doc.lines.map((l) => {
-      // Guard against IEEE 754 precision loss (> 2^53 - 1) for large currency amounts (e.g. IRR/IRT)
+      // Guard against IEEE 754 precision loss (> 2^53 - 1) for large currency amounts
       const absMinor = l.unitPriceMinor < 0n ? -l.unitPriceMinor : l.unitPriceMinor;
-      if (absMinor > 9007199254740991n) {
+      if (absMinor > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw new BadRequestException(
           `Unit price minor units ${l.unitPriceMinor} exceed IEEE 754 safe integer limit for CreateInvoiceDto.`,
         );
       }
 
-      const unitPrice = Number(minorToExactMajorString(l.unitPriceMinor, exp)); // money-ok: exact decimal string parsed for CreateInvoiceDto wire format, guarded <= 2^53 - 1
+      let unitPrice: number;
+      if (exp === 2 && absMinor <= 2n ** 51n) {
+        const safe = fromMinor(l.unitPriceMinor);
+        if (typeof safe !== 'number') {
+          throw new BadRequestException(
+            `Unit price minor units ${l.unitPriceMinor} exceed IEEE 754 safe integer limit for CreateInvoiceDto.`,
+          );
+        }
+        unitPrice = safe;
+      } else {
+        unitPrice = decimalTextToWireNumber(minorToExactMajorString(l.unitPriceMinor, exp));
+      }
 
       return {
         description: l.description,
         quantity: l.quantity,
         unitPrice,
         discount: 0,
-        vatRate: l.taxRateBps / 10000,
+        vatRate: decimalTextToWireNumber(l.taxRateDecimal),
         sku: l.sku ?? undefined,
       };
     });
@@ -743,7 +842,7 @@ export class VendorInvoiceGenerator {
       direction: InvoiceDirection.SALE,
       jurisdiction: InvoiceJurisdiction.INTL,
       subject: doc.documentType === 'CREDIT_NOTE' ? InvoiceSubject.RETURN : InvoiceSubject.ORIGINAL,
-      fxRate: doc.fxRate ? Number(doc.fxRate.rate) : 1,
+      fxRate: doc.fxRate ? decimalTextToWireNumber(doc.fxRate.rate) : 1,
     };
   }
 }

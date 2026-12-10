@@ -166,9 +166,11 @@ def _redis_url() -> str:
     url = os.environ.get("REDIS_URL", "").strip()
     if url:
         return url
-    host = os.environ.get("REDIS_HOST", "").strip()
+    host = os.environ.get("REDIS_CACHE_HOST", "").strip() or os.environ.get("REDIS_HOST", "").strip()
     if host:
-        return f"redis://{host}:{os.environ.get('REDIS_PORT', '6379').strip()}/0"
+        port = os.environ.get("REDIS_CACHE_PORT", "").strip() or os.environ.get("REDIS_PORT", "6379").strip()
+        db = os.environ.get("REDIS_CACHE_DB", "1").strip()
+        return f"redis://{host}:{port}/{db}"
     return ""
 
 
@@ -438,7 +440,7 @@ def phone_gateway_user(headers: Optional[Mapping[str, str]], env_key: Optional[s
         return None
     if not hmac.compare_digest(str(value).strip(), key):
         return _INVALID
-    return CurrentUser(phone=PHONE_GATEWAY_ID, tier="VIP", authenticated=True, plan_level="free")
+    return CurrentUser(phone=PHONE_GATEWAY_ID, tier="VIP", authenticated=True, plan_level="pro")
 
 
 def is_phone_gateway(user: "CurrentUser") -> bool:
@@ -560,6 +562,8 @@ CONTRACT_REVIEW_LEVELS = ("premium", "team")
 
 def user_level(user: "CurrentUser") -> str:
     """guest | free | basic | pro | premium | team | vip (legacy VIP without a plan level)."""
+    if is_phone_gateway(user):
+        return "vip"
     if not user.authenticated:
         return "guest"
     if user.plan_level in PAID_LEVELS:
