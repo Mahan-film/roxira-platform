@@ -26,6 +26,7 @@ import {
 import { buildFallbackMapping } from '../mapping/lead-field-synonyms';
 import { parseCsv } from '../parsers/csv.parser';
 import { imageMimeType, sniffFileKind } from '../parsers/file-kind';
+import { isDatevHeader } from '../readers/datev.reader';
 import { parsePdf, ParsedTable, ScannedPdfError } from '../parsers/pdf.parser';
 import { parseXlsx } from '../parsers/xlsx.parser';
 import {
@@ -128,6 +129,11 @@ export class DataImportService {
     }
 
     if (kind === 'csv') {
+      if (isDatevHeader(file.buffer)) {
+        throw new BadRequestException(
+          'این فایل خروجی DATEV (EXTF) است و باید از بخش ورود بستهٔ دیتابیس (چندفایلی) بارگذاری شود تا سطر دوم به‌عنوان نام ستون‌ها خوانده شود.',
+        );
+      }
       return this.parseCsvOrThrow(file.buffer.toString('utf8'));
     }
     if (kind === 'xlsx') {
