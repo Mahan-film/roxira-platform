@@ -232,7 +232,9 @@ export class PackageCommitService {
           );
           skipped[entity] = (skipped[entity] ?? 0) + skippedCount;
 
-          const result = await adapter.commit(tenantId, unique);
+          const result = await adapter.commit(tenantId, unique, {
+            migrationBatchId: batchId,
+          });
           // Record the items straight away (not at the very end) so a later failure or crash
           // cannot orphan rows that this adapter call already wrote.
           const items = result.inserted.map((row) => ({
@@ -245,6 +247,17 @@ export class PackageCommitService {
               batchId,
               entity,
               items.slice(start, start + 1000),
+            );
+          }
+          if (
+            items.length > 0 &&
+            typeof this.batchRepository.stampMigrationBatch === 'function'
+          ) {
+            await this.batchRepository.stampMigrationBatch(
+              tenantId,
+              batchId,
+              entity,
+              items.map((row) => row.ownerId),
             );
           }
           totalInserted += items.length;

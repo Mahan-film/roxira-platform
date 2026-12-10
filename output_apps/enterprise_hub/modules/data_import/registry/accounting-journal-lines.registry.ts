@@ -6,6 +6,7 @@ import {
 } from '../../accounting/services/accounting.service';
 import { JournalEntryLineDto } from '../../accounting/dto/create-journal-entry.dto';
 import {
+  AdapterCommitContext,
   AdapterCommitResult,
   CommitRowResult,
   EntityImportAdapter,
@@ -176,6 +177,7 @@ export class AccountingJournalLinesRegistry implements EntityImportAdapter {
   async commit(
     tenantId: string,
     records: NormalisedRecord[],
+    context?: AdapterCommitContext,
   ): Promise<AdapterCommitResult> {
     const groups = new Map<string, NormalisedRecord[]>();
     records.forEach((record, index) => {
@@ -233,12 +235,20 @@ export class AccountingJournalLinesRegistry implements EntityImportAdapter {
         new Date().toISOString();
 
       try {
-        const entry = await this.accountingService.createJournalEntry(tenantId, {
+        const entryPayload = {
           entryNumber: `PKG-${voucher}-${randomUUID().slice(0, 8)}`,
           date,
           description: 'ورود بسته دیتابیس (سطرهای دفتر روزنامه)',
           lines,
-        });
+        };
+        const entry = context?.migrationBatchId
+          ? await this.accountingService.createJournalEntry(
+              tenantId,
+              entryPayload,
+              undefined,
+              { migrationBatchId: context.migrationBatchId },
+            )
+          : await this.accountingService.createJournalEntry(tenantId, entryPayload);
         for (const record of group) {
           inserted.push({ rowNumber: record.rowNumber, ownerId: entry.id });
         }

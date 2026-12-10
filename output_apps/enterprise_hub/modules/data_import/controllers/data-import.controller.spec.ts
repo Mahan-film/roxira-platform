@@ -12,6 +12,7 @@ import { TenantRole } from '../../tenants/enums/tenant-role.enum';
 import { accessTestProviders } from '../../../test/support/access-stub';
 import { DataImportService } from '../services/data-import.service';
 import { EntityImportService } from '../services/entity-import.service';
+import { ImportBatchRollbackService } from '../services/import-batch-rollback.service';
 import { PackageImportService } from '../services/package-import.service';
 import { ChunkedUploadService } from '../services/chunked-upload.service';
 import { SepidarPersistenceService } from '../services/sepidar-persistence.service';
@@ -58,6 +59,17 @@ describe('DataImportController (access control)', () => {
           },
         },
         JwtAuthGuard,
+        {
+          provide: ImportBatchRollbackService,
+          useValue: {
+            rollbackBatch: jest.fn().mockResolvedValue({
+              batchId: VALID_UUID,
+              reversedVouchers: 0,
+              deletedRows: 0,
+              rolledBackAt: new Date(),
+            }),
+          },
+        },
         { provide: ChunkedUploadService, useValue: {} },
         {
           provide: SepidarPersistenceService,

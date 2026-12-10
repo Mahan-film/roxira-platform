@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { EntityManager, In, IsNull } from 'typeorm';
@@ -24,6 +25,7 @@ import { ChequeEntity } from '../../cheques/entities/cheque.entity';
 import { ChequeStatus } from '../../cheques/enums/cheque.enum';
 import { ChequesRepository } from '../../cheques/repositories/cheques.repository';
 import { SayadRegistrationStatus } from '../../cheques/sayad/sayad';
+import { DataImportBatchRepository } from '../repositories/data-import-batch.repository';
 import { ImportMappingMemoryEntity } from '../entities/import-mapping-memory.entity';
 import { CustomerGroup } from '../../parties/enums/customer-group.enum';
 import { PartyRole } from '../../parties/enums/party-role.enum';
@@ -86,6 +88,7 @@ export interface SepidarPersistenceCertificate {
     closedSkipped: number;
   };
   closedSkipped: number;
+  migrationBatchId?: string;
 }
 
 export type SepidarImportAccountInput = SepidarRawAccount & {
@@ -216,6 +219,7 @@ export class SepidarPersistenceService {
     private readonly tenantScope: TenantScope,
     private readonly chequesRepository: ChequesRepository,
     private readonly accountingService: AccountingService,
+    @Optional() private readonly batchRepository?: DataImportBatchRepository,
   ) {}
 
   async persistSepidarData(
@@ -559,6 +563,11 @@ export class SepidarPersistenceService {
         }
       }
 
+      const plannedBatchId =
+        !isIdempotencyReplay && this.batchRepository && typeof em.query === 'function'
+          ? crypto.randomUUID()
+          : undefined;
+
       const accountResult = await this.persistAccounts(
         tenantId,
         mappedAccounts,
@@ -588,6 +597,7 @@ export class SepidarPersistenceService {
         requestFingerprint,
         em,
         isIdempotencyReplay,
+        plannedBatchId,
       );
       const chequeResult = await this.persistCheques(
         tenantId,
@@ -596,8 +606,63 @@ export class SepidarPersistenceService {
         isIdempotencyReplay,
       );
 
+      let migrationBatchId: string | undefined;
+      const totalInserted =
+        accountResult.inserted +
+        partyResult.inserted +
+        itemResult.inserted +
+        (voucherResult.entryId ? 1 : 0) +
+        chequeResult.inserted;
+      if (
+        plannedBatchId &&
+        totalInserted > 0 &&
+        this.batchRepository &&
+        typeof em.query === 'function'
+      ) {
+        migrationBatchId = plannedBatchId;
+        await this.batchRepository.createBatch(
+          tenantId,
+          {
+            id: migrationBatchId,
+            entity: 'sepidar-migration',
+            fileName: 'sepidar-cutover',
+            fileHash: null,
+            mappingHash: null,
+            inserted: totalInserted,
+          },
+          em,
+        );
+        const groups: Array<{ entityKey: string; ids: number[] }> = [
+          { entityKey: 'accounting-accounts', ids: accountResult.insertedIds },
+          { entityKey: 'parties', ids: partyResult.insertedIds },
+          { entityKey: 'inventory-items', ids: itemResult.insertedIds },
+          {
+            entityKey: 'accounting-opening-balances',
+            ids: voucherResult.entryId ? [voucherResult.entryId] : [],
+          },
+          { entityKey: 'cheques', ids: chequeResult.insertedIds },
+        ];
+        for (const group of groups) {
+          if (group.ids.length === 0) continue;
+          await this.batchRepository.addItems(
+            tenantId,
+            migrationBatchId,
+            group.entityKey,
+            group.ids.map((ownerId, idx) => ({ ownerId, rowNumber: idx + 1 })),
+            em,
+          );
+          await this.batchRepository.stampMigrationBatch(
+            tenantId,
+            migrationBatchId,
+            group.entityKey,
+            group.ids,
+            em,
+          );
+        }
+      }
+
       // Step 3: Reconcile certificate from actual persisted database rows
-      return this.buildDbReconciliationCertificate(
+      const certificate = await this.buildDbReconciliationCertificate(
         tenantId,
         mappedAccounts,
         mappedParties,
@@ -617,6 +682,7 @@ export class SepidarPersistenceService {
         },
         em,
       );
+      return migrationBatchId ? { ...certificate, migrationBatchId } : certificate;
     });
   }
 
@@ -646,10 +712,11 @@ export class SepidarPersistenceService {
     explicitAccountTypesByCode: Map<string, AccountType>,
     em: EntityManager,
     isIdempotencyReplay = false,
-  ): Promise<{ inserted: number; skipped: number }> {
+  ): Promise<{ inserted: number; skipped: number; insertedIds: number[] }> {
     const repo = em.getRepository(ChartOfAccountEntity);
     let inserted = 0;
     let skipped = 0;
+    const insertedIds: number[] = [];
 
     const sorted = [...accounts].sort((a, b) => a.level - b.level);
 
@@ -700,11 +767,12 @@ export class SepidarPersistenceService {
         parentCode: acc.parentCode ?? null,
       });
 
-      await repo.save(entity);
+      const saved = await repo.save(entity);
+      if (saved?.id) insertedIds.push(saved.id);
       inserted++;
     }
 
-    return { inserted, skipped };
+    return { inserted, skipped, insertedIds };
   }
 
   private async persistParties(
@@ -713,10 +781,11 @@ export class SepidarPersistenceService {
     customerGroup: CustomerGroup,
     em: EntityManager,
     isIdempotencyReplay = false,
-  ): Promise<{ inserted: number; skipped: number }> {
+  ): Promise<{ inserted: number; skipped: number; insertedIds: number[] }> {
     const repo = em.getRepository(PartyEntity);
     let inserted = 0;
     let skipped = 0;
+    const insertedIds: number[] = [];
 
     for (const p of parties) {
       let roleEnum = PartyRole.CUSTOMER;
@@ -761,11 +830,12 @@ export class SepidarPersistenceService {
         active: true,
       });
 
-      await repo.save(entity);
+      const saved = await repo.save(entity);
+      if (saved?.id) insertedIds.push(saved.id);
       inserted++;
     }
 
-    return { inserted, skipped };
+    return { inserted, skipped, insertedIds };
   }
 
   private async persistItems(
@@ -773,10 +843,11 @@ export class SepidarPersistenceService {
     items: MappedItemRecord[],
     em: EntityManager,
     isIdempotencyReplay = false,
-  ): Promise<{ inserted: number; skipped: number }> {
+  ): Promise<{ inserted: number; skipped: number; insertedIds: number[] }> {
     const repo = em.getRepository(StockItemEntity);
     let inserted = 0;
     let skipped = 0;
+    const insertedIds: number[] = [];
 
     for (const item of items) {
       if (
@@ -828,11 +899,12 @@ export class SepidarPersistenceService {
         unitRatio: expectedRatio,
       });
 
-      await repo.save(entity);
+      const saved = await repo.save(entity);
+      if (saved?.id) insertedIds.push(saved.id);
       inserted++;
     }
 
-    return { inserted, skipped };
+    return { inserted, skipped, insertedIds };
   }
 
   private async persistOpeningVoucher(
@@ -844,7 +916,8 @@ export class SepidarPersistenceService {
     requestFingerprint: string,
     em: EntityManager,
     isIdempotencyReplay = false,
-  ): Promise<{ created: boolean }> {
+    migrationBatchId?: string,
+  ): Promise<{ created: boolean; entryId?: number }> {
     const entryRepo = em.getRepository(JournalEntryEntity);
     const lineRepo = em.getRepository(JournalEntryLineEntity);
     const accountRepo = em.getRepository(ChartOfAccountEntity);
@@ -968,7 +1041,7 @@ export class SepidarPersistenceService {
       };
     });
 
-    await this.accountingService.persistImportedOpeningEntry(
+    const entry = await this.accountingService.persistImportedOpeningEntry(
       tenantId,
       {
         entryNumber: OPENING_ENTRY_NUMBER,
@@ -978,12 +1051,13 @@ export class SepidarPersistenceService {
         entryType: JournalEntryType.NORMAL,
         idempotencyKey: idempotencyKey ?? null,
         idempotencyFingerprint: requestFingerprint,
+        ...(migrationBatchId ? { migrationBatchId } : {}),
       },
       lineInputs,
       em,
     );
 
-    return { created: true };
+    return { created: true, entryId: entry?.id };
   }
 
   private async persistCheques(
@@ -991,10 +1065,11 @@ export class SepidarPersistenceService {
     cheques: MappedRoxiraCheque[],
     em: EntityManager,
     isIdempotencyReplay = false,
-  ): Promise<{ inserted: number; skipped: number }> {
+  ): Promise<{ inserted: number; skipped: number; insertedIds: number[] }> {
     const repo = em.getRepository(ChequeEntity);
     let inserted = 0;
     let skipped = 0;
+    const insertedIds: number[] = [];
 
     for (const c of cheques) {
       let existing: ChequeEntity | null = null;
@@ -1095,10 +1170,11 @@ export class SepidarPersistenceService {
         },
         em,
       );
+      if (saved?.id) insertedIds.push(saved.id);
       inserted++;
     }
 
-    return { inserted, skipped };
+    return { inserted, skipped, insertedIds };
   }
 
   private async buildDbReconciliationCertificate(

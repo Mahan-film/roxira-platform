@@ -36,4 +36,10 @@ export class DataImportBatchEntity {
 
   @Column({ type: 'timestamp', name: 'created_at' })
   createdAt: Date;
+
+  @Column({ type: 'timestamptz', name: 'rolled_back_at', nullable: true })
+  rolledBackAt?: Date | null;
+
+  @Column({ type: 'varchar', length: 128, name: 'rollback_actor_id', nullable: true })
+  rollbackActorId?: string | null;
 }
