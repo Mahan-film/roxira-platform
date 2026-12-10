@@ -17,8 +17,10 @@ Each tick:
      `~/.config/roxira-jit/HOLD` (load shedding), mint a JIT config;
   4. heartbeat: write the repo variable `CI_BOX_HEARTBEAT` = "<epoch> <light-ok> <docker-ok>" (read
      by scripts/ci/pick_runner.sh in auto mode), at most every `heartbeat_every_s` unless it changed.
-     A slot is "ok" while its launcher is alive (heartbeat file < 120 s old) and not on HOLD; a busy
-     slot stays ok, so jobs queue on the box instead of spending hosted minutes.
+     A slot is "ok" while its launcher is alive (heartbeat file < 120 s old), not on HOLD, and its
+     reachability probes pass (HEAD pinned manifests on public.ecr.aws and ghcr.io, plus PyPI and npm
+     for light, via the proxy env); a busy slot stays ok, so jobs queue on the box instead of spending
+     hosted minutes.
 Never logs or prints a JIT config. Python stdlib only; GitHub through `gh api` (optional proxy).
 """
 from __future__ import annotations
@@ -35,14 +37,50 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 log = logging.getLogger("jit_pool")
+
+OCI_ACCEPT = (
+    "application/vnd.oci.image.index.v1+json, "
+    "application/vnd.oci.image.manifest.v1+json, "
+    "application/vnd.docker.distribution.manifest.list.v2+json, "
+    "application/vnd.docker.distribution.manifest.v2+json"
+)
+PROBE_USER_AGENT = "roxira-jit-probe/1.0"
 
 DEFAULTS = {
     "repo": "Mahan-film/roxira-platform",
     "dry_run": True,
     "proxy": "",
+    "probe_proxy": "",
+    "probe_timeout_s": 10,
+    "probe_targets": {
+        "public.ecr.aws": {
+            "kind": "oci",
+            "url": "https://public.ecr.aws/v2/docker/library/ubuntu/manifests/sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289",
+            "slots": ["light", "docker"],
+        },
+        "ghcr.io": {
+            "kind": "oci",
+            "url": "https://ghcr.io/v2/open-feature/flagd/manifests/sha256:a1b6de22ef4f8a4f10af2f9d0009ccef946d707d4211db342f0f2422778b764a",
+            "slots": ["light", "docker"],
+        },
+        "pypi": {
+            "kind": "http",
+            "url": "https://pypi.org/simple/pytest/",
+            "slots": ["light"],
+        },
+        "npm": {
+            "kind": "http",
+            "url": "https://registry.npmjs.org/typescript/latest",
+            "slots": ["light"],
+        },
+    },
     "spool_dir": "/srv/data/ci-jit/spool",
     "state_dir": "~/.local/state/roxira-jit",
     "control_dir": "~/.config/roxira-jit",
@@ -102,15 +140,148 @@ def redact(text: str) -> str:
     return re.sub(r"[A-Za-z0-9+/=_-]{40,}", "[redacted]", text)
 
 
+def _host_bypassed(host: str, no_proxy: str) -> bool:
+    h = host.split(":", 1)[0].strip("[]").lower()
+    if not h or not no_proxy:
+        return False
+    for raw in no_proxy.split(","):
+        pat = raw.strip().lower().lstrip(".")
+        if not pat:
+            continue
+        if pat == "*" or h == pat or h.endswith("." + pat):
+            return True
+    return False
+
+
+def resolve_probe_proxies(url: str, proxy: str = "", env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return urllib proxy mapping matching dockerd/GhApi proxy env, honoring NO_PROXY."""
+    source = os.environ if env is None else env
+    no_proxy = source.get("no_proxy") or source.get("NO_PROXY") or ""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host and _host_bypassed(host, no_proxy):
+        return {}
+    explicit = proxy.strip()
+    if explicit:
+        return {"http": explicit, "https": explicit}
+    proxies: dict[str, str] = {}
+    for scheme in ("http", "https"):
+        val = (source.get(f"{scheme}_proxy") or source.get(f"{scheme.upper()}_PROXY") or "").strip()
+        if val:
+            proxies[scheme] = val
+    return proxies
+
+
+def _opener_for_url(url: str, proxy: str = "", env: dict[str, str] | None = None):
+    return urllib.request.build_opener(urllib.request.ProxyHandler(resolve_probe_proxies(url, proxy=proxy, env=env)))
+
+
+def _parse_bearer_challenge(header: str) -> tuple[str, dict[str, str]] | None:
+    if not header or not header.lstrip().lower().startswith("bearer "):
+        return None
+    params = dict(re.findall(r'([A-Za-z_][A-Za-z0-9_-]*)="([^"]*)"', header))
+    realm = params.get("realm", "").strip()
+    parsed = urllib.parse.urlsplit(realm)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    query_params = {k: v for k, v in params.items() if k in ("service", "scope") and v}
+    return realm, query_params
+
+
+def probe_target(
+    name: str,
+    spec: dict,
+    proxy: str = "",
+    timeout: float = 10.0,
+    env: dict[str, str] | None = None,
+    opener_factory=None,
+) -> tuple[bool, str]:
+    """Probe one registry manifest (HEAD + optional OCI Bearer auth) or package index (HEAD)."""
+    kind = str(spec.get("kind") or "http")
+    url = str(spec.get("url") or "")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, "invalid url"
+    make_opener = opener_factory or (lambda target_url: _opener_for_url(target_url, proxy=proxy, env=env))
+    deadline = time.monotonic() + max(float(timeout), 0.1)
+
+    def remaining() -> float:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("probe timeout")
+        return rem
+
+    def do_head(extra_headers: dict[str, str] | None = None) -> int:
+        headers = {"User-Agent": PROBE_USER_AGENT}
+        if kind == "oci":
+            headers["Accept"] = OCI_ACCEPT
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(url, method="HEAD", headers=headers)
+        with make_opener(url).open(req, timeout=remaining()) as resp:
+            return int(resp.status)
+
+    try:
+        status = do_head()
+        return (200 <= status < 300), f"http {status}"
+    except urllib.error.HTTPError as exc:
+        if kind == "oci" and exc.code == 401:
+            challenge = _parse_bearer_challenge(exc.headers.get("WWW-Authenticate", "") if exc.headers else "")
+            if not challenge:
+                return False, "http 401 (no bearer realm)"
+            realm, params = challenge
+            qs = urllib.parse.urlencode(params)
+            tok_url = f"{realm}{'&' if '?' in realm else '?'}{qs}" if qs else realm
+            try:
+                tok_req = urllib.request.Request(tok_url, headers={"User-Agent": PROBE_USER_AGENT})
+                with make_opener(tok_url).open(tok_req, timeout=remaining()) as tok_resp:
+                    tok_data = json.loads(tok_resp.read(65536).decode("utf-8"))
+                tok = (tok_data or {}).get("token") or (tok_data or {}).get("access_token")
+                if not isinstance(tok, str) or not tok:
+                    return False, "missing bearer token"
+                status = do_head({"Authorization": f"Bearer {tok}"})
+                return (200 <= status < 300), f"http {status}"
+            except urllib.error.HTTPError as auth_exc:
+                return False, f"auth http {auth_exc.code}"
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as auth_exc:
+                return False, redact(f"auth {type(auth_exc).__name__}")
+        return False, f"http {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return False, redact(type(exc).__name__)
+
+
+def probe_all(cfg: dict, probe_fn=probe_target, env: dict[str, str] | None = None) -> dict[str, tuple[bool, str]]:
+    """Run all configured reachability probes concurrently (bounded by probe_timeout_s)."""
+    targets = cfg.get("probe_targets") or {}
+    if not targets:
+        return {}
+    proxy = str(cfg.get("probe_proxy") or cfg.get("proxy") or "").strip()
+    timeout = float(cfg.get("probe_timeout_s", 10))
+    results: dict[str, tuple[bool, str]] = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        futs = {
+            name: pool.submit(probe_fn, name, spec, proxy=proxy, timeout=timeout, env=env)
+            for name, spec in targets.items()
+        }
+        for name, fut in futs.items():
+            try:
+                results[name] = fut.result()
+            except Exception as exc:  # defensive: a broken probe never crashes the pool tick
+                results[name] = (False, redact(type(exc).__name__))
+    return results
+
+
 def load_config(path: str | None) -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))
     if path and Path(path).exists():
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
         slots = user.pop("slots", None)
+        probe_targets = user.pop("probe_targets", None)
         cfg.update(user)
         if slots:
             cfg["slots"] = slots
+        if probe_targets is not None:
+            cfg["probe_targets"] = probe_targets
     for slot, spec in cfg["slots"].items():
         if not SLOT_RE.match(slot):
             raise ValueError(f"bad slot name {slot!r}")
@@ -121,6 +292,19 @@ def load_config(path: str | None) -> dict:
         ahead = spec.get("ahead", 0)
         if not isinstance(ahead, int) or isinstance(ahead, bool) or not 0 <= ahead <= 4:
             raise ValueError(f"slot {slot}: ahead must be an integer 0..4")
+    probe_timeout = cfg.get("probe_timeout_s", 10)
+    if isinstance(probe_timeout, bool) or not isinstance(probe_timeout, (int, float)) or not 1 <= probe_timeout <= 60:
+        raise ValueError("probe_timeout_s must be a number in 1..60")
+    for name, spec in (cfg.get("probe_targets") or {}).items():
+        if not isinstance(spec, dict):
+            raise ValueError(f"probe_targets.{name} must be a table")
+        if spec.get("kind", "http") not in ("oci", "http"):
+            raise ValueError(f"probe_targets.{name}: kind must be oci or http")
+        parsed = urllib.parse.urlsplit(str(spec.get("url") or ""))
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"probe_targets.{name}: invalid url")
+        if not isinstance(spec.get("slots"), list) or not all(isinstance(s, str) for s in spec["slots"]):
+            raise ValueError(f"probe_targets.{name}: slots must be a list of slot names")
     return cfg
 
 
@@ -130,7 +314,7 @@ def parse_name(name: str) -> tuple[str, int] | None:
 
 
 class Pool:
-    def __init__(self, cfg: dict, api, now: float | None = None):
+    def __init__(self, cfg: dict, api, now: float | None = None, probe=None):
         self.cfg = cfg
         self.api = api
         self.now = int(now if now is not None else time.time())
@@ -139,6 +323,7 @@ class Pool:
         self.control = Path(os.path.expanduser(cfg["control_dir"]))
         self.state_path = Path(os.path.expanduser(cfg["state_dir"])) / "state.json"
         self.dry = bool(cfg["dry_run"])
+        self.probe = probe if probe is not None else (lambda: probe_all(self.cfg))
         self.actions: list[str] = []
 
     # ---- spool -------------------------------------------------------------------------------
@@ -240,12 +425,30 @@ class Pool:
         self.write_spool(slot, name, encoded)
         return name
 
-    def slot_status(self, runners: list[dict]) -> dict[str, dict]:
+    @staticmethod
+    def _probe_ok(entry) -> bool:
+        if isinstance(entry, tuple):
+            return bool(entry[0])
+        return bool(entry)
+
+    def _slot_reachability(self, slot: str, probe_results: dict | None) -> tuple[bool, list[str]]:
+        if probe_results is None:
+            return True, []
+        failed: list[str] = []
+        for name, spec in (self.cfg.get("probe_targets") or {}).items():
+            if slot not in (spec.get("slots") or ()):
+                continue
+            if name not in probe_results or not self._probe_ok(probe_results[name]):
+                failed.append(name)
+        return len(failed) == 0, failed
+
+    def slot_status(self, runners: list[dict], probe_results: dict | None = None) -> dict[str, dict]:
         held = (self.control / "HOLD").exists()
         out = {}
         for slot in self.cfg["slots"]:
             mine = [r for r in runners if (parse_name(r.get("name", "")) or ("",))[0] == slot]
             online = [r for r in mine if r.get("status") == "online"]
+            reachable, failed_probes = self._slot_reachability(slot, probe_results)
             out[slot] = {
                 # registered pool runners (online, or offline but younger than stale_after_s:
                 # a config waiting in the spool or a runner still starting)
@@ -256,13 +459,15 @@ class Pool:
                 "alive": self.launcher_alive(slot),
                 "launchers": self.launchers_alive(slot),
                 "held": held,
+                "reachable": reachable,
+                "failed_probes": failed_probes,
             }
         return out
 
     def heartbeat(self, status: dict[str, dict], state: dict) -> None:
         def ok(slot: str) -> int:
             s = status.get(slot) or {}
-            return int(bool(s.get("alive")) and not s.get("held"))
+            return int(bool(s.get("alive")) and not s.get("held") and bool(s.get("reachable", True)))
         value = f"{self.now} {ok('light')} {ok('docker')}"
         last = state.get("heartbeat") or {}
         same = (last.get("value", "").split(" ")[1:] == value.split(" ")[1:])
@@ -285,9 +490,13 @@ class Pool:
             return {"stopped": True}
         state = self.load_state()
         runners = self.cleanup(self.runners())
-        status = self.slot_status(runners)
+        probe_results = self.probe()
+        status = self.slot_status(runners, probe_results=probe_results)
         observed = json.loads(json.dumps(status))  # what --status shows: before this tick mints
         for slot, s in status.items():
+            if not s["reachable"]:
+                log.warning("slot %s: reachability probe failed (%s); heartbeat will report 0",
+                            slot, ", ".join(s["failed_probes"]))
             if s["held"]:
                 log.info("slot %s: HOLD (load shedding), not minting", slot)
             elif not s["alive"]:
@@ -304,7 +513,7 @@ class Pool:
             self.save_state(state)
         for a in self.actions:
             log.info("%s%s", "[dry-run] " if self.dry else "", a)
-        return {"status": observed, "actions": self.actions}
+        return {"status": observed, "actions": self.actions, "probes": probe_results}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -333,9 +542,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if a.status:
         for slot, s in (result.get("status") or {}).items():
+            reach = "ok" if s.get("reachable", True) else f"down({','.join(s.get('failed_probes') or [])})"
             print(f"{slot}: registered={s['present']} online={s['online']} busy={s['busy']} pending={s['pending']} "
                   f"launchers={s.get('launchers', 0)} "
-                  f"launcher={'alive' if s['alive'] else 'down'} hold={'yes' if s['held'] else 'no'}")
+                  f"launcher={'alive' if s['alive'] else 'down'} hold={'yes' if s['held'] else 'no'} "
+                  f"reach={reach}")
         for act in result.get("actions") or []:
             print(f"would {act}" if cfg["dry_run"] else act)
     return 0

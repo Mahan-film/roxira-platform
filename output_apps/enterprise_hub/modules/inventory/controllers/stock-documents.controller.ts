@@ -1,5 +1,7 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Query, Req, Res, StreamableFile } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { writeXlsx } from '../../accounting/reports/xlsx-writer';
 import { AccessAction, AccessModule } from '../../access/catalogue';
 import { ModuleAccess, RequireAction } from '../../access/decorators';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
@@ -30,6 +32,41 @@ export class StockDocumentsController {
   @ApiOperation({ summary: 'فهرست اسناد انبار' })
   list(@Req() request: AuthenticatedRequest, @Query() query: QueryStockDocumentDto) {
     return this.documents.list(requireTenantId(request), query);
+  }
+
+  @Get('export')
+  @ApiOperation({ summary: 'خروجی اکسل (XLSX) اسناد انبار' })
+  async exportXlsx(
+    @Req() request: AuthenticatedRequest,
+    @Query() query: QueryStockDocumentDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const { data } = await this.documents.list(requireTenantId(request), { ...query, page: 1, limit: 5000 });
+    const body = writeXlsx({
+      title: 'فهرست اسناد انبار',
+      subtitle: `تعداد: ${data.length}`,
+      columns: [
+        { title: 'شماره سند' },
+        { title: 'نوع' },
+        { title: 'وضعیت' },
+        { title: 'تاریخ' },
+        { title: 'مرجع', width: 2 },
+        { title: 'توضیحات', width: 2 },
+      ],
+      rows: data.map((doc) => ({
+        cells: [
+          doc.docNumber,
+          doc.docType,
+          doc.status,
+          doc.docDate,
+          doc.reference ?? '',
+          doc.note ?? '',
+        ],
+      })),
+    });
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', 'attachment; filename="stock-documents.xlsx"');
+    return new StreamableFile(body);
   }
 
   @Get(':id')

@@ -173,6 +173,20 @@ export interface FiscalYear {
   closedAt: string | null;
 }
 
+export interface CloseChecklistItemResponse {
+  code: string;
+  ok: boolean;
+  count: number;
+  blocking: boolean;
+  detail: string;
+}
+
+export interface CloseChecklistResponse {
+  fiscalYearId: number;
+  closeable: boolean;
+  items: CloseChecklistItemResponse[];
+}
+
 export interface ChartTemplate {
   key: string;
   name: string;
@@ -263,5 +277,31 @@ export interface ConsolidatedReportResponse {
   grandTotalDebit: Money;
   grandTotalCredit: Money;
   grandNetBalance: Money;
+}
+
+export type PartyStatementSide = "receivable" | "payable";
+
+export interface AgeingPartyRow {
+  partyCode: string;
+  partyName?: string;
+  buckets: Money[];
+  total: Money;
+}
+
+export interface AgeingReport {
+  side: PartyStatementSide;
+  to: string;
+  edges: number[];
+  labels: string[];
+  rows: AgeingPartyRow[];
+  totals: Money[];
+  grandTotal: Money;
+}
+
+export interface PartyStatementReport {
+  side: PartyStatementSide;
+  accountCodes: string[];
+  ledger: LedgerReport;
+  ageing: AgeingReport;
 }
 

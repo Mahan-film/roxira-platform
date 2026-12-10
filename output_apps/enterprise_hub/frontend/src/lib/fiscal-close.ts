@@ -1,10 +1,48 @@
 export type ChecklistStatus = "ok" | "blocked" | "unknown";
 
 export interface ChecklistItem {
-  key: "drafts" | "bank" | "depreciation";
+  key: string;
   label: string;
   status: ChecklistStatus;
   detail: string;
+  count?: number;
+  blocking?: boolean;
+}
+
+export interface ServerCloseChecklistItem {
+  code: string;
+  ok: boolean;
+  count: number;
+  blocking: boolean;
+  detail: string;
+}
+
+const SERVER_CHECKLIST_LABELS: Record<string, string> = {
+  DRAFT_VOUCHERS: "سندهای پیش‌نویس یا موقت",
+  UNBALANCED_ENTRIES: "اسناد قطعی نامتوازن",
+  UNMATCHED_BANK_LINES: "گردش‌های بانکی تطبیق‌نشده",
+  UNDEPRECIATED_ASSETS: "استهلاک دارایی‌های ثابت",
+  OPEN_INVOICES: "فاکتورهای پیش‌نویس باز",
+  UNRECONCILED_CHEQUES: "چک‌های تسویه‌نشده سال",
+  PERIODS_UNLOCKED: "دوره‌های قفل‌نشده سال مالی",
+};
+
+export function mapServerCloseChecklist(items: ServerCloseChecklistItem[]): ChecklistItem[] {
+  return items.map((item) => {
+    const label = SERVER_CHECKLIST_LABELS[item.code] ?? item.code;
+    const status: ChecklistStatus = item.ok ? "ok" : item.blocking ? "blocked" : "unknown";
+    const countLabel = item.ok
+      ? "موردی باقی نمانده است"
+      : `${toPersianDigits(item.count)} مورد (${item.blocking ? "مسدودکننده" : "هشدار"})`;
+    return {
+      key: item.code,
+      label,
+      status,
+      detail: countLabel,
+      count: item.count,
+      blocking: item.blocking,
+    };
+  });
 }
 
 export interface CloseChecklistInput {

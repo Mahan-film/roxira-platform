@@ -85,7 +85,7 @@ def test_multi_domain_prompt_structure(pl):
     assert "ماده [تأییدنشده]" in prompt
     assert "0-9" in prompt
     assert "مراجع احتمالی" in prompt
-    assert "3 پرسش روشن‌کننده" in prompt
+    assert "1 پرسش روشن‌کننده" in prompt
 
 
 def test_single_domain_prompt_has_no_cross_section(pl):

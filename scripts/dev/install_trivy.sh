@@ -36,7 +36,8 @@ bin="$dir/trivy"
 if [ ! -x "$bin" ]; then
   tarball="$dir/$asset"
   if [ ! -f "$tarball" ] || [ "$(sha "$tarball")" != "$want" ]; then
-    curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o "$tarball.tmp" \
+    # Bounded per attempt: a stalled download through the box proxy hung the CI step (#965).
+    curl -sSfL --connect-timeout 20 --max-time 180 --retry 5 --retry-all-errors --retry-delay 5 -o "$tarball.tmp" \
       "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${asset}"
     got="$(sha "$tarball.tmp")"
     if [ "$got" != "$want" ]; then

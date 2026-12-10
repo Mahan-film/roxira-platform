@@ -240,6 +240,18 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   BANK_TRANSFER: "کارت‌به‌کارت / واریز",
 };
 
+export type PosRefundMode = "ORIGINAL" | "CREDIT";
+
+export const POS_REFUND_MODE_LABELS: Record<PosRefundMode, string> = {
+  ORIGINAL: "بازپرداخت به روش پرداخت فروش اصلی",
+  CREDIT: "بستانکار شدن حساب مشتری",
+};
+
+export interface PosReturnOfDto {
+  invoiceId: string;
+  refund: PosRefundMode;
+}
+
 export interface CreatePosSaleDto {
   idempotencyKey: string;
   customer?: { phone?: string; name?: string };
@@ -247,14 +259,20 @@ export interface CreatePosSaleDto {
     code?: string;
     description?: string;
     quantity: number;
-    unitPrice: number;
+    unitPrice?: number;
+    originalLine?: number;
     discount?: number;
+    discountPercent?: number;
     vatRate?: number;
   }>;
-  payments: Array<{ method: PaymentMethod; amount: number }>;
+  invoiceDiscount?: number;
+  invoiceDiscountPercent?: number;
+  returnOf?: PosReturnOfDto;
+  payments?: Array<{ method: PaymentMethod; amount: number }>;
   warehouseId?: number;
   currency?: Currency;
   fxRate?: number;
+  branchId?: string;
 }
 
 export interface PosSaleResponse {
@@ -285,4 +303,27 @@ export interface PosSyncResult {
 
 export interface SyncPosSalesDto {
   sales: CreatePosSaleDto[];
+}
+
+export interface GrossProfitGroup {
+  key: string;
+  revenue: string;
+  cogs: string;
+  profit: string;
+  marginBp: string | null;
+  margin: string;
+}
+
+export interface GrossProfitReportResponse {
+  groupBy: "invoice" | "item" | "customer";
+  from: string | null;
+  to: string | null;
+  groups: GrossProfitGroup[];
+}
+
+export interface GrossProfitReportQueryDto {
+  groupBy: "invoice" | "item" | "customer";
+  from?: string;
+  to?: string;
+  format?: "xlsx" | "pdf";
 }

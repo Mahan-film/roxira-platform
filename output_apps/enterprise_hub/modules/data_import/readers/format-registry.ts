@@ -12,6 +12,9 @@ import { createZipReader, mergeFiles, sqliteReader, sqliteSqlReader, xlsxReader 
 import { dbfReader } from './dbf.reader';
 import { accessReader, imageReader, mssqlBackupReader, pgCustomReader } from './guide-only.readers';
 import { pdfReader } from './pdf.reader';
+import { docxReader } from './docx.reader';
+import { datevReader } from './datev.reader';
+import { markdownTableReader } from './markdown-table.reader';
 import { odsReader } from './ods.reader';
 import { FormatId, FormatReader, ReaderError } from './reader.types';
 import { csvReader, fixedWidthReader, htmlTableReader, jsonReader, xmlReader } from './text-formats.reader';
@@ -39,6 +42,7 @@ export const FORMAT_READERS: readonly FormatReader[] = [
   xlsReader,
   xlsxReader,
   odsReader,
+  docxReader,
   zipReader,
   dbfReader,
   iifReader,
@@ -48,6 +52,8 @@ export const FORMAT_READERS: readonly FormatReader[] = [
   mssqlScriptReader,
   sqliteSqlReader,
   htmlTableReader,
+  markdownTableReader,
+  datevReader,
   xmlReader,
   jsonReader,
   csvReader,

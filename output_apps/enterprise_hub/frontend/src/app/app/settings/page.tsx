@@ -79,6 +79,13 @@ const SETTING_TABS: SettingTab[] = [
     icon: Bot,
   },
   {
+    id: "api-tokens",
+    label: "توکن‌های API",
+    description: "ساخت و ابطال توکن اتصال سامانه‌های بیرونی به API عمومی، با دسترسی و سقف درخواست جداگانه",
+    href: "/app/settings/api-tokens",
+    icon: KeyRound,
+  },
+  {
     id: "audit",
     label: "گزارش رخدادها",
     description: "مشاهده لاگ ورودها، تغییرات اسناد، حذف‌ها و رخدادهای امنیتی سازمان",

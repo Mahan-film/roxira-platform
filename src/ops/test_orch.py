@@ -91,9 +91,10 @@ def label(*names):
 
 
 def issue(n, lane="L5", prio=2, body="Intro.\n\nDone when: tests pass and docs exist.\n", assoc="OWNER", utype="User",
-          extra=(), title=None, login="someone"):
+          extra=(), title=None, login="someone", assignees=()):
     return {"number": n, "title": title or f"T{n} thing", "body": body, "author_association": assoc,
-            "user": {"login": login, "type": utype}, "labels": label(f"lane:{lane}", f"prio:{prio}", *extra)}
+            "user": {"login": login, "type": utype}, "labels": label(f"lane:{lane}", f"prio:{prio}", *extra),
+            "assignees": [{"login": a} for a in assignees]}
 
 
 def wave(text, assoc="OWNER", login="owner", utype="User", at="2026-11-21T10:00:00Z"):
@@ -170,7 +171,14 @@ class OrchTest(unittest.TestCase):
         self.assertIn("WOULD CLAIM #11", out)
 
     # ------------------------------------------------------------ WIP
+    def own_claim(self, n, lane="L5", status="reported"):
+        db = orch.open_state()
+        db.execute("INSERT INTO jobs (key, issue, lane, status, lease_until, created, updated) VALUES (?,?,?,?,?,?,?)",
+                   (f"k{n}", n, lane, status, 0, 0, 0))
+        db.commit()
+
     def test_wip_in_progress_and_review_limits(self):
+        self.own_claim(12)
         self.world({"issues": [issue(11, lane="L5"), issue(12, lane="L5", extra=("in-progress",)),
                                issue(21, lane="L6"), issue(22, lane="L6", prio=3), issue(31, lane="L7")],
                     "pulls": [{"number": 1, "draft": False, "body": "Closes #21"}, {"number": 2, "draft": False, "body": "fixes #22"},
@@ -181,6 +189,21 @@ class OrchTest(unittest.TestCase):
         self.assertNotIn("WOULD CLAIM #21", out)
         self.assertIn("2 PRs awaiting review", out)
         self.assertIn("WOULD CLAIM #31", out)  # a draft PR does not count as awaiting review
+
+    def test_issue_held_by_someone_else_does_not_block_the_lane(self):
+        # #965: human/hub-held in-progress issues blocked every lane, so the orch never claimed anything.
+        self.world({"issues": [issue(11, lane="L5", extra=("in-progress",), assignees=("mahan-films",)),
+                               issue(12, lane="L5", prio=3)], "pulls": []})
+        _, out = self.tick()
+        self.assertIn("skip #11 L5: in progress by someone else", out)
+        self.assertNotIn("WOULD CLAIM #11", out)
+        self.assertIn("WOULD CLAIM #12", out)
+
+    def test_unassigned_in_progress_issue_is_skipped_not_lane_blocking(self):
+        self.world({"issues": [issue(11, lane="L5", extra=("in-progress",)), issue(12, lane="L5", prio=3)], "pulls": []})
+        _, out = self.tick()
+        self.assertNotIn("WOULD CLAIM #11", out)
+        self.assertIn("WOULD CLAIM #12", out)
 
     # ------------------------------------------------------------ loop guard
     def test_bot_and_self_authored_issues_are_ignored(self):
