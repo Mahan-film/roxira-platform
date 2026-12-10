@@ -75,3 +75,160 @@ describe('report formats', () => {
     expect(writeTextFormat(table, 'json').length).toBeGreaterThan(0);
   });
 });
+
+describe('S11 minor-unit exact exports and formula neutralisation', () => {
+  const period = { fiscalYearId: 1, from: '2026-03-21', to: '2027-03-20' };
+  const exactMinor = 900719925474099312n; // > Number.MAX_SAFE_INTEGER
+  const exactDecimal = '9007199254740993.12';
+  const emptyTotals = {
+    openingDebit: exactMinor,
+    openingCredit: 0n,
+    priorDebit: 0n,
+    priorCredit: 0n,
+    periodDebit: 123456n,
+    periodCredit: 0n,
+    turnoverDebit: exactMinor,
+    turnoverCredit: 0n,
+    endingDebit: exactMinor,
+    endingCredit: 0n,
+  };
+
+  const makeMockReports = () =>
+    ({
+      trialBalance: jest.fn().mockImplementation(async (_t: string, q: { columns?: 2 | 4 | 6 | 8 | 10 }) => {
+        const cols = q.columns ?? 4;
+        const groups =
+          cols === 2
+            ? ['ending']
+            : cols === 4
+              ? ['turnover', 'ending']
+              : cols === 6
+                ? ['opening', 'period', 'ending']
+                : ['opening', 'prior', 'period', 'ending'];
+        return {
+          period,
+          columns: cols,
+          groups,
+          rows: [{ code: '1010', name: '=CMD()', ...emptyTotals }],
+          totals: emptyTotals,
+          balanced: true,
+        };
+      }),
+      balanceSheet: jest.fn().mockResolvedValue({
+        period,
+        currentAssets: { title: 'دارایی‌های جاری', lines: [{ line: 'CASH', title: '@CASH', amount: exactMinor }], total: exactMinor },
+        nonCurrentAssets: { title: 'دارایی‌های غیرجاری', lines: [], total: 0n },
+        totalAssets: exactMinor,
+        currentLiabilities: { title: 'بدهی‌های جاری', lines: [], total: 0n },
+        nonCurrentLiabilities: { title: 'بدهی‌های غیرجاری', lines: [], total: 0n },
+        totalLiabilities: 0n,
+        equity: { title: 'حقوق مالکانه', lines: [{ line: 'CAPITAL', title: '+CAP', amount: exactMinor }], total: exactMinor },
+        totalLiabilitiesAndEquity: exactMinor,
+        balanced: true,
+        difference: 0n,
+        inferredAccounts: [],
+      }),
+      incomeStatement: jest.fn().mockResolvedValue({
+        period,
+        revenue: { title: 'درآمدها', lines: [{ line: 'REVENUE', title: '-REV', amount: exactMinor }], total: exactMinor },
+        costOfSales: { title: 'بهای تمام‌شده', lines: [], total: 0n },
+        grossProfit: exactMinor,
+        operatingExpenses: { title: 'هزینه‌ها', lines: [], total: 0n },
+        otherOperatingIncome: { title: 'سایر درآمدها', lines: [], total: 0n },
+        operatingProfit: exactMinor,
+        financeCosts: { title: 'هزینه‌های مالی', lines: [], total: 0n },
+        nonOperating: { title: 'غیرعملیاتی', lines: [], total: 0n },
+        profitBeforeTax: exactMinor,
+        incomeTax: { title: 'مالیات بر درآمد', lines: [], total: 0n },
+        netProfit: exactMinor,
+        inferredAccounts: [],
+      }),
+      cashFlow: jest.fn().mockResolvedValue({
+        period,
+        netProfit: exactMinor,
+        operating: { title: 'جریان عملیاتی', lines: [{ line: 'OP', title: '=OP', amount: exactMinor }], total: exactMinor },
+        operatingCash: exactMinor,
+        investing: { title: 'جریان سرمایه‌گذاری', lines: [], total: 0n },
+        financing: { title: 'جریان تأمین مالی', lines: [], total: 0n },
+        netChange: exactMinor,
+        openingCash: 0n,
+        closingCash: exactMinor,
+        reconciled: true,
+        difference: 0n,
+      }),
+      partyStatement: jest.fn().mockResolvedValue({
+        partyCode: 'CUS1',
+        side: 'receivable',
+        accountCodes: ['1020'],
+        ledger: {
+          accountCode: '1020',
+          accountName: 'حساب‌های دریافتنی',
+          partyCode: 'CUS1',
+          period,
+          opening: 0n,
+          totalDebit: exactMinor,
+          totalCredit: 0n,
+          closing: exactMinor,
+          lines: [
+            {
+              entryId: 1,
+              entryNumber: 'J-1',
+              accountCode: '1020',
+              date: '2026-04-01',
+              description: '=EVIL_DESC',
+              debit: exactMinor,
+              credit: 0n,
+              running: exactMinor,
+            },
+          ],
+          truncated: false,
+        },
+        ageing: {
+          asOf: '2027-03-20',
+          side: 'receivable',
+          buckets: ['0-30'],
+          rows: [{ partyCode: 'CUS1', amounts: [exactMinor], balance: exactMinor, unapplied: 0n }],
+          totals: [exactMinor],
+          grandTotal: exactMinor,
+          unallocated: 0n,
+        },
+      }),
+    }) as unknown as FinancialReportsService;
+
+  it.each([2, 4, 6, 8] as const)(
+    'exports %i-column trial balance with exact minor-unit decimals and formula neutralisation',
+    async (columns) => {
+      const svc = new ReportExportService(makeMockReports());
+      const xlsx = await svc.export('t1', 'trial-balance', { ...period, columns, format: 'xlsx' });
+      const xml = strFromU8(unzipSync(new Uint8Array(xlsx.body))['xl/worksheets/sheet1.xml']);
+      expect(xml).toContain(`<v>${exactDecimal}</v>`);
+      expect(xml).toMatch(/('|\&apos;|&#39;)=CMD\(\)/);
+
+      const csv = await svc.export('t1', 'trial-balance', { ...period, columns, format: 'csv' });
+      const csvText = csv.body.toString('utf8');
+      expect(csvText).toContain(exactDecimal);
+      expect(csvText).toContain("'=CMD()");
+    },
+  );
+
+  it.each([
+    ['balance-sheet', {}, '@CASH'],
+    ['income-statement', {}, '-REV'],
+    ['cash-flow', {}, '=OP'],
+    ['party-statement', { partyCode: 'CUS1' }, '=EVIL_DESC'],
+  ] as const)(
+    'exports %s with exact minor-unit decimals and neutralises %s',
+    async (report, extra, formulaCell) => {
+      const svc = new ReportExportService(makeMockReports());
+      const xlsx = await svc.export('t1', report, { ...period, ...extra, format: 'xlsx' });
+      const xml = strFromU8(unzipSync(new Uint8Array(xlsx.body))['xl/worksheets/sheet1.xml']);
+      expect(xml).toContain(`<v>${exactDecimal}</v>`);
+      expect(xml).toContain(`'${formulaCell}`);
+
+      const csv = await svc.export('t1', report, { ...period, ...extra, format: 'csv' });
+      const csvText = csv.body.toString('utf8');
+      expect(csvText).toContain(exactDecimal);
+      expect(csvText).toContain(`'${formulaCell}`);
+    },
+  );
+});
