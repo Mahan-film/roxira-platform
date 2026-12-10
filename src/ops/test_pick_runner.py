@@ -269,3 +269,21 @@ def test_main_mode_falls_back_like_auto():
 def test_main_mode_fork_pr_still_hosted():
     r = pick(EVENT="pull_request", HEAD_REPO="x/fork", MODE="main", HEARTBEAT=f"{NOW} 1 1")
     assert r["light"] == HOSTED and "never reaches the box" in r["where"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "main"])
+def test_zero_slot_in_fresh_heartbeat_falls_back_to_hosted(mode):
+    # Index probe failed -> light slot is 0, docker stays on box
+    idx_down = pick(EVENT="push", MODE=mode, HEARTBEAT=f"{NOW - 30} 0 1")
+    assert idx_down["light"] == HOSTED and idx_down["docker"] == BOX
+    assert idx_down["image_registry"] == "public.ecr.aws/docker/library"
+
+    # Docker slot probe/launcher failed -> docker slot goes hosted
+    docker_down = pick(EVENT="push", MODE=mode, HEARTBEAT=f"{NOW - 30} 1 0")
+    assert docker_down["light"] == BOX and docker_down["docker"] == HOSTED
+    assert docker_down["image_registry"] == "mirror.gcr.io/library"
+
+    # Registry probe failed -> both slots 0 -> both go hosted
+    reg_down = pick(EVENT="push", MODE=mode, HEARTBEAT=f"{NOW - 30} 0 0")
+    assert reg_down["light"] == HOSTED and reg_down["docker"] == HOSTED
+    assert reg_down["image_registry"] == "mirror.gcr.io/library"

@@ -1,3 +1,4 @@
+import { serializeJsonBody } from "@/lib/api/json-body";
 import { getFreshAccessToken, refreshStoredSession } from "@/lib/api/session-store";
 
 /**
@@ -130,7 +131,7 @@ export async function apiRequest<TResponse>(
     return fetch(url, {
       method: options.method ?? "GET",
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body: serializeJsonBody(options.body),
       signal: options.signal,
       cache: "no-store",
     });

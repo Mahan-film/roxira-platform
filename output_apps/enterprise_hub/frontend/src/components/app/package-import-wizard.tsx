@@ -56,7 +56,7 @@ import {
   type ImportPackageProgress,
 } from "@/lib/api/data-import-suite-client";
 import { formatJalaliDateTime, formatNumber } from "@/lib/fa-format";
-import { routeImportFile } from "@/lib/import-routing";
+import { formatLabel, routeImportFile } from "@/lib/import-routing";
 import { cn } from "@/lib/utils";
 
 type PackagePhase = "upload" | "analyzing" | "review" | "committing" | "done";
@@ -572,7 +572,7 @@ export function PackageImportWizard({
                 <ul className="mt-2 list-disc ps-5 text-xs">
                   <li>
                     قالب تشخیص‌داده‌شده از روی محتوا:{" "}
-                    <span dir="ltr">{detail.format.id}</span>
+                    <span dir="ltr">{formatLabel(detail.format.id)}</span>
                   </li>
                   {detail.format.notes.map((n) => (
                     <li key={n}>{n}</li>

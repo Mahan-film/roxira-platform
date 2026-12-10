@@ -138,7 +138,7 @@ export class CaptureLlmService {
   }
 
   /** Voice note -> Persian text: dedicated transcription endpoint first, audio-capable chat model second. */
-  async transcribe(audio: Buffer, format: string): Promise<LlmCall> {
+  async transcribe(audio: Buffer, format: string, language: string = 'fa'): Promise<LlmCall> {
     const key = this.apiKey();
     const base64 = audio.toString('base64');
     let lastError = 'no stt model';
@@ -150,7 +150,7 @@ export class CaptureLlmService {
           body: JSON.stringify({
             model: model.id,
             input_audio: { data: base64, format },
-            language: 'fa',
+            language,
           }),
           signal: AbortSignal.timeout(CAPTURE_LLM_TIMEOUT_MS),
         });
@@ -164,7 +164,7 @@ export class CaptureLlmService {
           {
             role: 'user',
             content: [
-              { type: 'text', text: 'Transcribe this Persian voice note verbatim. Output only the transcript.' },
+              { type: 'text', text: `Transcribe this voice note verbatim (language code: ${language}). Output only the transcript.` },
               { type: 'input_audio', input_audio: { data: base64, format } },
             ],
           },
