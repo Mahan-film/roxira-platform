@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import {
   listGoodsReceipts,
   listPurchaseOrders,
@@ -37,7 +38,7 @@ import { InvoiceDetailDrawer } from "@/components/purchasing/invoice-detail-draw
 import { LandedCostDrawer } from "@/components/purchasing/landed-cost-drawer";
 import { SettingsPanel } from "@/components/purchasing/settings-panel";
 import { PurchaseRequestsPanel } from "@/components/purchasing/purchase-requests-panel";
-import { formatMinorMoney, formatQuantity } from "@/components/purchasing/purchasing-format";
+import { formatMinorMoney, formatPurchasingError, formatQuantity } from "@/components/purchasing/purchasing-format";
 
 import type {
   GoodsReceipt,
@@ -124,7 +125,11 @@ export default function PurchasingCyclePage() {
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : "خطا در بارگذاری اطلاعات چرخه خرید.");
+          if (err instanceof ApiClientError) {
+            setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+          } else {
+            setError(err instanceof Error ? err.message : "خطا در بارگذاری اطلاعات چرخه خرید.");
+          }
         }
       })
       .finally(() => {
@@ -323,13 +328,14 @@ export default function PurchasingCyclePage() {
           {/* Filter Bar */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative w-full max-w-sm">
-              <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" />
+              <Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" />
               <Input
                 placeholder="جستجو در سفارش‌ها (شماره، تأمین‌کننده، کد کالا)..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="pr-9 text-xs"
+                className="ps-9 text-xs"
                 aria-label="جستجوی سفارش‌های خرید"
+                data-testid="purchasing-search-orders"
               />
             </div>
 
@@ -343,6 +349,7 @@ export default function PurchasingCyclePage() {
                     variant={isSelected ? "default" : "outline"}
                     onClick={() => setOrderStatusFilter(p.status)}
                     className="text-xs h-8"
+                    data-testid={`purchasing-order-filter-${p.status ?? "ALL"}`}
                   >
                     {p.label}
                   </Button>
@@ -354,7 +361,7 @@ export default function PurchasingCyclePage() {
           <LoadingLine show={loading} />
 
           {filteredOrders.length === 0 ? (
-            <Card className="p-12 text-center">
+            <Card className="p-12 text-center" data-testid="purchasing-empty-orders">
               <div className="flex flex-col items-center gap-3">
                 <ShoppingBag className="size-12 text-muted-foreground/50" />
                 <h3 className="text-base font-semibold">هیچ سفارش خریدی یافت نشد</h3>
@@ -376,14 +383,14 @@ export default function PurchasingCyclePage() {
           ) : (
             <Card>
               <div className="rounded-lg border border-border overflow-hidden">
-                <Table>
+                <Table data-testid="purchasing-orders-table">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="text-right">شماره سفارش</TableHead>
-                      <TableHead className="text-right">کد تأمین‌کننده</TableHead>
+                      <TableHead className="text-start">شماره سفارش</TableHead>
+                      <TableHead className="text-start">کد تأمین‌کننده</TableHead>
                       <TableHead className="text-center">تاریخ سفارش</TableHead>
                       <TableHead className="text-center">تعداد اقلام</TableHead>
-                      <TableHead className="text-left">مبلغ برآوردی (ریال)</TableHead>
+                      <TableHead className="text-end">مبلغ برآوردی (ریال)</TableHead>
                       <TableHead className="text-center">وضعیت</TableHead>
                       <TableHead className="w-24 text-center">عملیات</TableHead>
                     </TableRow>
@@ -406,6 +413,7 @@ export default function PurchasingCyclePage() {
                       return (
                         <TableRow
                           key={ord.id}
+                          data-testid={`purchasing-order-row-${ord.id}`}
                           className="cursor-pointer hover:bg-muted/40"
                           onClick={() => setSelectedOrder(ord)}
                         >
@@ -419,7 +427,7 @@ export default function PurchasingCyclePage() {
                           <TableCell className="text-center tabular-nums">
                             {ord.lines.length.toLocaleString("fa-IR")}
                           </TableCell>
-                          <TableCell className="text-left tabular-nums font-semibold">
+                          <TableCell className="text-end tabular-nums font-semibold">
                             {formatMinorMoney(ordTotalMinor.toString())}
                           </TableCell>
                           <TableCell className="text-center">
@@ -453,20 +461,21 @@ export default function PurchasingCyclePage() {
       {activeTab === "receipts" && (
         <div className="flex flex-col gap-4">
           <div className="relative w-full max-w-sm">
-            <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" />
+            <Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" />
             <Input
               placeholder="جستجو در رسیدهای انبار (شماره، تأمین‌کننده)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pr-9 text-xs"
+              className="ps-9 text-xs"
               aria-label="جستجوی رسیدهای انبار"
+              data-testid="purchasing-search-receipts"
             />
           </div>
 
           <LoadingLine show={loading} />
 
           {filteredReceipts.length === 0 ? (
-            <Card className="p-12 text-center">
+            <Card className="p-12 text-center" data-testid="purchasing-empty-receipts">
               <div className="flex flex-col items-center gap-3">
                 <Truck className="size-12 text-muted-foreground/50" />
                 <h3 className="text-base font-semibold">هیچ رسید کالایی ثبت نشده است</h3>
@@ -478,14 +487,14 @@ export default function PurchasingCyclePage() {
           ) : (
             <Card>
               <div className="rounded-lg border border-border overflow-hidden">
-                <Table>
+                <Table data-testid="purchasing-receipts-table">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="text-right">شماره رسید انبار</TableHead>
-                      <TableHead className="text-right">تأمین‌کننده</TableHead>
+                      <TableHead className="text-start">شماره رسید انبار</TableHead>
+                      <TableHead className="text-start">تأمین‌کننده</TableHead>
                       <TableHead className="text-center">تاریخ دریافت</TableHead>
                       <TableHead className="text-center">تعداد اقلام</TableHead>
-                      <TableHead className="text-left">ارزش کل رسید (ریال)</TableHead>
+                      <TableHead className="text-end">ارزش کل رسید (ریال)</TableHead>
                       <TableHead className="text-center">سند ورود انبار</TableHead>
                       <TableHead className="w-24 text-center">عملیات</TableHead>
                     </TableRow>
@@ -494,6 +503,7 @@ export default function PurchasingCyclePage() {
                     {filteredReceipts.map((rcpt) => (
                       <TableRow
                         key={rcpt.id}
+                        data-testid={`purchasing-receipt-row-${rcpt.id}`}
                         className="cursor-pointer hover:bg-muted/40"
                         onClick={() => setSelectedReceipt(rcpt)}
                       >
@@ -507,7 +517,7 @@ export default function PurchasingCyclePage() {
                         <TableCell className="text-center tabular-nums">
                           {rcpt.lines.length.toLocaleString("fa-IR")}
                         </TableCell>
-                        <TableCell className="text-left tabular-nums font-semibold text-emerald-700">
+                        <TableCell className="text-end tabular-nums font-semibold text-emerald-700">
                           {formatMinorMoney(rcpt.totalValue)}
                         </TableCell>
                         <TableCell className="text-center text-xs">
@@ -546,20 +556,21 @@ export default function PurchasingCyclePage() {
       {activeTab === "invoices" && (
         <div className="flex flex-col gap-4">
           <div className="relative w-full max-w-sm">
-            <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" />
+            <Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" />
             <Input
               placeholder="جستجو در صورتحساب‌ها (شماره، فاکتور فروشنده، تأمین‌کننده)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pr-9 text-xs"
+              className="ps-9 text-xs"
               aria-label="جستجوی صورتحساب‌های خرید"
+              data-testid="purchasing-search-invoices"
             />
           </div>
 
           <LoadingLine show={loading} />
 
           {filteredInvoices.length === 0 ? (
-            <Card className="p-12 text-center">
+            <Card className="p-12 text-center" data-testid="purchasing-empty-invoices">
               <div className="flex flex-col items-center gap-3">
                 <FileSpreadsheet className="size-12 text-muted-foreground/50" />
                 <h3 className="text-base font-semibold">هیچ صورتحساب خریدی یافت نشد</h3>
@@ -571,14 +582,14 @@ export default function PurchasingCyclePage() {
           ) : (
             <Card>
               <div className="rounded-lg border border-border overflow-hidden">
-                <Table>
+                <Table data-testid="purchasing-invoices-table">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="text-right">شماره صورتحساب</TableHead>
-                      <TableHead className="text-right">فاکتور فروشنده</TableHead>
-                      <TableHead className="text-right">تأمین‌کننده</TableHead>
+                      <TableHead className="text-start">شماره صورتحساب</TableHead>
+                      <TableHead className="text-start">فاکتور فروشنده</TableHead>
+                      <TableHead className="text-start">تأمین‌کننده</TableHead>
                       <TableHead className="text-center">تاریخ</TableHead>
-                      <TableHead className="text-left">مبلغ کل (ریال)</TableHead>
+                      <TableHead className="text-end">مبلغ کل (ریال)</TableHead>
                       <TableHead className="text-center">وضعیت تطبیق</TableHead>
                       <TableHead className="w-24 text-center">عملیات</TableHead>
                     </TableRow>
@@ -592,6 +603,7 @@ export default function PurchasingCyclePage() {
                       return (
                         <TableRow
                           key={inv.id}
+                          data-testid={`purchasing-invoice-row-${inv.id}`}
                           className="cursor-pointer hover:bg-muted/40"
                           onClick={() => setSelectedInvoice(inv)}
                         >
@@ -603,7 +615,7 @@ export default function PurchasingCyclePage() {
                           <TableCell className="text-center tabular-nums text-xs">
                             {inv.invoiceDate}
                           </TableCell>
-                          <TableCell className="text-left tabular-nums font-semibold">
+                          <TableCell className="text-end tabular-nums font-semibold">
                             {formatMinorMoney(inv.total)}
                           </TableCell>
                           <TableCell className="text-center">
