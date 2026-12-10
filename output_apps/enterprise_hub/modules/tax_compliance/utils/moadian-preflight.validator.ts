@@ -526,10 +526,12 @@ export function runMoadianPreFlightValidation(
       ? null
       : typeof options.expectedVatRate === 'bigint'
         ? options.expectedVatRate
-        : numberToScaled(
-            options.expectedVatRate.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 }),
-            4,
-          );
+        : typeof options.expectedVatRate === 'string'
+          ? numberToScaled(options.expectedVatRate, 4)
+          : numberToScaled(
+              options.expectedVatRate.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 }),
+              4,
+            );
 
   const lineMaths: LineMathResult[] = [];
   let calculatedTotalDiscountUnits = 0n;
