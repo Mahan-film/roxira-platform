@@ -99,7 +99,7 @@ describePg('invoice kinds on PostgreSQL', () => {
     expect(layers).toHaveLength(1);
     expect(Number(layers[0].unit_purchase_cost)).toBe(100);
     expect(await balance('1030')).toBe(1000);
-    expect(await balance('1401')).toBe(100);
+    expect(await balance('1045')).toBe(100);
     expect(await balance('2010')).toBe(-1100);
 
     // Sale of 4 (revenue 400 + VAT 40): stock out at the layer cost 100 -> COGS 400.
@@ -109,7 +109,7 @@ describePg('invoice kinds on PostgreSQL', () => {
     });
     await issue(sale.id);
     expect(await stock()).toBe(6);
-    expect(await balance('5101')).toBe(400);
+    expect(await balance('5110')).toBe(400);
     expect(await balance('1030')).toBe(600);
     expect(await balance('1020')).toBe(440);
 
@@ -121,7 +121,7 @@ describePg('invoice kinds on PostgreSQL', () => {
     });
     await issue(ret.id);
     expect(await stock()).toBe(7);
-    expect(await balance('5101')).toBe(300);
+    expect(await balance('5110')).toBe(300);
     expect(await balance('1030')).toBe(700);
     expect(await balance('1020')).toBe(330);
 
@@ -129,7 +129,7 @@ describePg('invoice kinds on PostgreSQL', () => {
     await posting.postCancelled({ tenantId: T, invoiceId: sale.id, status: InvoiceStatus.CANCELLED });
     expect(await stock()).toBe(11);
     expect(await balance('1020')).toBe(-110); // only the return's credit is left
-    expect(await balance('5101')).toBe(-100);
+    expect(await balance('5110')).toBe(-100);
 
     // The register shows what moved: a delivery for the sale, a receipt for the purchase, a signed
     // adjustment for the return, each tied to its invoice and (for stock) carrying the voucher id.

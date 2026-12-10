@@ -1,14 +1,14 @@
-import { AddTenantCancellationAndPurge1789900053000 } from '../../migrations/1789900053000-AddTenantCancellationAndPurge';
+import { AddTenantCancellationAndPurge1789900098000 } from '../../migrations/1789900098000-AddTenantCancellationAndPurge';
 
 const createRunner = () => {
   const queries: string[] = [];
   return { queries, runner: { query: jest.fn(async (sql: string) => void queries.push(sql)) } };
 };
 
-describe('AddTenantCancellationAndPurge migration (1789900053000)', () => {
+describe('AddTenantCancellationAndPurge migration (1789900098000)', () => {
   it('up() adds status, delete_after, cancelled_at, cancellation_reason, purged_at to tenants', async () => {
     const { runner, queries } = createRunner();
-    await new AddTenantCancellationAndPurge1789900053000().up(runner as never);
+    await new AddTenantCancellationAndPurge1789900098000().up(runner as never);
     const sql = queries.join('\n');
 
     expect(sql).toContain('ALTER TABLE "tenants"');
@@ -19,11 +19,13 @@ describe('AddTenantCancellationAndPurge migration (1789900053000)', () => {
     expect(sql).toContain('"purged_at" TIMESTAMP WITH TIME ZONE NULL');
     expect(sql).toContain('CHK_tenants_status');
     expect(sql).toContain('CREATE INDEX IF NOT EXISTS "IDX_tenants_status_delete_after"');
+    expect(sql).toContain('TRG_fin_journal_entries_guard_posted');
+    expect(sql).toContain('TRG_fin_journal_entry_lines_guard_posted');
   });
 
   it('down() safely drops created columns, constraints, and index', async () => {
     const { runner, queries } = createRunner();
-    await new AddTenantCancellationAndPurge1789900053000().down(runner as never);
+    await new AddTenantCancellationAndPurge1789900098000().down(runner as never);
     const sql = queries.join('\n');
 
     expect(sql).toContain('DROP INDEX IF EXISTS "IDX_tenants_status_delete_after";');

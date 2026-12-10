@@ -5,6 +5,7 @@ import {
   CHUNKED_FROM_BYTES,
   CHUNKED_MAX_BYTES,
   FALLBACK_ACCEPT,
+  formatLabel,
   acceptFromFormats,
   chunkResumeKey,
   clearResumeJobId,
@@ -95,4 +96,11 @@ test("picking the same file again after a reload resumes the bulk job via saved 
   // Once upload finishes, the resume entry is cleared:
   clearResumeJobId(file, mockStorage);
   assert.equal(getSavedResumeJobId(file, mockStorage), undefined);
+});
+
+test("formatLabel names new formats and passes unknown ids through", () => {
+  assert.equal(formatLabel("docx"), "Word (DOCX)");
+  assert.equal(formatLabel("datev"), "DATEV EXTF");
+  assert.equal(formatLabel("something-new"), "something-new");
+  assert.ok(FALLBACK_ACCEPT.includes(".docx") && FALLBACK_ACCEPT.includes(".md"));
 });

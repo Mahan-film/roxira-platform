@@ -57,6 +57,8 @@ import { SepidarChequesFifoAdapter } from './migration/bak/sepidar-cheques-fifo.
 import { TenantExportService } from './services/tenant-export.service';
 import { TenantRestoreService } from './services/tenant-restore.service';
 import { TenantExportController } from './controllers/tenant-export.controller';
+import { TenantSqlExportController } from './controllers/tenant-sql-export.controller';
+import { TenantSqlExportService } from './services/tenant-sql-export.service';
 import { TenantExportRepository } from './repositories/tenant-export.repository';
 import { TenantRestoreRepository } from './repositories/tenant-restore.repository';
 import { SepidarMappingAdapter } from './migration/bak/sepidar-mapping.adapter';
@@ -125,7 +127,7 @@ import { TenantFullExportProcessor } from './processors/tenant-full-export.proce
       }),
     }),
   ],
-  controllers: [DataImportController, BulkImportController, TenantExportController, ImportDryRunController],
+  controllers: [DataImportController, BulkImportController, TenantExportController, TenantSqlExportController, ImportDryRunController],
   providers: [
     DataImportService,
     DataImportRepository,
@@ -211,6 +213,7 @@ import { TenantFullExportProcessor } from './processors/tenant-full-export.proce
     TenantExportRepository,
     TenantRestoreRepository,
     TenantExportService,
+    TenantSqlExportService,
     TenantRestoreService,
     TenantFullExportProcessor,
     ImportDryRunService,

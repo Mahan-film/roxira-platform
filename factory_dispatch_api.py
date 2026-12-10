@@ -5,6 +5,8 @@ sys.path.insert(0, "/opt/roxira_platform")
 
 import http.server
 import json
+import re
+from pathlib import Path
 import signal
 import subprocess
 import time
@@ -17,6 +19,29 @@ signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 QUEUE_FILE = "/opt/roxira_platform/task_queue.json"
 MODULES_DIR = "/opt/roxira_platform/output_apps/generated_modules"
 HTML_FILE = "/opt/roxira_platform/output_apps/enterprise_hub/frontend/public/factory/index.html"
+
+_SAFE_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}")
+
+
+def _safe_task_dir(tid):
+    """Return the resolved module dir for a task id, or None if the id is unsafe.
+
+    The id comes from the URL path, so it must be a plain name and the resolved
+    directory must stay inside MODULES_DIR (no traversal, no symlink escape).
+    """
+    if not _SAFE_TASK_ID.fullmatch(tid or "") or ".." in tid:
+        return None
+    base = Path(MODULES_DIR).resolve()
+    target = (base / tid).resolve()
+    if target == base or not target.is_relative_to(base):
+        return None
+    return str(target)
+
+
+def _header_value(value):
+    """Strip CR/LF/quotes so a user-derived value cannot split a response header."""
+    return re.sub(r'[\r\n"]', "", str(value))
+
 
 class SafeDispatchHandler(http.server.BaseHTTPRequestHandler):
     def send_safe_json(self, status, data):
@@ -48,7 +73,10 @@ class SafeDispatchHandler(http.server.BaseHTTPRequestHandler):
                 parts = raw_path.strip("/").split("/")
                 if len(parts) >= 6:
                     tid, fmt = parts[4].strip(), parts[5].strip().lower()
-                    tdir = os.path.join(MODULES_DIR, tid)
+                    tdir = _safe_task_dir(tid)
+                    if tdir is None:
+                        self.send_safe_json(400, {"error": "Invalid task id"})
+                        return
                     os.makedirs(tdir, exist_ok=True)
                     mpath = os.path.join(tdir, "manifest.json")
                     meta = {"task_id": tid, "prompt": tid, "verification_status": "ALL_GREEN"}
@@ -65,7 +93,7 @@ class SafeDispatchHandler(http.server.BaseHTTPRequestHandler):
                         with open(doc_path, "rb") as f: bytes_data = f.read()
                         self.send_response(200)
                         self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                        self.send_header("Content-Disposition", f'attachment; filename="{tid}_Report.docx"')
+                        self.send_header("Content-Disposition", f'attachment; filename="{_header_value(tid)}_Report.docx"')
                         self.end_headers()
                         self.wfile.write(bytes_data)
                         return
@@ -77,7 +105,7 @@ class SafeDispatchHandler(http.server.BaseHTTPRequestHandler):
                         with open(md_path, "r", encoding="utf-8") as f: md_data = f.read().encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                        self.send_header("Content-Disposition", f'attachment; filename="{tid}_REPORT.md"')
+                        self.send_header("Content-Disposition", f'attachment; filename="{_header_value(tid)}_REPORT.md"')
                         self.end_headers()
                         self.wfile.write(md_data)
                         return
@@ -112,8 +140,9 @@ class SafeDispatchHandler(http.server.BaseHTTPRequestHandler):
                 artifacts = []
                 for comp in reversed(qdata.get("completed", [])):
                     cid = comp.get("id")
-                    mpath = os.path.join(MODULES_DIR, cid, "manifest.json")
-                    if os.path.exists(mpath):
+                    cdir = _safe_task_dir(str(cid))
+                    mpath = os.path.join(cdir, "manifest.json") if cdir else ""
+                    if mpath and os.path.exists(mpath):
                         try:
                             with open(mpath, "r", encoding="utf-8") as mf:
                                 artifacts.append(json.load(mf))

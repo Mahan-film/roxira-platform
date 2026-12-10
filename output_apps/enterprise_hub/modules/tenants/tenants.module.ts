@@ -22,6 +22,7 @@ import {
   TENANT_PURGE_QUEUE,
   TenantCancellationService,
 } from './services/tenant-cancellation.service';
+import { TenantProvisioningService } from './services/tenant-provisioning.service';
 import { TenantsService } from './services/tenants.service';
 
 /**
@@ -63,6 +64,7 @@ import { TenantsService } from './services/tenants.service';
   controllers: [TenantsController],
   providers: [
     TenantsService,
+    TenantProvisioningService,
     TenantsRepository,
     LegalEntitiesService,
     LegalEntitiesRepository,
@@ -76,6 +78,7 @@ import { TenantsService } from './services/tenants.service';
   ],
   exports: [
     TenantsService,
+    TenantProvisioningService,
     TenantsRepository,
     LegalEntitiesService,
     EmployeeTelemetryGuard,

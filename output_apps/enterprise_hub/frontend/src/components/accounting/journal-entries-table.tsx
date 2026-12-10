@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useState, useTransition } from "react";
-import { AlertCircle, CheckCircle2, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, RefreshCwIcon, Undo2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, Filter, RefreshCwIcon, Undo2, X } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +32,13 @@ import { formatPersianDate } from "@/lib/format";
 import { formatMoneyRial } from "@/lib/fa-format";
 import { printVoucher } from "@/lib/print/open-print-window";
 import { getVoucherAvailableActions } from "@/lib/voucher-actions";
+import {
+  buildVoucherQuery,
+  countActiveVoucherFilters,
+  EMPTY_VOUCHER_FILTERS,
+  isValidAmountInput,
+  type VoucherSearchFilters,
+} from "@/lib/voucher-search";
 import {
   JOURNAL_ENTRY_STATUS_LABELS,
   JournalEntryStatus,
@@ -68,8 +75,10 @@ const statusBadgeVariant = (status: JournalEntryStatus) => {
  */
 export function JournalEntriesTable({ refreshKey = 0, onEdit }: JournalEntriesTableProps) {
   const [page, setPage] = useState(1);
-  const [searchInput, setSearchInput] = useState("");
-  const [entryNumber, setEntryNumber] = useState("");
+  const [draftFilters, setDraftFilters] = useState<VoucherSearchFilters>(EMPTY_VOUCHER_FILTERS);
+  const [appliedFilters, setAppliedFilters] = useState<VoucherSearchFilters>(EMPTY_VOUCHER_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
+  const [filterError, setFilterError] = useState<string | null>(null);
   const [response, setResponse] = useState<PaginatedJournalEntryResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -90,7 +99,7 @@ export function JournalEntriesTable({ refreshKey = 0, onEdit }: JournalEntriesTa
     async (signal?: AbortSignal) => {
       try {
         const result = await listJournalEntries(
-          { page, limit: PAGE_SIZE, entryNumber: entryNumber || undefined },
+          buildVoucherQuery(appliedFilters, page, PAGE_SIZE),
           signal,
         );
         setResponse(result);
@@ -103,7 +112,7 @@ export function JournalEntriesTable({ refreshKey = 0, onEdit }: JournalEntriesTa
         }
       }
     },
-    [page, entryNumber],
+    [page, appliedFilters],
   );
 
   const refresh = useCallback(
@@ -227,28 +236,82 @@ export function JournalEntriesTable({ refreshKey = 0, onEdit }: JournalEntriesTa
     ? Math.max(1, Math.ceil(response.total / response.limit))
     : 1;
 
+  const activeFilterCount = countActiveVoucherFilters(appliedFilters);
+
+  const applySearch = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!isValidAmountInput(draftFilters.minAmount) || !isValidAmountInput(draftFilters.maxAmount)) {
+      setFilterError("مبلغ واردشده نامعتبر است؛ فقط عدد نامنفی مجاز است.");
+      return;
+    }
+    setFilterError(null);
+    setPage(1);
+    setAppliedFilters({ ...draftFilters });
+  };
+
+  const resetSearch = () => {
+    setFilterError(null);
+    setDraftFilters(EMPTY_VOUCHER_FILTERS);
+    setAppliedFilters(EMPTY_VOUCHER_FILTERS);
+    setPage(1);
+  };
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-testid="voucher-table">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-lg font-semibold">دفتر روزنامه (اسناد حسابداری)</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <form
-            className="flex items-center gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              setPage(1);
-              setEntryNumber(searchInput.trim());
-            }}
+            data-testid="voucher-search-form"
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={applySearch}
           >
             <Input
-              placeholder="جست‌وجوی شماره سند"
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              className="w-48 text-xs font-mono"
+              data-testid="voucher-search-entry-number"
+              placeholder="شماره سند"
+              value={draftFilters.entryNumber}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, entryNumber: event.target.value }))
+              }
+              className="w-36 text-xs font-mono"
             />
-            <Button type="submit" variant="outline" size="sm">
+            <Input
+              data-testid="voucher-search-text"
+              placeholder="جست‌وجو در شرح سند و سطرها"
+              value={draftFilters.text}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, text: event.target.value }))
+              }
+              className="w-48 text-xs"
+            />
+            <Button type="submit" variant="outline" size="sm" data-testid="voucher-search-submit">
               جست‌وجو
             </Button>
+            <Button
+              type="button"
+              variant={showFilters || activeFilterCount > 0 ? "secondary" : "outline"}
+              size="sm"
+              data-testid="voucher-search-toggle-filters"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters((open) => !open)}
+              className="gap-1.5"
+            >
+              <Filter className="size-3.5" aria-hidden="true" />
+              فیلترها{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            </Button>
+            {activeFilterCount > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="voucher-search-reset"
+                onClick={resetSearch}
+                className="gap-1"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+                پاک‌سازی
+              </Button>
+            )}
           </form>
           <Button
             type="button"
@@ -262,6 +325,128 @@ export function JournalEntriesTable({ refreshKey = 0, onEdit }: JournalEntriesTa
           </Button>
         </div>
       </div>
+
+      {showFilters && (
+        <form
+          onSubmit={applySearch}
+          data-testid="voucher-advanced-filters"
+          className="grid grid-cols-1 gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          <div className="grid gap-1">
+            <Label htmlFor="voucher-filter-status">وضعیت سند</Label>
+            <select
+              id="voucher-filter-status"
+              data-testid="voucher-search-status"
+              value={draftFilters.status}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({
+                  ...prev,
+                  status: event.target.value as JournalEntryStatus | "",
+                }))
+              }
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">همه وضعیت‌ها</option>
+              {Object.values(JournalEntryStatus).map((st) => (
+                <option key={st} value={st}>
+                  {JOURNAL_ENTRY_STATUS_LABELS[st] ?? st}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid gap-1" data-testid="voucher-search-from-date">
+            <Label htmlFor="voucher-filter-from">از تاریخ</Label>
+            <JalaliDateInput
+              id="voucher-filter-from"
+              value={draftFilters.fromDate}
+              onChange={(fromDate) => setDraftFilters((prev) => ({ ...prev, fromDate }))}
+            />
+          </div>
+
+          <div className="grid gap-1" data-testid="voucher-search-to-date">
+            <Label htmlFor="voucher-filter-to">تا تاریخ</Label>
+            <JalaliDateInput
+              id="voucher-filter-to"
+              value={draftFilters.toDate}
+              onChange={(toDate) => setDraftFilters((prev) => ({ ...prev, toDate }))}
+            />
+          </div>
+
+          <div className="grid gap-1">
+            <Label htmlFor="voucher-filter-account">کد حساب</Label>
+            <Input
+              id="voucher-filter-account"
+              data-testid="voucher-search-account-code"
+              dir="ltr"
+              placeholder="مثلاً 1101"
+              value={draftFilters.accountCode}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, accountCode: event.target.value }))
+              }
+            />
+          </div>
+
+          <div className="grid gap-1">
+            <Label htmlFor="voucher-filter-party">کد تفصیلی</Label>
+            <Input
+              id="voucher-filter-party"
+              data-testid="voucher-search-party-code"
+              dir="ltr"
+              placeholder="کد طرف حساب"
+              value={draftFilters.partyCode}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, partyCode: event.target.value }))
+              }
+            />
+          </div>
+
+          <div className="grid gap-1">
+            <Label htmlFor="voucher-filter-min">حداقل مبلغ سطر (ریال)</Label>
+            <Input
+              id="voucher-filter-min"
+              data-testid="voucher-search-min-amount"
+              dir="ltr"
+              inputMode="decimal"
+              placeholder="0"
+              value={draftFilters.minAmount}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, minAmount: event.target.value }))
+              }
+            />
+          </div>
+
+          <div className="grid gap-1">
+            <Label htmlFor="voucher-filter-max">حداکثر مبلغ سطر (ریال)</Label>
+            <Input
+              id="voucher-filter-max"
+              data-testid="voucher-search-max-amount"
+              dir="ltr"
+              inputMode="decimal"
+              placeholder="0"
+              value={draftFilters.maxAmount}
+              onChange={(event) =>
+                setDraftFilters((prev) => ({ ...prev, maxAmount: event.target.value }))
+              }
+            />
+          </div>
+
+          <div className="flex items-end gap-2">
+            <Button type="submit" size="sm" data-testid="voucher-advanced-apply">
+              اعمال فیلتر
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={resetSearch}>
+              بازنشانی
+            </Button>
+          </div>
+
+          {filterError && (
+            <p role="alert" className="col-span-full text-sm text-destructive">
+              {filterError}
+            </p>
+          )}
+        </form>
+      )}
 
       {errorMessage && (
         <Alert variant="destructive">
