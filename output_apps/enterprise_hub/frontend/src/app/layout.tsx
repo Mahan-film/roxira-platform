@@ -11,6 +11,7 @@ import { PwaRegister } from "@/components/pwa/pwa-register";
 import { ClientErrorReporter } from "@/components/observability/client-error-reporter";
 import { buildBrandJsonLd } from "@/lib/seo/laws-schema";
 import { umamiScriptConfig } from "@/lib/analytics/umami";
+import { buildHostMetadata, resolveBrandHost } from "@/lib/pwa/brand-manifest";
 
 /**
  * فونت فارسی اصلی رابط کاربری (Vazirmatn) — self-host شده (next/font/local) تا
@@ -28,49 +29,20 @@ const vazirmatn = localFont({
 });
 
 /** تفکیک دامنه‌های سه‌گانه جهت سئو و استخراج متادیتا */
-async function getHostInfo(): Promise<{ isEnglish: boolean; isGhazi: boolean }> {
+async function getHostInfo(): Promise<{ host: string; isEnglish: boolean; isGhazi: boolean }> {
   const headerList = await headers();
-  const host = (headerList.get("host") ?? "").toLowerCase();
-  const isEnglish = host.includes("roxira.net");
-  const isGhazi = host.includes("ghazihoushmand") || host.includes("smartjudge") || host.startsWith("ghazi");
-  return { isEnglish, isGhazi };
+  const host = (headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "").toLowerCase();
+  const kind = resolveBrandHost(host);
+  return {
+    host,
+    isEnglish: kind === "roxira-en",
+    isGhazi: kind === "ghazi",
+  };
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { isEnglish, isGhazi } = await getHostInfo();
-
-  if (isGhazi) {
-    const title = "قاضی هوشمند | دستیار تخصصی حقوقی و قضایی مبتنی بر هوش مصنوعی";
-    const description =
-      "سامانه هوشمند تحلیل دعاوی، استخراج ادله اثبات دعوا، تنظیم لایحه اعاده دادرسی و استعلام آرای وحدت رویه دیوان عالی کشور.";
-    return {
-      title,
-      description,
-      alternates: { canonical: "https://ghazihoushmand.ir/" },
-      openGraph: {
-        title,
-        description,
-        url: "https://ghazihoushmand.ir/",
-        siteName: "قاضی هوشمند",
-        locale: "fa_IR",
-        type: "website",
-      },
-    };
-  }
-
-  if (isEnglish) {
-    return {
-      title: "Roxira International B2B Hub",
-      description:
-        "Modular business software: accounting, invoicing and tax, inventory, HR and CRM. Each module is bought separately.",
-    };
-  }
-
-  return {
-    title: "روکسیرا | نرم‌افزار ماژولار مدیریت کسب‌وکار",
-    description:
-      "حسابداری، صورتحساب و مالیات، انبار، منابع انسانی و CRM در یک مجموعه یکپارچه. پورتال سازمانی روکسیرا.",
-  };
+  const { host } = await getHostInfo();
+  return buildHostMetadata(host);
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -88,7 +60,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     >
       <body className="min-h-full flex flex-col font-sans">
         {isGhazi ? <JsonLd id="ghazi-brand-jsonld" data={buildBrandJsonLd()} /> : null}
-        {isGhazi ? <PwaRegister /> : null}
+        <PwaRegister />
         <ClientErrorReporter />
         {umami ? (
           <Script

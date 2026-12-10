@@ -10,11 +10,11 @@
  * درخواست‌های غیر GET و درخواست‌های cross-origin دست‌نخورده رها می‌شوند.
  */
 
-const CACHE_VERSION = "ghazi-v2";
+const CACHE_VERSION = "roxira-pwa-v3";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const OFFLINE_URL = "/offline";
 
-const PRECACHE_URLS = [OFFLINE_URL, "/icons/ghazi-192.svg", "/icons/ghazi-512.svg"];
+const PRECACHE_URLS = [OFFLINE_URL];
 
 const STATIC_DESTINATIONS = ["style", "script", "font", "image"];
 
@@ -35,7 +35,11 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith("ghazi-") && !key.startsWith(CACHE_VERSION))
+            .filter(
+              (key) =>
+                (key.startsWith("ghazi-") || key.startsWith("roxira-pwa-")) &&
+                !key.startsWith(CACHE_VERSION),
+            )
             .map((key) => caches.delete(key)),
         ),
       )
