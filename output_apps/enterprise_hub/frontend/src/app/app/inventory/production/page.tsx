@@ -117,16 +117,18 @@ export default function ProductionBomPage() {
               variant={activeTab === "boms" ? "default" : "outline"}
               onClick={() => setActiveTab("boms")}
               size="sm"
+              data-testid="production-tab-boms"
             >
-              <Layers className="ml-2 h-4 w-4" />
+              <Layers className="me-2 h-4 w-4" />
               فرمول‌های ساخت (BOM)
             </Button>
             <Button
               variant={activeTab === "orders" ? "default" : "outline"}
               onClick={() => setActiveTab("orders")}
               size="sm"
+              data-testid="production-tab-orders"
             >
-              <Boxes className="ml-2 h-4 w-4" />
+              <Boxes className="me-2 h-4 w-4" />
               سفارشات تولید
             </Button>
             <Button
@@ -136,6 +138,7 @@ export default function ProductionBomPage() {
               onClick={loadData}
               disabled={loading}
               title="بارگذاری مجدد"
+              data-testid="production-refresh"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             </Button>
@@ -153,23 +156,24 @@ export default function ProductionBomPage() {
       {/* Controls Bar */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 max-w-sm">
-          <Search className="absolute right-3 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Search className="absolute end-3 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="جستجو در کد، نام، کالا..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="pr-9"
+            className="pe-9"
+            data-testid="production-search"
           />
         </div>
         <div className="flex gap-2">
           {activeTab === "boms" ? (
             <Button size="sm">
-              <Plus className="ml-2 h-4 w-4" />
+              <Plus className="me-2 h-4 w-4" />
               فرمول ساخت جدید
             </Button>
           ) : (
             <Button size="sm">
-              <Plus className="ml-2 h-4 w-4" />
+              <Plus className="me-2 h-4 w-4" />
               سفارش تولید جدید
             </Button>
           )}
@@ -179,13 +183,13 @@ export default function ProductionBomPage() {
       {/* Main Content Area */}
       {loading && boms.length === 0 && orders.length === 0 ? (
         <div className="flex items-center justify-center p-12 text-muted-foreground">
-          <Loader2 className="ml-2 h-5 w-5 animate-spin" />
+          <Loader2 className="me-2 h-5 w-5 animate-spin" />
           <span>در حال بارگذاری اطلاعات...</span>
         </div>
       ) : activeTab === "boms" ? (
         <div className="rounded-lg border bg-card shadow-sm">
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-sm">
+            <table className="w-full text-start text-sm" data-testid="production-boms-table">
               <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
                 <tr>
                   <th className="p-3">کد فرمول</th>
@@ -234,7 +238,7 @@ export default function ProductionBomPage() {
       ) : (
         <div className="rounded-lg border bg-card shadow-sm">
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-sm">
+            <table className="w-full text-start text-sm" data-testid="production-orders-table">
               <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
                 <tr>
                   <th className="p-3">شماره سفارش</th>
@@ -244,7 +248,7 @@ export default function ProductionBomPage() {
                   <th className="p-3">وضعیت</th>
                   <th className="p-3">بهای کل</th>
                   <th className="p-3">بهای واحد</th>
-                  <th className="p-3 text-left">عملیات</th>
+                  <th className="p-3 text-end">عملیات</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -287,7 +291,7 @@ export default function ProductionBomPage() {
                             "—"
                           )}
                         </td>
-                        <td className="p-3 text-left">
+                        <td className="p-3 text-end">
                           {order.status === "draft" && (
                             <Button
                               size="sm"
@@ -296,9 +300,9 @@ export default function ProductionBomPage() {
                               disabled={isActionBusy}
                             >
                               {isActionBusy ? (
-                                <Loader2 className="ml-1 h-3 w-3 animate-spin" />
+                                <Loader2 className="me-1 h-3 w-3 animate-spin" />
                               ) : (
-                                <Play className="ml-1 h-3 w-3 text-amber-600" />
+                                <Play className="me-1 h-3 w-3 text-amber-600" />
                               )}
                               شروع تولید
                             </Button>
@@ -311,9 +315,9 @@ export default function ProductionBomPage() {
                               disabled={isActionBusy}
                             >
                               {isActionBusy ? (
-                                <Loader2 className="ml-1 h-3 w-3 animate-spin" />
+                                <Loader2 className="me-1 h-3 w-3 animate-spin" />
                               ) : (
-                                <CheckCircle className="ml-1 h-3 w-3 text-emerald-600" />
+                                <CheckCircle className="me-1 h-3 w-3 text-emerald-600" />
                               )}
                               تکمیل تولید
                             </Button>
