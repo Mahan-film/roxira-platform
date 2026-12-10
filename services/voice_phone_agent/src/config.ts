@@ -121,6 +121,10 @@ export const cfg = {
   // phone-line service identity (PR #799): own daily cap + paid fallback on the server
   judgeGatewayKey: str('SMARTJUDGE_PHONE_GATEWAY_KEY'),
   judgeTimeoutMs: num('SMARTJUDGE_TIMEOUT_MS', 45000),
+  // No sentence from Smart Judge by then: stop waiting and say errorText (dead air on a phone line is worse than a retry).
+  judgeFirstSentenceMs: num('SMARTJUDGE_FIRST_SENTENCE_MS', 20000),
+  // The caller hears at most this many sentences per answer (0 = no cap). Same value as the server's phone policy.
+  phoneMaxSentences: num('PHONE_MAX_SENTENCES', 3),
 
   vadStartMs: num('VAD_START_MS', 160),
   vadEndSilenceMs: num('VAD_END_SILENCE_MS', 600),

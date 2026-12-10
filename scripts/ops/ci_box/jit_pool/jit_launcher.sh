@@ -31,7 +31,7 @@ home="${JIT_HOME:-/srv/data/ci-cache/jit}"
 template="${JIT_TEMPLATE:-$HOME/jit/runner-template}"
 image="${JIT_IMAGE:-roxira-ci-light:latest}"
 poll="${JIT_POLL:-3}"
-# Wall-time cap per job (jit_watchdog.py): default 1110 s = longest of the last 20 real runs (739 s) + 50%.
+# Wall-time cap per job (jit_watchdog.py), counted from the runner's "Running job:" line, not runner start: default 1110 s = longest of the last 20 real runs (739 s) + 50%.
 # Override: JIT_MAX_WALL_S, or the control file $control/max-wall-s (seconds; mahanfilms can write it).
 watchdog="${JIT_WATCHDOG:-$(dirname "$(readlink -f "$0")")/jit_watchdog.py}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"

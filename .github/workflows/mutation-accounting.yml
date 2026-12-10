@@ -1,0 +1,92 @@
+name: Accounting Mutation Report (Stryker)
+
+on:
+  pull_request:
+    paths:
+      - 'output_apps/enterprise_hub/modules/accounting/**'
+  schedule:
+    # Nightly full ledger mutation run on main (02:30 UTC).
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-accounting-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stryker-accounting:
+    name: Stryker mutation report (accounting, report-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'output_apps/enterprise_hub/package-lock.json'
+
+      - name: Select diff-scoped accounting targets
+        id: targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            TARGETS="$(python3 scripts/ci/stryker_accounting_diff.py targets --base "$BASE_SHA" --head "$HEAD_SHA")"
+            echo "mode=pr-diff" >> "$GITHUB_OUTPUT"
+            echo "mutate=$TARGETS" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=nightly" >> "$GITHUB_OUTPUT"
+            echo "mutate=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install enterprise_hub dependencies
+        if: steps.targets.outputs.mode == 'nightly' || steps.targets.outputs.mutate != ''
+        working-directory: output_apps/enterprise_hub
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Stryker (report-only)
+        if: steps.targets.outputs.mode == 'nightly' || steps.targets.outputs.mutate != ''
+        continue-on-error: true
+        working-directory: output_apps/enterprise_hub
+        env:
+          MUTATE_TARGETS: ${{ steps.targets.outputs.mutate }}
+        run: |
+          npm install --no-save @stryker-mutator/core @stryker-mutator/jest-runner
+          if [ -n "$MUTATE_TARGETS" ]; then
+            npx stryker run stryker.ledger.config.json --mutate "$MUTATE_TARGETS"
+          else
+            npx stryker run stryker.ledger.config.json
+          fi
+
+      - name: Publish mutation score to job summary
+        if: always()
+        env:
+          MODE: ${{ steps.targets.outputs.mode }}
+          MUTATE_TARGETS: ${{ steps.targets.outputs.mutate }}
+        run: |
+          python3 scripts/ci/stryker_accounting_diff.py summary \
+            --report output_apps/enterprise_hub/reports/mutation/ledger/mutation.json \
+            --mode "${MODE:-nightly}" \
+            --targets "$MUTATE_TARGETS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Stryker report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stryker-accounting-${{ steps.targets.outputs.mode }}
+          path: output_apps/enterprise_hub/reports/mutation/ledger/
+          if-no-files-found: ignore
+          retention-days: 14

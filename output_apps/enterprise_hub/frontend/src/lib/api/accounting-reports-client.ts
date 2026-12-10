@@ -13,6 +13,8 @@ import type {
   IncomeStatementReport,
   LedgerReport,
   Money,
+  PartyStatementReport,
+  PartyStatementSide,
   PettyCashFund,
   PettyCashStatement,
   ReportQuery,
@@ -58,6 +60,10 @@ export const getLedgerReport = (
   query: ReportQuery & { accountCode: string; partyCode?: string },
   signal?: AbortSignal,
 ) => report<LedgerReport>("ledger", { ...query }, signal);
+export const getPartyStatement = (
+  query: ReportQuery & { partyCode: string; side?: PartyStatementSide; accountCode?: string },
+  signal?: AbortSignal,
+) => report<PartyStatementReport>("party-statement", { ...query }, signal);
 export const getBalanceSheet = (query: ReportQuery, signal?: AbortSignal) =>
   report<BalanceSheetReport>("balance-sheet", params(query), signal);
 export const getIncomeStatement = (query: ReportQuery, signal?: AbortSignal) =>
@@ -68,7 +74,7 @@ export const getEquityChanges = (query: ReportQuery, signal?: AbortSignal) =>
   report<EquityChangesReport>("equity-changes", params(query), signal);
 
 /** Downloads a report as a file through the browser. */
-export async function downloadReport(name: string, format: "xlsx" | "pdf", query: Params): Promise<void> {
+export async function downloadReport(name: string, format: "xlsx" | "pdf" | "csv" | "docx" | "md" | "json", query: Params): Promise<void> {
   const blob = await apiDownloadWithParams(`${REPORTS}/export/${name}`, { ...query, format });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

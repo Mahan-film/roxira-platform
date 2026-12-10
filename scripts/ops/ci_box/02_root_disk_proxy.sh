@@ -1,6 +1,6 @@
 #!/bin/bash
 # roxira-ci root setup, part 2: data disk (owner approved wiping the 1 TB HDD on 2026-11-18),
-# xray proxy client (installed, OFF by default), box-proxy toggle. No secrets in this file.
+# xray proxy client (installed, OFF by default), box-proxy toggle (v2-aware, proxy/box-proxy). No secrets in this file.
 set -u
 log(){ echo; echo "== $*"; }
 
@@ -63,22 +63,13 @@ UNIT
 systemctl daemon-reload
 systemctl disable xray >/dev/null 2>&1 || true
 
-cat > /usr/local/bin/box-proxy <<'TOGGLE'
-#!/bin/bash
-# box-proxy on|off|status — start/stop xray and point system Docker pulls through it.
-set -e
-DROP=/etc/systemd/system/docker.service.d/proxy.conf
-case "${1:-status}" in
-  on)  [ -s /etc/xray/config.json ] || { echo "no /etc/xray/config.json"; exit 1; }
-       systemctl start xray
-       mkdir -p "$(dirname $DROP)"
-       printf '[Service]\nEnvironment=HTTP_PROXY=http://127.0.0.1:10809\nEnvironment=HTTPS_PROXY=http://127.0.0.1:10809\nEnvironment=NO_PROXY=localhost,127.0.0.1,192.168.0.0/16,ghcr.io,quay.io\n' > $DROP
-       systemctl daemon-reload; systemctl restart docker; echo "proxy ON";;
-  off) rm -f $DROP; systemctl daemon-reload; systemctl restart docker; systemctl stop xray || true; echo "proxy OFF";;
-  status) systemctl is-active xray || true; [ -f $DROP ] && echo "docker via proxy" || echo "docker direct";;
-esac
-TOGGLE
-chmod 755 /usr/local/bin/box-proxy
+# box-proxy: one canonical, v2-aware copy (scripts/ops/ci_box/proxy/box-proxy), installed root-owned.
+BOX_PROXY_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/proxy/box-proxy"
+if [ -s "$BOX_PROXY_SRC" ] && bash -n "$BOX_PROXY_SRC"; then
+  install -m 755 -o root -g root "$BOX_PROXY_SRC" /usr/local/bin/box-proxy
+else
+  echo "box-proxy source missing or invalid: $BOX_PROXY_SRC"; exit 1
+fi
 echo "box-proxy installed: sudo box-proxy on|off|status"
 
 log "allow the 'mahan' admin to run only box-proxy without a password"
