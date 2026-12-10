@@ -152,7 +152,7 @@ export default function ElectronicBooksPage() {
 
   return (
     <EnterpriseRouteGuard>
-      <div className="space-y-6 p-3 sm:p-6" dir="rtl">
+      <div className="space-y-6 p-3 sm:p-6" dir="rtl" data-testid="electronic-books-page">
         <PageHeader
           title="دفاتر تجاری الکترونیکی"
           description="خروجی دفاتر روزنامه و کل منطبق با قالب نمونه سازمان امور مالیاتی (وضعیت تأیید درگاه: unverified) با تبدیل اعشار دقیق و کنترل تکرار دوره."
@@ -175,6 +175,7 @@ export default function ElectronicBooksPage() {
                 </label>
                 <select
                   id="eb-year-select"
+                  data-testid="electronic-books-year-select"
                   aria-label="سال مالی (شمسی)"
                   className="w-full min-h-[44px] rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   value={year}
@@ -311,6 +312,7 @@ export default function ElectronicBooksPage() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
+                      data-testid="electronic-books-download-auto-btn"
                       onClick={() => void handleDownload()}
                       disabled={downloading}
                       className="min-h-[44px] gap-2"
@@ -319,6 +321,7 @@ export default function ElectronicBooksPage() {
                       دانلود خودکار ({preview.recommendedFormat.toUpperCase()})
                     </Button>
                     <Button
+                      data-testid="electronic-books-download-xlsx-btn"
                       variant="outline"
                       onClick={() => void handleDownload("xlsx")}
                       disabled={downloading}
@@ -327,6 +330,7 @@ export default function ElectronicBooksPage() {
                       XLSX
                     </Button>
                     <Button
+                      data-testid="electronic-books-download-csv-btn"
                       variant="outline"
                       onClick={() => void handleDownload("csv")}
                       disabled={downloading}
