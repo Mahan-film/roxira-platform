@@ -1,3 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
+import { validate } from 'class-validator';
+import { JournalEntryLineDto } from './dto/create-journal-entry.dto';
 import { AccountLevel, AccountType, DimensionKind, ReportLine } from './enums/accounting.enum';
 import { DimensionService, ValidatableLine } from './services/dimension.service';
 import { DimensionRepository } from './repositories/dimension.repository';
@@ -159,6 +162,35 @@ describe('Dimensions v2 Unit Suite (T181)', () => {
         code: 'CC-EMEA-SALES',
         name: 'CC-EMEA-SALES',
       });
+    });
+
+    it('rejects effectiveFrom on or before the seed date 1970-01-01', async () => {
+      await expect(
+        service.rename('T1', {
+          from: 'CC-SALES',
+          to: 'CC-EMEA-SALES',
+          effective: '1970-01-01',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('JournalEntryLineDto dimensions validation', () => {
+    it('accepts valid dimension keys and rejects invalid keys', async () => {
+      const valid = Object.assign(new JournalEntryLineDto(), {
+        accountCode: '5020',
+        debit: 100,
+        dimensions: { PRODUCT_LINE: 'PL-ALPHA' },
+      });
+      expect(await validate(valid)).toHaveLength(0);
+
+      const invalid = Object.assign(new JournalEntryLineDto(), {
+        accountCode: '5020',
+        debit: 100,
+        dimensions: { 'invalid-key': 'X' },
+      });
+      const errs = await validate(invalid);
+      expect(errs.some((e) => e.property === 'dimensions')).toBe(true);
     });
   });
 

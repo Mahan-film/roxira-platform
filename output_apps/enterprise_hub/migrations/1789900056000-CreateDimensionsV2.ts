@@ -103,6 +103,14 @@ export class CreateDimensionsV21789900056000 implements MigrationInterface {
         `Cannot revert CreateDimensionsV2: ${historyCount} fin_dimension_label_history rows exist. Remove them before rollback.`,
       );
     }
+    const [{ count: lineDimCount }] = (await q.query(
+      `SELECT count(*)::int AS count FROM "fin_journal_entry_lines" WHERE "dimensions" IS NOT NULL AND "dimensions" <> '{}'::jsonb`,
+    )) as Array<{ count: number }>;
+    if (lineDimCount > 0) {
+      throw new Error(
+        `Cannot revert CreateDimensionsV2: ${lineDimCount} fin_journal_entry_lines rows store dynamic dimensions. Migrate or clear them before rollback.`,
+      );
+    }
 
     await q.query(`DROP POLICY IF EXISTS "fin_dimension_label_history_tenant" ON "fin_dimension_label_history"`);
     await q.query(`DROP TABLE IF EXISTS "fin_dimension_label_history"`);

@@ -7,11 +7,13 @@ import {
   IsBoolean,
   IsIn,
   IsISO8601,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateBy,
   ValidateNested,
 } from 'class-validator';
 import { JournalEntryStatus } from '../enums/accounting.enum';
@@ -120,6 +122,27 @@ export class JournalEntryLineDto {
 
   @ApiPropertyOptional({ description: 'ابعاد پویا (T181)', example: { PRODUCT_LINE: 'PL-ALPHA', REGION: 'REG-NORTH' } })
   @IsOptional()
+  @IsObject()
+  @ValidateBy({
+    name: 'isValidDimensionMap',
+    validator: {
+      validate(value: unknown): boolean {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+          return false;
+        }
+        return Object.entries(value as Record<string, unknown>).every(
+          ([k, v]) =>
+            /^[A-Z0-9_]{2,32}$/.test(k) &&
+            typeof v === 'string' &&
+            v.trim().length > 0 &&
+            v.length <= 32,
+        );
+      },
+      defaultMessage(): string {
+        return 'dimensions keys must match ^[A-Z0-9_]{2,32}$ and values must be non-empty strings (<= 32 chars).';
+      },
+    },
+  })
   dimensions?: Record<string, string>;
 
   @ApiPropertyOptional({ description: 'شرح سطر', example: 'دریافت نقدی بابت فروش' })
