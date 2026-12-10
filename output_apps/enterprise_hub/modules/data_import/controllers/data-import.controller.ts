@@ -45,7 +45,7 @@ import { MAX_CHUNK_BYTES, maxPackageBytes } from '../constants/package-import.co
 import { InitUploadDto, PackageFromUploadsDto, UploadStatusDto } from '../dto/chunked-upload.dto';
 import { ChunkedUploadService } from '../services/chunked-upload.service';
 import { SUPPORT_MATRIX, SupportRow } from '../support-matrix';
-import { BatchSummaryDto, UndoBatchResponseDto } from '../dto/batch-response.dto';
+import { BatchSummaryDto, ImportBatchRollbackResponseDto, UndoBatchResponseDto } from '../dto/batch-response.dto';
 import { CommitImportDto } from '../dto/commit-import.dto';
 import { CommitResponseDto } from '../dto/commit-response.dto';
 import { EntityKeyPipe } from '../dto/entity-key.pipe';
@@ -68,6 +68,7 @@ import {
   UploadedFilePayload,
 } from '../services/data-import.service';
 import { EntityImportService } from '../services/entity-import.service';
+import { ImportBatchRollbackService } from '../services/import-batch-rollback.service';
 import { PackageImportService } from '../services/package-import.service';
 import { SepidarPersistenceService } from '../services/sepidar-persistence.service';
 
@@ -102,6 +103,7 @@ export class DataImportController {
     private readonly packageImportService: PackageImportService,
     private readonly chunkedUpload: ChunkedUploadService,
     private readonly sepidarPersistenceService: SepidarPersistenceService,
+    private readonly rollbackService: ImportBatchRollbackService,
   ) {}
 
   @Post('sepidar/persist')
@@ -281,6 +283,23 @@ export class DataImportController {
       this.tenantIdOf(request),
       batchId,
     );
+  }
+
+  @Post('batches/:batchId/rollback')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'بازگردانی اتمیک دسته ورود مهاجرتی در پنجره ۲۴ ساعته' })
+  @ApiResponse({ status: HttpStatus.OK, type: ImportBatchRollbackResponseDto })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'دسته یافت نشد' })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: 'خارج از بازه ۲۴ ساعت، ارجاع بعدی یا دوره قفل‌شده' })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: 'دسترسی غیرمجاز' })
+  async rollbackBatch(
+    @Req() request: AuthenticatedRequest,
+    @Param('batchId', new ParseUUIDPipe()) batchId: string,
+  ): Promise<ImportBatchRollbackResponseDto> {
+    return this.rollbackService.rollbackBatch(this.tenantIdOf(request), batchId, {
+      actorUserId: request.user?.sub ?? null,
+      request,
+    });
   }
 
   @Post('packages')

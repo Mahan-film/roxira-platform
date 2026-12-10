@@ -428,6 +428,7 @@ export class AccountingRepository {
       idempotencyFingerprint?: string | null;
       tag?: string | null;
       firmUserId?: string | null;
+      migrationBatchId?: string | null;
     },
     lineInputs: JournalLineInput[],
     outerManager?: EntityManager,
@@ -468,6 +469,7 @@ export class AccountingRepository {
             idempotencyFingerprint: header.idempotencyFingerprint ?? null,
             tag: header.tag ?? null,
             firmUserId: header.firmUserId ?? null,
+            migrationBatchId: header.migrationBatchId ?? null,
           })
           .orIgnore()
           .returning('id')

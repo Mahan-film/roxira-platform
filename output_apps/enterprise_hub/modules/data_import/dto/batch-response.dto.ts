@@ -48,3 +48,18 @@ export class UndoBatchResponseDto {
   })
   refused: RefusedRowDto[];
 }
+
+/** نتیجه بازگردانی اتمیک یک دسته ورود مهاجرتی در پنجره ۲۴ ساعته. */
+export class ImportBatchRollbackResponseDto {
+  @ApiProperty({ description: 'شناسه دسته بازگردانی‌شده' })
+  batchId: string;
+
+  @ApiProperty({ description: 'تعداد سندهای حسابداری معکوس‌شده' })
+  reversedVouchers: number;
+
+  @ApiProperty({ description: 'تعداد رکوردهای حذف‌شده از جداول ماژول‌های مالک' })
+  deletedRows: number;
+
+  @ApiProperty({ description: 'زمان ثبت بازگردانی' })
+  rolledBackAt: Date;
+}
