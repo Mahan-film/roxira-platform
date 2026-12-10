@@ -531,7 +531,9 @@ describe('QuotationToInvoiceService (T104)', () => {
       discount: '0.00',
       lineTotal: '750000.00',
     });
-    const res = await service.convertQuotationToInvoice(tenantId, 6);
+    const res = await service.convertQuotationToInvoice(tenantId, 6, {
+      invoiceDate: '2026-11-13',
+    });
     expect(res.quotationId).toBe(6);
     expect(mockInvoicingService.create).toHaveBeenCalledWith(
       tenantId,
