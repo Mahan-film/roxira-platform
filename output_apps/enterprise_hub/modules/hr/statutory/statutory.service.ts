@@ -95,9 +95,7 @@ export function toPayrollRates(
     usable(key) ? money(key) : null;
   // Contract terms share the table but are not payroll parameters.
   const contractKeys = new Set<string>(
-    CONTRACT_TERM_KEYS.filter(
-      (k) => k.startsWith('contract_') || k === 'vat_general_rate',
-    ),
+    CONTRACT_TERM_KEYS.filter((k) => k.startsWith('contract_')),
   );
   const unverified = [...parameters.values()]
     .filter((row) => !row.verified && !contractKeys.has(row.paramKey))

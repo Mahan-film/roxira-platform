@@ -113,8 +113,9 @@ export class StatementService {
 
   /**
    * draft -> approved. The deductions are computed here, once, from the statutory figures in force on
-   * the statement date; an unclear figure refuses the approval (never read as 0). They are stored with
-   * the figures they came from, and posting later uses exactly these amounts.
+   * the statement date; an unclear retention or insurance figure refuses the approval (never read as 0),
+   * while a missing/unclear VAT rate skips VAT (0) with a logged warning. They are stored with the
+   * figures they came from, and posting later uses exactly these amounts.
    */
   approve(tenantId: string, id: number): Promise<StatementResponseDto> {
     return this.repository.runInTransaction(tenantId, async (manager) => {

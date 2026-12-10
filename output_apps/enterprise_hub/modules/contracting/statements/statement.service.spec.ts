@@ -90,14 +90,25 @@ describe('StatementService.approve', () => {
     expect(repository.approveWith.mock.calls[0][2]).toMatchObject({ vatAmount: '30000000.00', retentionAmount: '30000000.00', insuranceAmount: '0.00', advanceRecoveryAmount: '0.00' });
     expect(out.status).toBe('approved');
   });
-  it('refuses when the retention or VAT figure is unclear, naming it, and approves nothing', async () => {
+  it('refuses when the retention figure is unclear, naming it, and approves nothing', async () => {
     const { service, repository } = build({ found: row(), retentionRate: null });
     await expect(service.approve(T, 5)).rejects.toThrow('سپرده حسن انجام کار');
     expect(repository.approveWith).not.toHaveBeenCalled();
-
+  });
+  it('approves with 0 VAT and logs a warning when vat_general_rate is unclear', async () => {
     const vatUnclear = build({ found: row(), vatRate: null });
-    await expect(vatUnclear.service.approve(T, 5)).rejects.toThrow('مالیات بر ارزش افزوده');
-    expect(vatUnclear.repository.approveWith).not.toHaveBeenCalled();
+    const warnSpy = jest
+      .spyOn((vatUnclear.service as unknown as { logger: { warn: (msg: string) => void } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+    const out = await vatUnclear.service.approve(T, 5);
+    expect(out.status).toBe('approved');
+    expect(vatUnclear.repository.approveWith).toHaveBeenCalledTimes(1);
+    expect(vatUnclear.repository.approveWith.mock.calls[0][2]).toMatchObject({
+      vatAmount: '0.00',
+      retentionAmount: '30000000.00',
+    });
+    expect(out.termsUsed.some((t) => t.key === 'vat_general_rate')).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('vat_general_rate'));
   });
   it('refuses a statement that is not a draft', async () => {
     await expect(build({ found: row({ status: StatementStatus.APPROVED }) }).service.approve(T, 5)).rejects.toBeInstanceOf(ConflictException);
