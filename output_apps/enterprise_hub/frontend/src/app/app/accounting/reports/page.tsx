@@ -212,11 +212,12 @@ function ReportsView() {
         }
       />
 
-      <div role="tablist" aria-label="نوع گزارش" className="flex flex-wrap gap-1">
+      <div role="tablist" aria-label="نوع گزارش" className="flex flex-wrap gap-1" data-testid="reports-tablist">
         {TABS.map((item) => (
           <Button
             key={item.key}
             role="tab"
+            data-testid={`report-tab-${item.key}`}
             aria-selected={tab === item.key}
             variant={tab === item.key ? "default" : "ghost"}
             size="sm"
@@ -310,7 +311,7 @@ function ReportsView() {
       <ErrorNotice title="گزارش ساخته نشد" message={error} />
       <LoadingLine show={loading} />
 
-      <Card className="overflow-x-auto">
+      <Card className="overflow-x-auto" data-testid="report-card">
         {needsAccount && <p className="px-4 py-6 text-sm text-muted-foreground">کد حساب را وارد کنید.</p>}
         {tab === "ageing" && (
           <p className="px-4 py-6 text-sm text-muted-foreground">
