@@ -73,6 +73,8 @@ rm -f ~/Library/LaunchAgents/ir.roxira.iranrelay.plist
    sites are unreachable; the run then skips them and exits 0, and the next run catches up (state
    is kept, nothing is lost).
 2. The job stages new rows and opens a PR titled `data(legal): relay batch <date> (N files)`.
+   After the new PR opens, `relay_publish.sh` closes older open `relay/*` PRs it fully supersedes (comment "Superseded by #<new> (relay_publish.sh)."; branches are kept), and opens no PR (logs "no new relay data") when the batch equals the newest open relay PR (`scripts/legal/relay_supersede.py`).
+   A Mac hub timer (`ir.roxira.reviewdesk`) enqueues the newest green data-only relay PR for merge.
 3. The hub reviews and merges the PR. Only then does a later collection build/eval decide whether
    the texts enter production.
 4. To add laws manually, put their numeric ids in `config/iran_relay.json` → `rc_law_ids`. The next

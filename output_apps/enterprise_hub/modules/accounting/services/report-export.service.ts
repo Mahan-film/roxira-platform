@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, StreamableFile } from '@nestjs/common';
-import { ExportableReport, ExportReportQueryDto } from '../dto/report.dto';
+import { ExportableReport, ExportReportQueryDto, ReportFormat } from '../dto/report.dto';
 import { Book, bookPages, bookSheet, generalLedgerBook, journalBook } from '../reports/legal-books';
 import { rowsPerPage, writePdf, writePdfs } from '../reports/pdf-writer';
+import { TEXT_FORMAT_META, TextReportFormat, writeTextFormat } from '../reports/report-formats';
 import { ReportTable } from '../reports/report-table';
 import {
   ageingTable,
@@ -25,7 +26,7 @@ export interface ExportedReport {
   contentType: string;
 }
 
-/** Builds one report and renders it as XLSX or PDF. */
+/** Builds one report and renders it as XLSX, PDF, CSV, Markdown, JSON or DOCX. */
 @Injectable()
 export class ReportExportService {
   constructor(private readonly reports: FinancialReportsService) {}
@@ -124,10 +125,18 @@ export class ReportExportService {
     return this.render(book ? bookSheet(book) : await this.table(tenantId, report, query), query.format, report);
   }
 
-  /** Renders a ready table (a report core's output) as XLSX or PDF; the one path every report file takes. */
-  async render(table: ReportTable, format: 'xlsx' | 'pdf' | undefined, name: string): Promise<ExportedReport> {
+  /** Renders a ready table (a report core's output) as XLSX, PDF, CSV, Markdown, JSON or DOCX; the one path every report file takes. */
+  async render(table: ReportTable, format: ReportFormat | undefined, name: string): Promise<ExportedReport> {
     if (format === 'pdf') {
       return { body: await writePdf(table), filename: `${name}.pdf`, contentType: 'application/pdf' };
+    }
+    if (format && format !== 'xlsx') {
+      const meta = TEXT_FORMAT_META[format as TextReportFormat];
+      return {
+        body: writeTextFormat(table, format as TextReportFormat),
+        filename: `${name}.${meta.ext}`,
+        contentType: meta.contentType,
+      };
     }
     return {
       body: writeXlsx(table),

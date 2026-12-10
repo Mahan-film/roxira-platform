@@ -128,7 +128,7 @@ def test_untracked_file_tracked_on_origin_with_different_content_is_renamed(tmp_
     assert local.read_bytes() == b"local\n"
     worktrees = _git("worktree", "list", cwd=checkout).stdout.strip().splitlines()
     assert len(worktrees) == 1
-    assert calls.read_text(encoding="utf-8").startswith("pr create")
+    assert "pr create" in calls.read_text(encoding="utf-8")
 
 
 def test_untracked_file_identical_to_origin_is_skipped(tmp_path):

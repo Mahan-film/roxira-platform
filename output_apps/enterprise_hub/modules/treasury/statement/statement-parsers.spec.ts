@@ -91,6 +91,39 @@ describe('CAMT.053 parser', () => {
     expect(() => parseXml('<a><b></a>')).toThrow(StatementParseError);
     expect(() => parseXml('<a>')).toThrow(/unclosed/);
   });
+
+  it('parses comments, CDATA, processing instructions and attributes', () => {
+    const root = parseXml(
+      `<?xml version="1.0"?><!-- c --><ns:a x = "1" y='two' z><b>t&amp;<![CDATA[<raw>]]></b><c/></ns:a>`,
+    );
+    const a = root.children[0];
+    expect(a.name).toBe('a');
+    expect(a.attrs).toEqual({ x: '1', y: 'two' });
+    expect(a.children[0].text).toBe('t&<raw>');
+    expect(a.children[1].name).toBe('c');
+  });
+
+  it('stays fast on adversarial input (no polynomial regex backtracking)', () => {
+    const n = 60_000;
+    const inputs = [
+      '<!--'.repeat(n),
+      '<?'.repeat(n),
+      '<![CDATA['.repeat(n),
+      '<a '.repeat(n),
+      `<a ${'x'.repeat(n)}>`,
+      `<a ${'x="'.repeat(n)}`,
+      `<a ${'= '.repeat(n)}/>`,
+    ];
+    for (const input of inputs) {
+      const started = Date.now();
+      try {
+        parseXml(input);
+      } catch (e) {
+        expect(e).toBeInstanceOf(StatementParseError);
+      }
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
+  });
 });
 
 describe('MT940 parser', () => {
