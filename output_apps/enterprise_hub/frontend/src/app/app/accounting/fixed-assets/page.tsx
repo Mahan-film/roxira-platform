@@ -476,9 +476,9 @@ export default function FixedAssetsPage() {
                   <TableHead>نام</TableHead>
                   <TableHead>دسته</TableHead>
                   <TableHead>تاریخ خرید</TableHead>
-                  <TableHead className="text-left">بهای تمام‌شده</TableHead>
-                  <TableHead className="text-left">استهلاک انباشته</TableHead>
-                  <TableHead className="text-left">ارزش دفتری</TableHead>
+                  <TableHead className="text-end">بهای تمام‌شده</TableHead>
+                  <TableHead className="text-end">استهلاک انباشته</TableHead>
+                  <TableHead className="text-end">ارزش دفتری</TableHead>
                   <TableHead>وضعیت</TableHead>
                   <TableHead />
                 </TableRow>
