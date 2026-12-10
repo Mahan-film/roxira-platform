@@ -2393,7 +2393,7 @@ test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () =
     );
     expect(prepared.id).toBe(sig.id);
     expect(prepared.status).toBe('PREPARED');
-    expect(prepared.referenceNumber).toMatch(/^RX-TX-\d{8}-[A-F0-9]{12}$/);
+    expect(prepared.referenceNumber).toMatch(/^LOCAL-\d{8}-[A-F0-9]{12}$/);
     expect(prepared.taxInvoiceNumber).toBe(sig.taxInvoiceNumber);
     expect(prepared.taxId).toBe(sig.taxId);
     expect(prepared.dataHash).toBe(sig.dataHash);
