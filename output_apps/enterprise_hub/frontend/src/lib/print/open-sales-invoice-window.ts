@@ -5,6 +5,7 @@ import type { PrintColumnConfig, PrintTemplateDto } from "../../types/print-temp
 import { formatNumber } from "../fa-format.ts";
 
 import { renderTemplate } from "./render-template.ts";
+import { safeLogoUrl } from "./safe-url.ts";
 import { mapInvoiceToSalesInvoiceA5Data } from "./sales-invoice-a5.ts";
 import { mapInvoiceToSalesInvoiceA4Data, SalesInvoicePrintCustomOptions } from "./sales-invoice.ts";
 
@@ -41,24 +42,24 @@ export function buildDynamicTableHtml(
   const getCell = (key: string, item: (typeof invoice.items)[number], index: number) => {
     switch (key) {
       case "rowNumber":
-        return `<td class="c">${formatNumber(index + 1)}</td>`;
+        return `<td class="c">${escapeHtml(formatNumber(index + 1))}</td>`;
       case "itemCode":
         return `<td class="n">${escapeHtml(item.sku ?? "")}</td>`;
       case "description":
         return `<td>${escapeHtml(item.description ?? "")}</td>`;
       case "quantity":
-        return `<td class="n">${formatNumber(item.quantity)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(item.quantity))}</td>`;
       case "unit":
         return `<td class="c">${escapeHtml((item as { unit?: unknown }).unit ?? "")}</td>`;
       case "unitPrice":
-        return `<td class="n">${formatNumber(item.unitPrice)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(item.unitPrice))}</td>`;
       case "discount":
-        return `<td class="n">${formatNumber(item.discount)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(item.discount))}</td>`;
       case "vat":
         // The "مالیات و عوارض" column is the line tax AMOUNT, formatted like the other money cells.
-        return `<td class="n">${formatNumber(item.tax)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(item.tax))}</td>`;
       case "totalPrice":
-        return `<td class="n">${formatNumber(item.total)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(item.total))}</td>`;
       default:
         return `<td></td>`;
     }
@@ -78,11 +79,11 @@ export function buildDynamicTableHtml(
         // A sum of line totals does not belong under a unit-price header.
         return `<td></td>`;
       case "discount":
-        return `<td class="n">${formatNumber(invoice.totalDiscount)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(invoice.totalDiscount))}</td>`;
       case "vat":
-        return `<td class="n">${formatNumber(invoice.totalTax)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(invoice.totalTax))}</td>`;
       case "totalPrice":
-        return `<td class="n">${formatNumber(invoice.finalPayable)}</td>`;
+        return `<td class="n">${escapeHtml(formatNumber(invoice.finalPayable))}</td>`;
       default:
         return `<td></td>`;
     }
@@ -176,7 +177,7 @@ export function buildSalesInvoiceHtml(
 
   const options: SalesInvoicePrintCustomOptions = {
     docTitle: template.options?.headerTitle || undefined,
-    logoUrl: template.logoUrl ?? undefined,
+    logoUrl: template.logoUrl ? safeLogoUrl(template.logoUrl) : undefined,
     showLogo: template.showLogo,
     footerText: template.options?.footerNote,
     columnsConfig: template.columnsConfig,
