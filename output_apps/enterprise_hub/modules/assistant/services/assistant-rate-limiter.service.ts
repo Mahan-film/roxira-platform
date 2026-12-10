@@ -45,10 +45,12 @@ export class AssistantRateLimiterService {
   }
 
   /** ثبت یک پرسش؛ در صورت عبور از سقف، خطای ۴۲۹ پرتاب می‌شود. */
-  async consume(tenantId: string, now: number = Date.now()): Promise<void> {
+  async consume(tenantId: string, now: number = Date.now(), bucket: string = 'chat'): Promise<void> {
+    // The chat bucket keeps its historic key; other buckets (voice transcription) count separately.
+    const scope = bucket === 'chat' ? tenantId : `${bucket}:${tenantId}`;
     if (this.redis) {
       try {
-        const oldest = await this.consumeRedis(tenantId, now);
+        const oldest = await this.consumeRedis(scope, now);
         if (oldest === null) {
           return;
         }
@@ -64,7 +66,7 @@ export class AssistantRateLimiterService {
         );
       }
     }
-    this.consumeMemory(tenantId, now);
+    this.consumeMemory(scope, now);
   }
 
   /**
