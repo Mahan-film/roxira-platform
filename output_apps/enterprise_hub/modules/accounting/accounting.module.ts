@@ -1,4 +1,5 @@
 import { AccessModule } from '../access/access.module';
+import { TenantsModule } from '../tenants/tenants.module';
 import { TenantPolicyModule } from '../tenants/policy/policy.module';
 import { BullModule } from '@nestjs/bullmq';
 import { FixedAssetController } from './controllers/fixed-asset.controller';
@@ -57,6 +58,8 @@ import { ChartTemplateService } from './services/chart-template.service';
 import { CostCentreReportService } from './services/cost-centre-report.service';
 import { FinancialReportsService } from './services/financial-reports.service';
 import { ConsolidatedReportService } from './services/consolidated-report.service';
+import { FiscalCloseChecklistService } from './services/fiscal-close-checklist.service';
+import { FiscalCloseChecklistRepository } from './repositories/fiscal-close-checklist.repository';
 import { FiscalYearService } from './services/fiscal-year.service';
 import { PettyCashService } from './services/petty-cash.service';
 import { ReportExportService } from './services/report-export.service';
@@ -104,6 +107,7 @@ import { IntercompanyService } from './intercompany/intercompany.service';
     CalendarModule,
     AccessModule,
     TenantPolicyModule,
+    TenantsModule,
     BullModule.registerQueue({ name: RECURRING_VOUCHERS_QUEUE }),
   ],
   controllers: [AccountingController, DimensionController, FixedAssetController, FiscalYearController, PettyCashController, ReportsController, RecurringVoucherController, VoucherAttachmentController],
@@ -145,6 +149,8 @@ import { IntercompanyService } from './intercompany/intercompany.service';
     FinancialReportsService,
     FiscalYearRepository,
     FiscalYearService,
+    FiscalCloseChecklistRepository,
+    FiscalCloseChecklistService,
     LedgerReportRepository,
     PettyCashRepository,
     PettyCashService,

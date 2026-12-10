@@ -50,7 +50,18 @@ describePg('Branch dimension on PostgreSQL (T122)', () => {
     reports = new FinancialReportsService(accRepo, fiscalRepo, ledgerRepo);
 
     invRepo = new InvoicingRepository(testDb.app.getRepository(InvoiceEntity), testDb.app, testDb.scope);
-    invoicing = new InvoicingService(invRepo, currency);
+    invoicing = new InvoicingService(
+      invRepo,
+      currency,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
     salesReport = new SalesReportService(invRepo);
 
     const hrRepo = new HrRepository(testDb.scope, testDb.app);

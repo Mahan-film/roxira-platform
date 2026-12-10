@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "country": "DE",
+  "formYear": 2025,
+  "description": "German VAT codes with chart accounts (SKR03) and UStVA Kennzahlen. Kz numbers refer to the UStVA form; base values are net amounts, input tax is the Vorsteuer amount. Rates are decimal strings and must equal the matching row in de-vat-data.v1.json.",
+  "taxCodes": [
+    {
+      "code": "DE_UST_19",
+      "name": "Umsatzsteuer 19 % (Ausgangsumsatz)",
+      "direction": "output",
+      "rateRef": "DE_VAT_STANDARD",
+      "rate": "0.19",
+      "legalBasis": "§ 12 Abs. 1 UStG",
+      "accounts": {
+        "base": "8400",
+        "outputTax": "1776"
+      },
+      "kennzahlen": {
+        "base": "81"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_UST_7",
+      "name": "Umsatzsteuer 7 % (Ausgangsumsatz)",
+      "direction": "output",
+      "rateRef": "DE_VAT_REDUCED",
+      "rate": "0.07",
+      "legalBasis": "§ 12 Abs. 2 UStG",
+      "accounts": {
+        "base": "8300",
+        "outputTax": "1771"
+      },
+      "kennzahlen": {
+        "base": "86"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_UST_0_IG_LIEFERUNG",
+      "name": "Steuerfreie innergemeinschaftliche Lieferung",
+      "direction": "output",
+      "rateRef": "DE_VAT_ZERO_INTRA_COMMUNITY",
+      "rate": "0.00",
+      "legalBasis": "§ 4 Nr. 1b i.V.m. § 6a UStG",
+      "accounts": {
+        "base": "8125"
+      },
+      "kennzahlen": {
+        "base": "41"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_UST_0_AUSFUHR",
+      "name": "Steuerfreie Ausfuhrlieferung",
+      "direction": "output",
+      "rateRef": "DE_VAT_ZERO_EXPORT",
+      "rate": "0.00",
+      "legalBasis": "§ 4 Nr. 1a i.V.m. § 6 UStG",
+      "accounts": {
+        "base": "8120"
+      },
+      "kennzahlen": {
+        "base": "43"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_VST_19",
+      "name": "Vorsteuer 19 % (Eingangsumsatz)",
+      "direction": "input",
+      "rateRef": "DE_VAT_STANDARD",
+      "rate": "0.19",
+      "legalBasis": "§ 15 Abs. 1 Nr. 1 UStG",
+      "accounts": {
+        "base": "3400",
+        "inputTax": "1576"
+      },
+      "kennzahlen": {
+        "inputTax": "66"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_VST_7",
+      "name": "Vorsteuer 7 % (Eingangsumsatz)",
+      "direction": "input",
+      "rateRef": "DE_VAT_REDUCED",
+      "rate": "0.07",
+      "legalBasis": "§ 15 Abs. 1 Nr. 1 UStG",
+      "accounts": {
+        "base": "3300",
+        "inputTax": "1571"
+      },
+      "kennzahlen": {
+        "inputTax": "66"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm accounts and Kennzahlen against the current DATEV SKR03 and the UStVA form of the pinned year."
+    },
+    {
+      "code": "DE_IG_ERWERB_19",
+      "name": "Innergemeinschaftlicher Erwerb 19 %",
+      "direction": "intra_eu_acquisition",
+      "rateRef": "DE_VAT_STANDARD",
+      "rate": "0.19",
+      "legalBasis": "§ 1 Abs. 1 Nr. 5, § 15 Abs. 1 Nr. 3 UStG",
+      "accounts": {
+        "base": "3425",
+        "outputTax": "1774",
+        "inputTax": "1574"
+      },
+      "kennzahlen": {
+        "base": "89",
+        "inputTax": "61"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: Kz 89 reports the base; the tax is computed by the form. Tax advisor to confirm the Kz 89 / Kz 61 pairing for the current form year."
+    },
+    {
+      "code": "DE_13B_EMPFAENGER_19",
+      "name": "Steuerschuldnerschaft des Leistungsempfängers § 13b UStG, Leistung aus dem Ausland 19 %",
+      "direction": "reverse_charge_recipient",
+      "rateRef": "DE_VAT_STANDARD",
+      "rate": "0.19",
+      "legalBasis": "§ 13b Abs. 1, Abs. 5 UStG",
+      "accounts": {
+        "base": "3130",
+        "outputTax": "1787",
+        "inputTax": "1577"
+      },
+      "kennzahlen": {
+        "base": "46",
+        "tax": "47",
+        "inputTax": "67"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm the Kennzahlen (Kz 46/47 foreign supplier; domestic categories such as construction use other Kennzahlen) and the accounts 3130/1787/1577."
+    },
+    {
+      "code": "DE_13B_LEISTENDER_0",
+      "name": "Leistender bei Steuerschuldnerschaft des Leistungsempfängers § 13b UStG",
+      "direction": "reverse_charge_supplier",
+      "rateRef": null,
+      "rate": "0.00",
+      "legalBasis": "§ 13b UStG",
+      "accounts": {
+        "base": "8337"
+      },
+      "kennzahlen": {
+        "base": "60"
+      },
+      "verified": false,
+      "todo": "TODO tax advisor: confirm account 8337 and Kz 60."
+    }
+  ]
+}

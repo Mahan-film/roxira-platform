@@ -11,7 +11,7 @@ HEADERS = [
     "add_header X-Frame-Options SAMEORIGIN always;",
     "add_header Referrer-Policy strict-origin-when-cross-origin always;",
     'add_header Permissions-Policy "camera=(), geolocation=(), payment=(self), microphone=(self)" always;',
-    'add_header Strict-Transport-Security "max-age=15552000; includeSubDomains" always;',
+    'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;',
     "add_header Content-Security-Policy \"default-src 'self'; img-src 'self' data: https:; "
     "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
     "connect-src 'self' wss: https:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; "

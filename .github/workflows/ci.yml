@@ -205,6 +205,42 @@ jobs:
           echo "Scanning $RANGE"
           gitleaks git --config .gitleaks.toml --log-opts="$RANGE" --redact --no-banner --verbose .
 
+  gitleaks-full-history:
+    name: Secret scan (P17 full history, report-only)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Cache gitleaks binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/roxira/gitleaks-*
+          key: gitleaks-${{ runner.os }}-${{ hashFiles('scripts/dev/install_gitleaks.sh') }}
+      - name: Install gitleaks (pinned, SHA-256 verified)
+        run: |
+          dir="$(dirname "$(bash scripts/dev/install_gitleaks.sh)")"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/gitleaks" version
+      - name: Full-history secret scan (counts only, never prints values)
+        run: |
+          set +e
+          gitleaks git --config .gitleaks.toml --log-opts="--all" --redact --no-banner \
+            --report-format json --report-path "$RUNNER_TEMP/gitleaks-full.json" . >/dev/null 2>&1
+          rc=$?
+          count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/gitleaks-full.json" 2>/dev/null || echo unknown)"
+          rm -f "$RUNNER_TEMP/gitleaks-full.json"
+          {
+            echo "### P17 Full-History Secret Scan (report-only)"
+            echo "Exit code: $rc | leaks found: **$count** (details suppressed on public repo)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
   trivy-fs:
     name: Trivy filesystem scan (report-only)
     needs: pick-runner
@@ -308,12 +344,11 @@ jobs:
   # R20-1: OSV-Scanner (Apache-2.0) over every tracked lockfile. REPORT-ONLY until the current
   # findings are triaged (see the follow-up issue); flip by removing continue-on-error.
   osv-scanner:
-    name: OSV-Scanner (report-only)
+    name: OSV-Scanner
     if: github.event_name == 'pull_request'
     needs: pick-runner
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.light || '"ubuntu-latest"') }}
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Cache osv-scanner binary
@@ -350,6 +385,8 @@ jobs:
         run: python3 scripts/ci/check_agent_guards.py --base "$BASE_SHA"
       - name: Check container image licences (no RSAL/SSPL/AGPL)
         run: python3 scripts/ci/check_image_licences.py
+      - name: Frontend route & orphan-page audit (report-only, T337)
+        run: python3 scripts/ci/audit_frontend_routes.py --report-only
 
   runtime-licence-gate:
     name: Runtime licence gate (T252)
@@ -397,7 +434,7 @@ jobs:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ruff check . --output-format=rdjson > "$RUNNER_TEMP/ruff.rdjson" || true
-          reviewdog -f=rdjson -name="ruff" -reporter=github-pr-check -filter-mode=added < "$RUNNER_TEMP/ruff.rdjson" || true
+          reviewdog -f=rdjson -name="ruff" -reporter=github-pr-check -filter-mode=added -fail-level=none < "$RUNNER_TEMP/ruff.rdjson" || true
       - name: ruff check
         id: ruff
         # Thousands of pre-existing violations: report, do not block. Flip to blocking once the count reaches 0.
@@ -595,7 +632,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: write
+      checks: write
+      pull-requests: read
     defaults:
       run:
         working-directory: output_apps/enterprise_hub/frontend
@@ -623,7 +661,7 @@ jobs:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm run lint -- --format compact > "$RUNNER_TEMP/eslint-compact.txt" || true
-          reviewdog -f=eslint-compact -name="eslint" -reporter=github-pr-review -filter-mode=added < "$RUNNER_TEMP/eslint-compact.txt" || true
+          reviewdog -f=eslint-compact -name="eslint" -reporter=github-pr-check -filter-mode=added -fail-level=none < "$RUNNER_TEMP/eslint-compact.txt" || true
       - name: oxlint (T202, runs before ESLint)
         # Pre-existing findings (same class as the ESLint ones): report, do not block. Flip to blocking once clean.
         continue-on-error: true
@@ -664,7 +702,7 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: rxfresh
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U postgres -d rxfresh"
           --health-interval 5s
@@ -672,12 +710,18 @@ jobs:
           --health-retries 20
     env:
       DATABASE_HOST: 127.0.0.1
-      DATABASE_PORT: "5432"
       # Admin user: only migrations run here. The pg specs create roxira_app themselves (test-pg.ts).
       DATABASE_USER: postgres
       DATABASE_NAME: rxfresh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Export dynamic Postgres port
+        run: |
+          PG_PORT="${{ job.services.postgres.ports['5432'] }}"
+          PG_PORT="${PG_PORT:-5432}"
+          echo "DATABASE_PORT=$PG_PORT" >> "$GITHUB_ENV"
+          echo "PGPORT=$PG_PORT" >> "$GITHUB_ENV"
+          echo "ROXIRA_TEST_PG_PORT=$PG_PORT" >> "$GITHUB_ENV"
       - name: psql client on the CI box (shim to the Postgres service container)
         # GitHub-hosted images ship psql; the box host may not (08_root_ci_pool.sh installs it).
         if: runner.environment == 'self-hosted'
@@ -707,7 +751,6 @@ jobs:
         # Every tenant_id table needs ENABLE + FORCE RLS and a tenant policy; global tables are in scripts/dev/rls_allowlist.txt.
         env:
           PGHOST: 127.0.0.1
-          PGPORT: "5432"
           PGUSER: postgres
           PGDATABASE: rxfresh
         run: bash ../../scripts/dev/rls_coverage.sh
@@ -718,7 +761,6 @@ jobs:
         # Each spec creates and drops its own database on this server.
         env:
           ROXIRA_TEST_PG_HOST: 127.0.0.1
-          ROXIRA_TEST_PG_PORT: "5432"
           ROXIRA_TEST_PG_USER: postgres
         run: npx jest --runInBand --testPathPattern '\.pg\.spec\.ts$'
 
@@ -764,14 +806,12 @@ jobs:
           exit 0
 
   m1-gate:
-    # Issue #116 / docs/testing/M1_GATE.md. REPORT-ONLY: continue-on-error, and it is not a required check.
-    # Make it required (branch protection) only after the laptop developer says the gate is stable.
+    # Issue #116 / docs/testing/M1_GATE.md. Runs on backend/frontend/e2e changes without continue-on-error.
     name: M1 gate (Playwright)
     needs: [pick-runner, changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.e2e == 'true'
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.docker || '"ubuntu-latest"') }}
     timeout-minutes: 30
-    continue-on-error: true
     services:
       postgres:
         image: ${{ needs.pick-runner.outputs.image_registry || vars.CI_IMAGE_REGISTRY || 'mirror.gcr.io/library' }}/postgres:17
@@ -779,7 +819,7 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: rxfresh
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U postgres -d rxfresh"
           --health-interval 5s
@@ -788,17 +828,14 @@ jobs:
       redis:
         image: ${{ needs.pick-runner.outputs.image_registry || vars.CI_IMAGE_REGISTRY || 'mirror.gcr.io/library' }}/redis:7.2
         ports:
-          # Host port 16379: 6379 is taken on the CI box (phone stack); same on hosted runners.
-          - 16379:6379
+          - 6379
     env:
       DATABASE_HOST: 127.0.0.1
-      DATABASE_PORT: "5432"
       DATABASE_USER: postgres
       # The service uses trust auth, the value is ignored but the app requires the key.
       DATABASE_PASSWORD: ci-trust-auth
       DATABASE_NAME: rxfresh
       REDIS_HOST: 127.0.0.1
-      REDIS_PORT: "16379"
       # Throwaway per-run secret for this job's own backend; never a real key.
       JWT_SECRET: ci-m1-gate-throwaway-secret-0123456789abcdef
       JWT_SECRET_KEY: ci-m1-gate-throwaway-secret-0123456789abcdef
@@ -807,6 +844,15 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Export dynamic Postgres and Redis ports
+        run: |
+          PG_PORT="${{ job.services.postgres.ports['5432'] }}"
+          PG_PORT="${PG_PORT:-5432}"
+          RD_PORT="${{ job.services.redis.ports['6379'] }}"
+          RD_PORT="${RD_PORT:-6379}"
+          echo "DATABASE_PORT=$PG_PORT" >> "$GITHUB_ENV"
+          echo "PGPORT=$PG_PORT" >> "$GITHUB_ENV"
+          echo "REDIS_PORT=$RD_PORT" >> "$GITHUB_ENV"
       - name: psql client on the CI box (shim to the Postgres service container)
         # GitHub-hosted images ship psql; the box host may not (08_root_ci_pool.sh installs it).
         if: runner.environment == 'self-hosted'
