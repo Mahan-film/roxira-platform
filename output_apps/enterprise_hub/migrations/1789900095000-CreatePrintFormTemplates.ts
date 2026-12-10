@@ -11,8 +11,8 @@ import { disableTenantRls, enableTenantRls } from './data/tenant-rls';
  *     column selection, ordering, headers, and options.
  *   - Strict FORCE row-level security enabled.
  */
-export class CreatePrintFormTemplates1789900030000 implements MigrationInterface {
-  name = 'CreatePrintFormTemplates1789900030000';
+export class CreatePrintFormTemplates1789900095000 implements MigrationInterface {
+  name = 'CreatePrintFormTemplates1789900095000';
 
   private static readonly TABLE = 'inv_print_templates';
 
@@ -56,7 +56,7 @@ export class CreatePrintFormTemplates1789900030000 implements MigrationInterface
         WHERE "is_default" = true
     `);
 
-    await enableTenantRls(queryRunner, CreatePrintFormTemplates1789900030000.TABLE);
+    await enableTenantRls(queryRunner, CreatePrintFormTemplates1789900095000.TABLE);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
@@ -69,7 +69,7 @@ export class CreatePrintFormTemplates1789900030000 implements MigrationInterface
         `Cannot drop "inv_print_templates": ${count} template records exist. Backup or truncate manually before rollback.`
       );
     }
-    await disableTenantRls(queryRunner, CreatePrintFormTemplates1789900030000.TABLE);
+    await disableTenantRls(queryRunner, CreatePrintFormTemplates1789900095000.TABLE);
     await queryRunner.query(`DROP TABLE IF EXISTS "inv_print_templates"`);
   }
 }
