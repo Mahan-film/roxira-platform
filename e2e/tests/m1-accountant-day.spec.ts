@@ -2341,4 +2341,114 @@ test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () =
     const again = await page.request.post(url('tax-compliance/sign-invoice'), { headers: auth(), data: { invoiceId: x.saleInvoiceId } });
     expect(again.status(), 'an invoice is signed once').toBe(409);
   });
+
+  test('38 e-invoice idempotent retry: re-submitting the packet keeps one record, same counter/taxId/hash and leaves the ledger unchanged [#1473 S12, #1651]', async ({
+    page,
+  }) => {
+    interface SignatureItem {
+      id: string;
+      invoiceId: string;
+      taxInvoiceNumber: string;
+      taxId: string;
+      dataHash: string;
+      jwsSignature: string;
+      status: string;
+      referenceNumber: string | null;
+    }
+
+    const tbBefore = await get<{
+      balanced: boolean;
+      rows: Array<{ code: string; endingDebit: string | number; endingCredit: string | number }>;
+      totals: { endingDebit: string | number; endingCredit: string | number };
+    }>(page, `accounting/reports/trial-balance?columns=6&${q()}`);
+    expect(tbBefore.balanced).toBe(true);
+    expect(money(tbBefore.totals.endingDebit)).toBe(HAND.totalDebit);
+
+    const beforeList = await get<{ data: SignatureItem[]; total: number }>(
+      page,
+      `tax-compliance/signatures?invoiceId=${x.saleInvoiceId}`,
+    );
+    expect(beforeList.total, 'step 37 created exactly one signature row').toBe(1);
+    expect(beforeList.data).toHaveLength(1);
+    const sig = beforeList.data[0];
+    expect(sig.status).toBe('SIGNED');
+    expect(sig.referenceNumber).toBeNull();
+    expect(sig.taxInvoiceNumber).toBeTruthy();
+    expect(sig.dataHash).toMatch(/^[a-f0-9]{64}$/i);
+
+    // Re-signing the same invoice is rejected with 409 without creating a second row or changing counters.
+    const resign = await page.request.post(url('tax-compliance/sign-invoice'), {
+      headers: auth(),
+      data: { invoiceId: x.saleInvoiceId },
+    });
+    expect(resign.status(), 'duplicate sign-invoice returns 409').toBe(409);
+
+    // First outbound preparation succeeds (200) and assigns one internal reference number.
+    const prepared = await send<SignatureItem>(
+      page,
+      'POST',
+      `tax-compliance/signatures/${sig.id}/submit`,
+      {},
+      200,
+    );
+    expect(prepared.id).toBe(sig.id);
+    expect(prepared.status).toBe('PREPARED');
+    expect(prepared.referenceNumber).toMatch(/^RX-TX-\d{8}-[A-F0-9]{12}$/);
+    expect(prepared.taxInvoiceNumber).toBe(sig.taxInvoiceNumber);
+    expect(prepared.taxId).toBe(sig.taxId);
+    expect(prepared.dataHash).toBe(sig.dataHash);
+    expect(prepared.jwsSignature).toBe(sig.jwsSignature);
+
+    // Retrying the same submission twice (e.g. after a transport drop) returns 409 and changes nothing.
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const retry = await page.request.post(url(`tax-compliance/signatures/${sig.id}/submit`), {
+        headers: auth(),
+        data: {},
+      });
+      expect(retry.status(), `retry #${attempt} of submit returns 409`).toBe(409);
+    }
+
+    const afterList = await get<{ data: SignatureItem[]; total: number }>(
+      page,
+      `tax-compliance/signatures?invoiceId=${x.saleInvoiceId}`,
+    );
+    expect(afterList.total, 'still exactly one e-invoice signature row').toBe(1);
+    expect(afterList.data).toHaveLength(1);
+    const persisted = afterList.data[0];
+    expect(persisted.id).toBe(sig.id);
+    expect(persisted.status).toBe('PREPARED');
+    expect(persisted.referenceNumber).toBe(prepared.referenceNumber);
+    expect(persisted.taxInvoiceNumber).toBe(sig.taxInvoiceNumber);
+    expect(persisted.taxId).toBe(sig.taxId);
+    expect(persisted.dataHash).toBe(sig.dataHash);
+    expect(persisted.jwsSignature).toBe(sig.jwsSignature);
+
+    const packet = await get<{ taxId: string; signature: { jws: string } }>(
+      page,
+      `tax-compliance/signatures/${sig.id}/packet`,
+    );
+    expect(packet.taxId).toBe(sig.taxId);
+    expect(packet.signature.jws).toBe(sig.jwsSignature);
+
+    const moadianStatus = await get<{ enabled: boolean }>(page, 'tax-compliance/moadian/status');
+    if (!moadianStatus.enabled) {
+      const liveSubmit = await page.request.post(url(`tax-compliance/moadian/invoices/${x.saleInvoiceId}/submit`), {
+        headers: auth(),
+        data: {},
+      });
+      expect(liveSubmit.status(), 'live Moadian submit fails closed (503) when disabled').toBe(503);
+      const submissions = await get<unknown[]>(page, 'tax-compliance/moadian/submissions');
+      expect(submissions, 'no stray outbound queue rows created when disabled').toEqual([]);
+    }
+
+    const tbAfter = await get<{
+      balanced: boolean;
+      rows: Array<{ code: string; endingDebit: string | number; endingCredit: string | number }>;
+      totals: { endingDebit: string | number; endingCredit: string | number };
+    }>(page, `accounting/reports/trial-balance?columns=6&${q()}`);
+    expect(tbAfter.balanced).toBe(true);
+    expect(money(tbAfter.totals.endingDebit)).toBe(money(tbBefore.totals.endingDebit));
+    expect(money(tbAfter.totals.endingCredit)).toBe(money(tbBefore.totals.endingCredit));
+    expect(tbAfter.rows).toHaveLength(tbBefore.rows.length);
+  });
 });
