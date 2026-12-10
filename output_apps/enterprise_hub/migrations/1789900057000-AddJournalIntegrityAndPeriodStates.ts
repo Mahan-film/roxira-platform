@@ -46,6 +46,7 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
         CONSTRAINT "PK_fin_gl_sequencers" PRIMARY KEY ("tenant_id")
       )
     `);
+    // enableTenantRls (migrations/data/tenant-rls.ts) runs ENABLE + FORCE ROW LEVEL SECURITY.
     await enableTenantRls(q, 'fin_gl_sequencers');
 
     // 3. Allow one-time hash-chain seal on POSTED entries when chain_hash is still NULL;
@@ -125,6 +126,10 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
     await q.query(`
       CREATE INDEX IF NOT EXISTS "IDX_fin_accounting_periods_tenant_dates"
         ON "fin_accounting_periods" ("tenant_id", "period_start", "period_end")
+    `);
+    await q.query(`
+      CREATE INDEX IF NOT EXISTS "IDX_fin_journal_entries_accounting_period"
+        ON "fin_journal_entries" ("tenant_id", "accounting_period_id")
     `);
     await enableTenantRls(q, 'fin_accounting_periods');
 
@@ -206,6 +211,7 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
     await disableTenantRls(q, 'fin_accounting_periods');
     await q.query(`DROP INDEX IF EXISTS "IDX_fin_accounting_periods_tenant_dates"`);
     await q.query(`DROP INDEX IF EXISTS "UQ_fin_accounting_periods_tenant_code"`);
+    await q.query(`DROP INDEX IF EXISTS "IDX_fin_journal_entries_accounting_period"`);
     await q.query(
       `ALTER TABLE "fin_journal_entries" DROP CONSTRAINT IF EXISTS "FK_fin_journal_entries_accounting_period"`,
     );

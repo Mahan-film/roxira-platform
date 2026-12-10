@@ -4,7 +4,18 @@ import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import { GL_CHAIN_GENESIS_HASH } from '../entities/gl-sequencer.entity';
 import { JournalEntryStatus } from '../enums/accounting.enum';
+import { fromDb } from '../money';
 import { AccountingRepository } from '../repositories/accounting.repository';
+
+interface DbChainLineRow {
+  account_id: number | string;
+  debit: string;
+  credit: string;
+  tx_debit: string | null;
+  tx_credit: string | null;
+  book_debit: string | null;
+  book_credit: string | null;
+}
 
 export interface CanonicalChainLine {
   accountId: number;
@@ -45,22 +56,36 @@ export interface VerifyChainResult {
 /**
  * Per-entity GL audit-number sequencer and SHA-256 hash chain (T178).
  *
- * Pre-image: `prev_hash || canonical(entity_id, gl_audit_number, posted_at_utc, lines with three amounts)`.
- * Allocated at commit inside the posting transaction under a row lock on `fin_gl_sequencers`.
+ * Pre-image: `prev_hash || canonical(entity_id, gl_audit_number, posted_at_utc, lines with minor-unit amounts)`.
+ * Allocated at commit inside the posting transaction under `pg_advisory_xact_lock` + row lock on `fin_gl_sequencers`.
  */
 @Injectable()
 export class JournalSequencerService {
   constructor(private readonly scope: TenantScope) {}
 
+  private static toCanonicalLine(l: DbChainLineRow): CanonicalChainLine {
+    const debitMinor = fromDb(l.debit).toString();
+    const creditMinor = fromDb(l.credit).toString();
+    return {
+      accountId: Number(l.account_id),
+      debit: debitMinor,
+      credit: creditMinor,
+      txDebit: l.tx_debit !== null ? fromDb(l.tx_debit).toString() : debitMinor,
+      txCredit: l.tx_credit !== null ? fromDb(l.tx_credit).toString() : creditMinor,
+      bookDebit: l.book_debit !== null ? fromDb(l.book_debit).toString() : debitMinor,
+      bookCredit: l.book_credit !== null ? fromDb(l.book_credit).toString() : creditMinor,
+    };
+  }
+
   static buildCanonicalPreImage(payload: CanonicalChainPayload): string {
     const normalizedLines = payload.lines.map((l) => ({
       accountId: l.accountId,
-      debit: String(l.debit ?? '0.00'),
-      credit: String(l.credit ?? '0.00'),
-      txDebit: String(l.txDebit ?? l.debit ?? '0.00'),
-      txCredit: String(l.txCredit ?? l.credit ?? '0.00'),
-      bookDebit: String(l.bookDebit ?? l.debit ?? '0.00'),
-      bookCredit: String(l.bookCredit ?? l.credit ?? '0.00'),
+      debit: String(l.debit ?? '0'),
+      credit: String(l.credit ?? '0'),
+      txDebit: String(l.txDebit ?? l.debit ?? '0'),
+      txCredit: String(l.txCredit ?? l.credit ?? '0'),
+      bookDebit: String(l.bookDebit ?? l.debit ?? '0'),
+      bookCredit: String(l.bookCredit ?? l.credit ?? '0'),
     }));
     return JSON.stringify({
       entityId: payload.entityId,
@@ -72,7 +97,9 @@ export class JournalSequencerService {
 
   static computeChainHash(prevHash: string, canonicalPreImage: string): string {
     return createHash('sha256')
-      .update(`${prevHash}|${canonicalPreImage}`, 'utf8')
+      .update(prevHash, 'utf8')
+      .update('|', 'utf8')
+      .update(canonicalPreImage, 'utf8')
       .digest('hex');
   }
 
@@ -86,6 +113,10 @@ export class JournalSequencerService {
     manager: EntityManager,
   ): Promise<SealEntryResult> {
     return this.scope.within(tenantId, manager, async (m) => {
+      await m.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+        [`glseq:${tenantId}`],
+      );
       await m.query(
         `INSERT INTO "fin_gl_sequencers" ("tenant_id", "last_audit_number", "head_hash")
          VALUES ($1, 0, $2)
@@ -106,15 +137,7 @@ export class JournalSequencerService {
       const postedAtUtc = new Date();
       const postedAtIso = postedAtUtc.toISOString();
 
-      const lineRows: Array<{
-        account_id: number;
-        debit: string;
-        credit: string;
-        tx_debit: string | null;
-        tx_credit: string | null;
-        book_debit: string | null;
-        book_credit: string | null;
-      }> = await m.query(
+      const lineRows: DbChainLineRow[] = await m.query(
         `SELECT "account_id", "debit"::text, "credit"::text,
                 "tx_debit"::text, "tx_credit"::text,
                 "book_debit"::text, "book_credit"::text
@@ -128,15 +151,7 @@ export class JournalSequencerService {
         entityId: tenantId,
         glAuditNumber: nextNumber,
         postedAtUtc: postedAtIso,
-        lines: lineRows.map((l) => ({
-          accountId: Number(l.account_id),
-          debit: l.debit,
-          credit: l.credit,
-          txDebit: l.tx_debit ?? l.debit,
-          txCredit: l.tx_credit ?? l.credit,
-          bookDebit: l.book_debit ?? l.debit,
-          bookCredit: l.book_credit ?? l.credit,
-        })),
+        lines: lineRows.map((l) => JournalSequencerService.toCanonicalLine(l)),
       });
       const chainHash = JournalSequencerService.computeChainHash(prevHash, canonical);
 
@@ -192,16 +207,7 @@ export class JournalSequencerService {
       const entryIds = entries.map((e) => Number(e.id));
       const linesByEntry = new Map<number, CanonicalChainLine[]>();
       if (entryIds.length > 0) {
-        const allLines: Array<{
-          journal_entry_id: number;
-          account_id: number;
-          debit: string;
-          credit: string;
-          tx_debit: string | null;
-          tx_credit: string | null;
-          book_debit: string | null;
-          book_credit: string | null;
-        }> = await m.query(
+        const allLines: Array<DbChainLineRow & { journal_entry_id: number }> = await m.query(
           `SELECT "journal_entry_id", "account_id", "debit"::text, "credit"::text,
                   "tx_debit"::text, "tx_credit"::text,
                   "book_debit"::text, "book_credit"::text
@@ -213,15 +219,7 @@ export class JournalSequencerService {
         for (const l of allLines) {
           const entryIdNum = Number(l.journal_entry_id);
           const list = linesByEntry.get(entryIdNum) ?? [];
-          list.push({
-            accountId: Number(l.account_id),
-            debit: l.debit,
-            credit: l.credit,
-            txDebit: l.tx_debit ?? l.debit,
-            txCredit: l.tx_credit ?? l.credit,
-            bookDebit: l.book_debit ?? l.debit,
-            bookCredit: l.book_credit ?? l.credit,
-          });
+          list.push(JournalSequencerService.toCanonicalLine(l));
           linesByEntry.set(entryIdNum, list);
         }
       }
@@ -239,7 +237,9 @@ export class JournalSequencerService {
 
         if (actualNum !== expectedNumber) {
           if (actualNum > expectedNumber) {
-            gaps += Number(actualNum - expectedNumber);
+            const diff = actualNum - expectedNumber;
+            const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+            gaps += Number(diff > maxSafe ? maxSafe : diff);
           } else {
             gaps += 1;
           }

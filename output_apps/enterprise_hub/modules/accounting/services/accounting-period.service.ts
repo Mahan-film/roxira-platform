@@ -56,14 +56,26 @@ export class AccountingPeriodService {
     });
   }
 
+  private static isIsoDate(value: string): boolean {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!m) return false;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const d = new Date(Date.UTC(year, month - 1, day));
+    return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+  }
+
   async createPeriod(
     tenantId: string,
     input: CreateAccountingPeriodInput,
   ): Promise<AccountingPeriodEntity> {
-    const start = new Date(input.periodStart);
-    const end = new Date(input.periodEnd);
-    if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) {
-      throw new BadRequestException('periodStart must be a valid date and not after periodEnd.');
+    if (
+      !AccountingPeriodService.isIsoDate(input.periodStart) ||
+      !AccountingPeriodService.isIsoDate(input.periodEnd) ||
+      input.periodStart > input.periodEnd
+    ) {
+      throw new BadRequestException('periodStart and periodEnd must be YYYY-MM-DD dates with periodStart <= periodEnd.');
     }
     return this.scope.within(tenantId, undefined, async (m) => {
       const repo = m.getRepository(AccountingPeriodEntity);

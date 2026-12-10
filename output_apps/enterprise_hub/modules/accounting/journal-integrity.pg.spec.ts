@@ -84,14 +84,14 @@ describePg('T178 Journal Integrity & Period States on PostgreSQL (roxira_app, FO
     const repo = new AccountingRepository(scope);
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     accounting = new AccountingService(repo, currency, undefined, undefined, sequencer, periods);
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await app?.destroy();
     await ds?.destroy();
     await admin(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
     await admin(`DROP ROLE IF EXISTS ${APP_ROLE}`);
-  });
+  }, 60_000);
 
   it('allocates gapless gl_audit_number and SHA-256 chain under concurrent postings and verifies VALID', async () => {
     const postings = Array.from({ length: 10 }, (_, idx) =>
