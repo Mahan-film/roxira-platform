@@ -30,6 +30,7 @@ from output_apps.generated_modules.smartjudge import voice_stt as _voice_stt
 from output_apps.generated_modules.smartjudge import voice_tts as _voice_tts
 from output_apps.generated_modules.smartjudge import small_talk as _small_talk
 from output_apps.generated_modules.smartjudge import legal_notes as _legal_notes
+from output_apps.generated_modules.smartjudge import phone_voice_policy as _phone_policy
 from output_apps.generated_modules.smartjudge import prompt_library as _prompt_library
 from output_apps.generated_modules.smartjudge import source_filter as _source_filter
 from output_apps.generated_modules.smartjudge import rulings_retrieval as _rulings
@@ -2401,6 +2402,8 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
         target = cat_intent.get("target") or "unity_supreme_court"
         if cat_intent.get("is_number_ask"):
             direct_ans = _catalog_intent.format_deterministic_answer(cat_rows, target=target, is_voice=is_voice)
+            if is_voice and chat_auth.is_phone_gateway(user):
+                direct_ans = _phone_policy.shape_phone_reply(direct_ans)
             return _consult_body(
                 conv_id=conv_id or str(uuid.uuid4()),
                 reply=direct_ans,
@@ -2469,12 +2472,7 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
     # Abstention gate (R6 Decision 3): low score / no grounding, version conflict, out of scope, false premise, or missing as-of
     if not review_mode and not case_records:
         all_chunks = list(laws) + list(precedents)
-        chunk_scores = [
-            float(c.get("rerank_score") if c.get("rerank_score") is not None else c.get("score"))
-            for c in all_chunks
-            if isinstance(c, dict) and (c.get("rerank_score") is not None or c.get("score") is not None)
-        ]
-        top_rerank_score = max(chunk_scores) if chunk_scores else None
+        top_rerank_score = _abstention_gate.top_gate_confidence(all_chunks)
         gate_decision = _abstention_gate.evaluate_abstention_gate(
             user_text,
             retrieved_chunks=all_chunks,
@@ -2483,9 +2481,13 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
             require_grounding=True,
         )
         if gate_decision.should_abstain:
+            _abstain_reply_text = _chat_safety.to_latin_digits(gate_decision.message or "برای پاسخ قابل‌اتکا به این پرسش، اطلاعات حقوقی معتبر کافی پیدا نکردم؛ اگر جزئیات بیشتری بدهید دوباره بررسی می‌کنم.")
+            if is_voice and chat_auth.is_phone_gateway(user):
+                # Short, plain spoken line; the fixed fallback when the server's text is long or empty.
+                _abstain_reply_text = _phone_policy.phone_abstain_reply(_abstain_reply_text)
             return _consult_body(
                 conv_id=conv_id or str(uuid.uuid4()),
-                reply=_chat_safety.to_latin_digits(gate_decision.message or "اطلاعات حقوقی معتبر برای پاسخ قطعی یافت نشد."),
+                reply=_abstain_reply_text,
                 prob=None,
                 draft=None,
                 laws=[],
@@ -2558,6 +2560,9 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
                 if not grounded:
                     # Low relevance: never force a citation; ask a clarifying question instead.
                     system_msg += " " + _chat_safety.VOICE_LOW_RELEVANCE_INSTRUCTION
+                if chat_auth.is_phone_gateway(user):
+                    # Phone line only (identity from the verified gateway key, never the body).
+                    system_msg += " " + _phone_policy.PHONE_STYLE_INSTRUCTION
             elif use_prompt_library:
                 system_msg = _prompt_library.build_system_prompt(detected_domains, grounded, user_text)
             else:
@@ -2754,6 +2759,8 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
         _persist_task.add_done_callback(_BG_TASKS.discard)
 
     spoken_reply = clean_spoken_text(reply_msg) if is_voice else None
+    if spoken_reply and chat_auth.is_phone_gateway(user):
+        spoken_reply = _phone_policy.shape_phone_reply(spoken_reply)
     return _consult_body(
         conv_id=conv_id, reply=reply_msg, prob=prob, draft=draft, laws=laws, precedents=precedents,
         court_suggestion=court_suggestion, case_file_refs=case_file_refs,
@@ -5640,7 +5647,7 @@ def _resolve_citation_collection(environ=None) -> str:
 CITATION_QDRANT_COLLECTION = _resolve_citation_collection()
 CITATION_MISMATCH_FLAG = "[فاقد تطابق رسمی]"
 CITATION_GUARD_QDRANT_ENABLED = os.environ.get("ROXIRA_CITATION_GUARD_QDRANT", "1") != "0"
-CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "1.5"))
+CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "3.0"))
 # پالایش قوانین منسوخ: هنگام پرس‌وجو از iran_laws_bge_m3 پالایهٔ {"is_active": True}
 # به‌صورت پیشفرض اعمال می‌شود تا هرگز مادهٔ منسوخ در تولید پیش‌نویس استناد نشود.
 CITATION_QDRANT_ACTIVE_ONLY = os.environ.get("ROXIRA_CITATION_QDRANT_ACTIVE_ONLY", "1") != "0"

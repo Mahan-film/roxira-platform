@@ -62,6 +62,38 @@ export function PeriodControls({
   );
 }
 
+export const EXPORT_FORMATS = ["xlsx", "pdf", "csv", "docx", "md", "json"] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+
+export const EXPORT_STRINGS = {
+  fa: {
+    label: "قالب خروجی",
+    download: "دریافت",
+    error: "خروجی ساخته نشد",
+    formats: {
+      xlsx: "اکسل (XLSX)",
+      pdf: "پی‌دی‌اف (PDF)",
+      csv: "CSV (UTF-8)",
+      docx: "ورد (DOCX)",
+      md: "مارک‌دان (Markdown)",
+      json: "JSON",
+    } satisfies Record<ExportFormat, string>,
+  },
+  en: {
+    label: "Export format",
+    download: "Download",
+    error: "Export failed",
+    formats: {
+      xlsx: "Excel (XLSX)",
+      pdf: "PDF",
+      csv: "CSV (UTF-8)",
+      docx: "Word (DOCX)",
+      md: "Markdown",
+      json: "JSON",
+    } satisfies Record<ExportFormat, string>,
+  },
+} as const;
+
 export function ExportButtons({
   report,
   query,
@@ -73,8 +105,11 @@ export function ExportButtons({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [format, setFormat] = useState<ExportFormat>("xlsx");
+  const lang = typeof document !== "undefined" && document.documentElement.lang.startsWith("en") ? "en" : "fa";
+  const t = EXPORT_STRINGS[lang];
 
-  async function run(format: "xlsx" | "pdf") {
+  async function run() {
     setBusy(true);
     setError(null);
     try {
@@ -87,18 +122,34 @@ export function ExportButtons({
   }
 
   return (
-    <div className="grid gap-2">
-      <div className="flex gap-2">
-        <Button variant="outline" size="sm" disabled={busy || disabled} onClick={() => run("xlsx")}>
+    <div className="grid gap-2" data-testid="report-export">
+      <div className="flex items-center gap-2">
+        <select
+          aria-label={t.label}
+          data-testid="report-export-format"
+          className={FIELD_CLASS}
+          value={format}
+          disabled={busy || disabled}
+          onChange={(event) => setFormat(event.target.value as ExportFormat)}
+        >
+          {EXPORT_FORMATS.map((value) => (
+            <option key={value} value={value}>
+              {t.formats[value]}
+            </option>
+          ))}
+        </select>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="report-export-download"
+          disabled={busy || disabled}
+          onClick={run}
+        >
           <Download aria-hidden="true" />
-          Excel
-        </Button>
-        <Button variant="outline" size="sm" disabled={busy || disabled} onClick={() => run("pdf")}>
-          <Download aria-hidden="true" />
-          PDF
+          {t.download}
         </Button>
       </div>
-      <ErrorNotice title="خروجی ساخته نشد" message={error} />
+      <ErrorNotice title={t.error} message={error} />
     </div>
   );
 }

@@ -14,6 +14,7 @@ export { createMalaysiaPack, MALAYSIA } from './my/my.pack';
 export { createGermanyPack, GERMANY } from './de/de.pack';
 export * from './de/de-vat';
 export { DE_NEUTRAL_CHART_TEMPLATE } from './de/de-chart-template';
+export * from './de/de-skr03';
 export { createTestPack, TEST_COUNTRY } from './xx/xx.pack';
 export * from './payment_rails';
 export { CountryPacksModule, DEFAULT_COUNTRY } from './country-packs.module';

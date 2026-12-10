@@ -8,6 +8,7 @@ import {
   TaxRuleInfo,
 } from '../country-pack.types';
 import { DE_NEUTRAL_CHART_TEMPLATE } from './de-chart-template';
+import { DE_SKR03_CHART_TEMPLATE } from './de-skr03';
 import {
   DE_KLEINUNTERNEHMER_CONFIG,
   DE_RETURN_FREQUENCY_CONFIG,
@@ -149,7 +150,7 @@ export function createGermanyPack(): CountryPack {
 
   return {
     interfaceVersion: COUNTRY_PACK_INTERFACE_VERSION,
-    version: '1.0.0',
+    version: '1.1.0',
     country: GERMANY,
     name: 'Germany',
     status: 'beta',
@@ -165,7 +166,7 @@ export function createGermanyPack(): CountryPack {
       fiscalYear: { calendar: 'gregorian', startMonth: 1, startDay: 1, labelBy: 'start' },
       weekendDays: [6, 7],
     },
-    chartTemplates: [DE_NEUTRAL_CHART_TEMPLATE],
+    chartTemplates: [DE_NEUTRAL_CHART_TEMPLATE, DE_SKR03_CHART_TEMPLATE],
     taxRules,
     statutory,
     paymentRails: GERMANY_PAYMENT_RAILS,
