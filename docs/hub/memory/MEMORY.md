@@ -52,3 +52,13 @@
 - [CI box + phone stack](project-ci-box-and-phone-stack.md) — roxira-ci Ubuntu 26.04 @<ip>, Docker Hub 403, SSH via Terminal tab, users runner/phone/mahanfilms
 - [R18 digest 2026-11-20](project-r18-digest-2026-11-20.md) — T234-T258 = #973-#997, WAVE 21, Option 2 phased; docs PR #998
 - [Mac account switch 2026-11-21](project-account-switch-2026-11-21.md) — colleague (main owner) takes the Mac hub; old account → laptop; approvals O-1
+- [Cheap parallel agents + merge check](feedback-cheap-parallel-agents-and-merge-check.md) — Haiku/Sonnet 5.5 only; read every newer comment, owner sentence per protected PR
+- [Mac hub never touches the box](feedback-mac-hub-never-touches-box.md) — clipboard relay only for keys; read origin/main STATE first, ask before acting
+- [Secret relay + single hub chat](feedback-secret-relay-and-single-hub.md) — clipboard-only secret moves; one acting Mac hub; no box admin from Mac
+- [Min cost, private flip last](feedback-minimum-cost-and-private-flip-order.md) — spend only if essential; flip private after all infra; few deep lawyer questions
+- [Old server ignored 2026-11-23](project-old-server-ignored.md) — unpaid, skip decommission; paid API balances empty; hardening state
+- [Owner answers 2026-11-23](project-owner-answers-2026-11-23.md) — zero turnover, backup key on Mac+SSD, no repeat questions
+- [Deep site review](feedback-deep-site-review.md) — crawl all pages/modules, desktop+phone, screenshots
+- [Antigravity does the work](feedback-antigravity-does-the-work.md) — lanes take bulk work; since 2026-11-25 the hub fixes blockers and merges green PRs itself
+- [State 2026-11-29](project-state-2026-11-29.md) — CI box outage 11-26..11-28; hub drained verified PRs via merge queue from the Mac
+- [Research digest 2026-11-29](project-research-digest-2026-11-29.md) — winners across R1-R36: infra, accounting, Smart Judge, business

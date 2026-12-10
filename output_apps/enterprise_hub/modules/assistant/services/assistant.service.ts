@@ -24,11 +24,12 @@ import {
 } from '../validator/numeric-validator';
 import {
   AssistantLlmService,
+  CompleteOptions,
   CustomerDataDegradedException,
   LlmMessage,
 } from './assistant-llm.service';
 import { AssistantRateLimiterService } from './assistant-rate-limiter.service';
-import { AssistantToolsService } from './assistant-tools.service';
+import { AssistantToolDefinition, AssistantToolsService } from './assistant-tools.service';
 import { formatCalendarBlock, jalaliToday } from './jalali-period';
 
 /** پاک‌سازی کاراکترهای مخفی و جهت‌دار یونیکد از ورودی‌ها (U+E0000–E007F و bidi overrides). */
@@ -82,6 +83,29 @@ function parseArguments(raw: string | undefined): Record<string, unknown> {
 }
 
 /**
+ * Optional profile that swaps the tool set, the system prompt and the fallback texts of the loop.
+ * The finance assistant uses it; the default (no profile) behaviour is unchanged.
+ */
+export interface AssistantProfile {
+  tools: {
+    definitions(): AssistantToolDefinition[];
+    run(request: AuthenticatedRequest, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; result: unknown }>;
+  };
+  systemPrompt: string;
+  /** Answer when the number check rejects the draft and no tool result exists. */
+  abstainMessage: string;
+  /** Answer text when the number check rejects the draft but verified tool data exists (shown with the table). */
+  tableOnlyMessage: string;
+  /** Retry instruction naming the unsupported numbers. */
+  retryPrompt(unsupported: string): string;
+  /** Texts of the loop that would otherwise be Persian. */
+  noAnswerMessage: string;
+  incompleteMessage: string;
+  /** Routing options of the model call (for example EU-resident providers only). */
+  llmOptions?: CompleteOptions;
+}
+
+/**
  * حلقه فراخوانی ابزار دستیار هوشمند روی داده‌های خود سازمان.
  *
  * مدل فقط ابزارهای فقط‌خواندنی `AssistantToolsService` را می‌بیند؛ هر ابزار
@@ -102,8 +126,10 @@ export class AssistantService {
     request: AuthenticatedRequest,
     dto: AssistantChatDto,
     now: Date = new Date(),
+    profile?: AssistantProfile,
   ): Promise<AssistantChatResponseDto> {
     const startTime = Date.now();
+    const toolset = profile?.tools ?? this.tools;
     const tenantId = requireTenantId(request);
     await this.rateLimiter.consume(tenantId);
 
@@ -115,7 +141,7 @@ export class AssistantService {
     const questionHash = createHash('sha256').update(sanitizedUserMessage).digest('hex');
 
     const messages: LlmMessage[] = [
-      { role: 'system', content: buildSystemPrompt(now) },
+      { role: 'system', content: profile?.systemPrompt ?? buildSystemPrompt(now) },
       ...(dto.history ?? []).slice(-ASSISTANT_MAX_HISTORY).map(
         (entry): LlmMessage => ({
           role: entry.role === 'assistant' ? 'assistant' : 'user',
@@ -149,11 +175,12 @@ export class AssistantService {
         const allowTools =
           round < ASSISTANT_MAX_ROUNDS - 1 && used.length < ASSISTANT_MAX_TOOL_CALLS;
 
-        const turn = await this.llm.complete(
+        const turn = await this.complete(
           messages,
-          this.tools.definitions(),
+          toolset.definitions(),
           allowTools ? 'auto' : 'none',
           deadlineAt,
+          profile,
         );
 
         model = turn.model;
@@ -166,7 +193,7 @@ export class AssistantService {
 
         if (turn.toolCalls.length === 0 || !allowTools) {
           const verifiedOutcome = await this.verified({
-            draft: turn.content ?? 'پاسخی دریافت نشد.',
+            draft: turn.content ?? profile?.noAnswerMessage ?? 'پاسخی دریافت نشد.',
             messages,
             evidence,
             userTexts,
@@ -174,6 +201,7 @@ export class AssistantService {
             model,
             now,
             deadlineAt,
+            profile,
           });
 
           await this.recordAudit({
@@ -211,7 +239,7 @@ export class AssistantService {
             content = serializeToolResult({ error: 'سقف فراخوانی ابزار پر شد.' });
             used.push({ name, arguments: args, ok: false, error: 'limit' });
           } else {
-            const outcome = await this.tools.run(request, name, args);
+            const outcome = await toolset.run(request, name, args);
             const error =
               !outcome.ok &&
               outcome.result &&
@@ -231,8 +259,13 @@ export class AssistantService {
     } catch (error) {
       if (error instanceof CustomerDataDegradedException) {
         // تنزل به خروجی قطعی جدول بدون استفاده از LLM
-        const fallbackTable =
-          evidence.length > 0 ? renderVerifiedTable(evidence) : ABSTAIN_MESSAGE_FA;
+        const fallbackTable = profile
+          ? evidence.length > 0
+            ? profile.tableOnlyMessage
+            : profile.abstainMessage
+          : evidence.length > 0
+            ? renderVerifiedTable(evidence)
+            : ABSTAIN_MESSAGE_FA;
 
         await this.recordAudit({
           tenantId,
@@ -260,7 +293,7 @@ export class AssistantService {
     }
 
     const unreachedOutcome: AssistantChatResponseDto = {
-      answer: 'پاسخ کامل در تعداد مراحل مجاز به دست نیامد. پرسش را ساده‌تر کنید.',
+      answer: profile?.incompleteMessage ?? 'پاسخ کامل در تعداد مراحل مجاز به دست نیامد. پرسش را ساده‌تر کنید.',
       toolCalls: used,
       model,
       abstained: false,
@@ -284,6 +317,19 @@ export class AssistantService {
     return unreachedOutcome;
   }
 
+  /** One model turn; the finance profile may restrict the providers (EU tenant). */
+  private complete(
+    messages: LlmMessage[],
+    tools: AssistantToolDefinition[],
+    toolChoice: 'auto' | 'none',
+    deadlineAt: number,
+    profile?: AssistantProfile,
+  ) {
+    return profile?.llmOptions
+      ? this.llm.complete(messages, tools, toolChoice, deadlineAt, profile.llmOptions)
+      : this.llm.complete(messages, tools, toolChoice, deadlineAt);
+  }
+
   /**
    * اعتبارسنجی عددی پاسخ: هر عدد باید در شواهد مستند ابزارها موجود باشد.
    * در صورت مغایرت، یک بار تصحیح خواسته می‌شود؛ در صورت تکرار مغایرت، پاسخ متنی
@@ -298,6 +344,7 @@ export class AssistantService {
     model: string | null;
     now: Date;
     deadlineAt: number;
+    profile?: AssistantProfile;
   }): Promise<AssistantChatResponseDto> {
     const check = (answer: string) =>
       enforceNumericEvidence({
@@ -316,15 +363,18 @@ export class AssistantService {
         { role: 'assistant', content: answer },
         {
           role: 'user',
-          content: `These numbers have no evidence in the tool results of this turn: ${bad}. Rewrite the answer in Persian using ONLY numbers copied exactly from tool results, or say you are not certain. Do not compute new numbers.`,
+          content:
+            input.profile?.retryPrompt(bad) ??
+            `These numbers have no evidence in the tool results of this turn: ${bad}. Rewrite the answer in Persian using ONLY numbers copied exactly from tool results, or say you are not certain. Do not compute new numbers.`,
         },
       );
       try {
-        const retry = await this.llm.complete(
+        const retry = await this.complete(
           input.messages,
-          this.tools.definitions(),
+          (input.profile?.tools ?? this.tools).definitions(),
           'none',
           input.deadlineAt,
+          input.profile,
         );
         model = retry.model;
         if (retry.content?.trim()) {
@@ -337,9 +387,13 @@ export class AssistantService {
     }
 
     const finalAnswer = outcome.abstained
-      ? input.evidence.length > 0
-        ? renderVerifiedTable(input.evidence)
-        : ABSTAIN_MESSAGE_FA
+      ? input.profile
+        ? input.evidence.length > 0
+          ? input.profile.tableOnlyMessage
+          : input.profile.abstainMessage
+        : input.evidence.length > 0
+          ? renderVerifiedTable(input.evidence)
+          : ABSTAIN_MESSAGE_FA
       : answer;
 
     return {

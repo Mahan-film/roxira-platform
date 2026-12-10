@@ -69,6 +69,8 @@ export interface InvoicePostingMeta {
     moved: 'IN' | 'OUT';
     warehouseId: number | null;
   }>;
+  /** Optional fund/cash/bank account code chosen by the user on PATCH invoicing/:id/pay. */
+  paymentFundAccountCode?: string;
   /**
    * مبالغ علامت‌دار سند (ریال × ۱۰۰، رشتهٔ عدد صحیح): مطالبه/بدهی، مالیات، خالص کالا و تغییر ارزش موجودی؛ ابطال
    * دقیقاً قرینهٔ همین مقادیر را ثبت می‌کند.
@@ -150,6 +152,11 @@ export class InvoiceEntity {
   @Index()
   @Column({ type: 'int', name: 'customer_id', nullable: true })
   customerId: number | null;
+
+  /** پیوند اختیاری به کاربر/مسئول فروش در همان مستأجر (#440). */
+  @Index()
+  @Column({ type: 'uuid', name: 'salesperson_id', nullable: true })
+  salespersonId?: string | null;
 
   @Column({ type: 'jsonb' })
   sellerInfo: InvoicePartyInfo;

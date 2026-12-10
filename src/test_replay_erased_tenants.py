@@ -23,6 +23,24 @@ from scripts.ops.replay_erased_tenants import (
     validate_ledger_path,
     validate_tenant_id,
 )
+from output_apps.generated_modules.smartjudge.security.vector_tenant_wrapper import (
+    TenantCancellationRegistry,
+)
+
+_REPO_CANCELLATION_FILE = Path(__file__).resolve().parents[1] / "data" / "tenant_cancellations.json"
+
+
+@pytest.fixture(autouse=True)
+def isolated_cancellation_registry(tmp_path):
+    """Persist cancellations to a per-test temp file, never into the repo's ./data folder."""
+    existed_before = _REPO_CANCELLATION_FILE.exists()
+    TenantCancellationRegistry.set_storage_path(tmp_path / "tenant_cancellations.json")
+    TenantCancellationRegistry.clear()
+    yield
+    TenantCancellationRegistry.clear()
+    TenantCancellationRegistry.set_storage_path(None)
+    if not existed_before:
+        assert not _REPO_CANCELLATION_FILE.exists(), "test wrote tenant_cancellations.json into repo data/"
 
 
 def test_validate_tenant_id():

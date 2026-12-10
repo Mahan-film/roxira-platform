@@ -148,7 +148,12 @@ URGENT_COOLDOWN_S = 3600          # one Telegram message per problem per hour
 URGENT_DOWN_S = 15 * 60           # a site down this long in a row is urgent
 DIGEST_MIN_GAP_S = 6 * 3600       # never send two digests closer than this (unless --force)
 TEHRAN = timezone(timedelta(hours=3, minutes=30))  # no DST since 2022
-_URGENT_KEY = re.compile(r"^(site:|judge-health$)")
+# `chat` is the real Smart Judge answer probe (synthetic_check.check_chat). It was missing here,
+# so a 15 h chat outage on 2026-11-24 only reached the 12 h email digest.
+# `chat_p95` (slowness) stays digest-only.
+_URGENT_KEY = re.compile(r"^(site:|judge-health$|chat$|box-heartbeat$)")
+# Checks that enforce their own elapsed-time window (e.g. >30m heartbeat age) notify immediately on FAIL.
+_IMMEDIATE_URGENT_KEYS = frozenset({"box-heartbeat"})
 _DOWN_MIN = re.compile(r"\(down (\d+) min\)")
 
 SCHEMA = """
@@ -203,6 +208,7 @@ def enqueue_alerts(alerts, source, now=None, db=None, http=None) -> int:
     empty list, so a site that stays down is noticed. Returns the number of urgent messages sent.
     """
     now = now or time.time()
+    recovered_urgent = []
     try:
         con = _db(db)
         with con:
@@ -218,6 +224,8 @@ def enqueue_alerts(alerts, source, now=None, db=None, http=None) -> int:
                     down = int(m.group(1)) * 60 if m else (now - row[0] if row else 0)
                     con.execute("INSERT INTO events(ts,source,key,kind,severity,text,down_s) VALUES(?,?,?,?,?,?,?)",
                                 (now, source, key, "RECOVERED", "ALERT", light_scrub(detail), down))
+                    if row is not None and key in _IMMEDIATE_URGENT_KEYS:
+                        recovered_urgent.append((key, detail))
                     con.execute("DELETE FROM open_failures WHERE key=?", (key,))
                 else:  # STILL FAILING: refresh the detail only, no event, no mail
                     con.execute("UPDATE open_failures SET detail=? WHERE key=?", (light_scrub(detail), key))
@@ -226,8 +234,12 @@ def enqueue_alerts(alerts, source, now=None, db=None, http=None) -> int:
     except Exception:
         return 0
     sent = 0
+    for key, detail in recovered_urgent:
+        if send(f"RECOVERED {key}: {detail}", http=http):
+            sent += 1
     for key, since, detail in rows:
-        if _URGENT_KEY.match(key) and now - since >= URGENT_DOWN_S:
+        min_down = 0 if key in _IMMEDIATE_URGENT_KEYS else URGENT_DOWN_S
+        if _URGENT_KEY.match(key) and now - since >= min_down:
             if urgent(f"down:{key}", f"{key} is down for {int((now - since) // 60)} min: {detail}",
                       now=now, db=db, http=http):
                 sent += 1

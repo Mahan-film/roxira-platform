@@ -28,7 +28,9 @@
       "purpose": "generic UI building blocks only. Every country pack (de, xx, my, ir, payment_rails) is tax rules, B1 core, hub-only (owner decision 2026-11-23).",
       "scopes": [
         "output_apps/enterprise_hub/frontend/src/components/ui/",
-        "output_apps/enterprise_hub/frontend/src/components/layout/"
+        "output_apps/enterprise_hub/frontend/src/components/layout/",
+        "output_apps/enterprise_hub/frontend/src/components/brand/",
+        "output_apps/enterprise_hub/frontend/src/components/landing/"
       ]
     },
     "L7": {
@@ -44,7 +46,8 @@
         "docs/ops/LINUX_CI_BOX.md",
         "docs/ops/BUILDER_EGRESS.md",
         "docs/eval/",
-        "e2e/"
+        "e2e/",
+        "output_apps/enterprise_hub/frontend/e2e/"
       ]
     }
   },

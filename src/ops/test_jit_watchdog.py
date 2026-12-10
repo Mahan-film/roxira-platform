@@ -63,6 +63,88 @@ class FakeClock:
         self.t += s
 
 
+# A runner that takes a job at once and then runs for a minute.
+BUSY_JOB = "import time; print('2026-11-30 04:04:43Z: Running job: Semgrep', flush=True); time.sleep(60)"
+
+
+class SlowFakeClock(FakeClock):
+    """Fake wall clock that jumps far per poll but also yields real time to the child."""
+
+    def __init__(self, step):
+        super().__init__()
+        self.step = step
+
+    def sleep(self, s):
+        import time as _t
+        _t.sleep(0.01)
+        self.t += self.step
+
+
+def test_marker_is_the_runner_job_start_line(wd):
+    # actions/runner prints "<UTC time>: Running job: <job name>" when it takes a job.
+    assert wd.JOB_START_MARKER == b"Running job:"
+
+
+def test_idle_runner_is_never_killed(wd, tmp_path):
+    # #965: the old watchdog counted idle time; a runner idle for 1100 s got 11 s for its job.
+    c = SlowFakeClock(step=1000.0)  # every poll = 1000 s of fake idle time
+    out = (tmp_path / "out").open("wb")
+    code = "import time; print('Listening for Jobs', flush=True); time.sleep(0.5)"
+    rc = wd.run([sys.executable, "-c", code], 5, poll=1.0, clock=c, sleep=c.sleep,
+                out_fd=out.fileno(), err_fd=out.fileno())
+    out.close()
+    assert rc == 0
+    assert c.t >= 5000  # far past the cap, still not killed
+    assert (tmp_path / "out").read_bytes() == b"Listening for Jobs\n"
+
+
+def test_clock_starts_at_job_start_not_process_start(wd, tmp_path):
+    # Idle long before the job, then a short job: must finish normally.
+    c = SlowFakeClock(step=0.0)
+    out = (tmp_path / "out").open("wb")
+    code = ("import time; print('Listening for Jobs', flush=True); time.sleep(0.3); "
+            "print('Running job: Semgrep', flush=True); time.sleep(0.3)")
+    c.t = 10_000.0  # process "started" long ago in fake time
+    rc = wd.run([sys.executable, "-c", code], 60, poll=0.05, clock=c, sleep=c.sleep,
+                out_fd=out.fileno(), err_fd=out.fileno())
+    out.close()
+    assert rc == 0
+
+
+def test_marker_on_stderr_also_arms(wd, tmp_path):
+    c = FakeClock()
+    out = (tmp_path / "out").open("wb")
+    code = "import sys,time; sys.stderr.write('Running job: x\\n'); sys.stderr.flush(); time.sleep(60)"
+    rc = wd.run([sys.executable, "-c", code], 5, grace=2, poll=1.0, clock=c,
+                sleep=lambda s: (__import__("time").sleep(0.01), setattr(c, "t", c.t + s)),
+                out_fd=out.fileno(), err_fd=out.fileno())
+    out.close()
+    assert rc == 124
+
+
+def test_pump_passes_bytes_through_and_finds_split_marker(wd, tmp_path):
+    import os
+    r, w = os.pipe()
+    dst = (tmp_path / "dst").open("wb")
+    job = wd.JobClock(lambda: 42.0)
+    payload = [b"\x00\xffbinary Running", b" jo", b"b: Semgrep\nrest\n"]
+    for part in payload:
+        os.write(w, part)
+    os.close(w)
+    wd.pump(r, dst.fileno(), job, chunk=4)  # tiny reads split the marker
+    dst.close()
+    assert (tmp_path / "dst").read_bytes() == b"".join(payload)
+    assert job.started == 42.0
+
+
+def test_job_clock_arms_once(wd):
+    t = iter([1.0, 2.0])
+    job = wd.JobClock(lambda: next(t))
+    assert job.mark() is True
+    assert job.mark() is False  # later output never extends the cap
+    assert job.started == 1.0
+
+
 def test_run_fast_job_returns_its_exit_code(wd):
     assert wd.run([sys.executable, "-c", "raise SystemExit(3)"], 100, poll=0.01) == 3
 
@@ -71,7 +153,7 @@ def test_run_kills_job_over_wall_time(wd, tmp_path):
     c = FakeClock()
     marker = tmp_path / "killed"
     rc = wd.run(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
+        [sys.executable, "-c", BUSY_JOB],
         5,
         on_timeout=f"{sys.executable} -c \"open(r'{marker}','w').write('x')\"",
         grace=2,
@@ -85,7 +167,8 @@ def test_run_kills_job_over_wall_time(wd, tmp_path):
 
 def test_run_sigkills_a_job_that_ignores_sigterm(wd):
     c = FakeClock()
-    code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    code = ("import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('2026-11-30 04:04:43Z: Running job: x', flush=True); time.sleep(60)")
     import time as _t
     t0 = _t.time()
     # real sleep for the 0.2 s grace polling; fake clock only advances the wall time

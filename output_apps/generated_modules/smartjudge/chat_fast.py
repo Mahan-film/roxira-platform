@@ -172,8 +172,26 @@ def context_lines(rows: Any, *, top_k: int = 4, summary_chars: int = 500) -> str
     lines = []
     for row in list(rows or [])[:top_k]:
         if isinstance(row, dict):
-            lines.append(f"- {row.get('title')}: {_short(row.get('summary'), summary_chars)}")
+            lines.append(f"- {citation_label(row)}: {_short(row.get('summary'), summary_chars)}")
     return "\n".join(lines)
+
+
+def citation_label(row: dict) -> str:
+    """Label the model can cite: the row title, completed with law name and article number when
+    the title lacks them (e.g. a generic «سند حقوقی N» title). Tolerant of missing keys."""
+    title = str(row.get("title") or "").strip()
+    law = str(row.get("law_name") or "").strip()
+    art = str(row.get("article_no") or row.get("article") or "").strip()
+    if not law and not art:
+        return title
+    extra = []
+    if law and law not in title:
+        extra.append(law)
+    if art and art not in title:
+        extra.append(f"ماده {art}")
+    if not extra:
+        return title
+    return (title + " (" + "، ".join(extra) + ")") if title else "، ".join(extra)
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +233,7 @@ class StreamOutcome:
     model: Optional[str] = None
     ttft_ms: Optional[int] = None
     interrupted: bool = False
+    finish_reason: Optional[str] = None
     failures: list = field(default_factory=list)  # [(model, http_status|None, kind)]
     attempts: list = field(default_factory=list)  # [(model, "ok"|"timeout"|"empty"|"error:<Type>")]
 
