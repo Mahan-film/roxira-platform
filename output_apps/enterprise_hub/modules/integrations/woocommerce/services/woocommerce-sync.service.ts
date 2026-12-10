@@ -265,8 +265,8 @@ export class WooCommerceSyncService {
       throw new BadRequestException(`Missing valid IRR FX rate for currency ${orderCurrency}`);
     }
 
-    const fromUnitsScaled = parseScaled(this.currencyService.unitsPerUsd(orderCurrency), 6);
-    const toUnitsScaled = parseScaled(this.currencyService.unitsPerUsd(BASE_CURRENCY), 6);
+    const fromUnitsScaled = parseScaled(String(this.currencyService.unitsPerUsd(orderCurrency)), 6);
+    const toUnitsScaled = parseScaled(String(this.currencyService.unitsPerUsd(BASE_CURRENCY)), 6);
     if (fromUnitsScaled <= 0n || toUnitsScaled <= 0n) {
       throw new BadRequestException(`Invalid FX units for currency ${orderCurrency}`);
     }
@@ -397,6 +397,8 @@ export class WooCommerceSyncService {
           ? EInvoiceType.WITH_BUYER
           : EInvoiceType.WITHOUT_BUYER;
 
+        // InvoicingRepository.create expects CreateInvoiceDto major-unit JSON amounts (number when exact,
+        // decimal string above 2^51 minor units via fromMinor(), never raw floats).
         const invoice = await this.invoicingRepo.create(
           tenantId,
           {
