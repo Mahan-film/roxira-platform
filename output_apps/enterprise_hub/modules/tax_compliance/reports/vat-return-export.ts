@@ -22,6 +22,15 @@ export function vatReturnTable(r: VatReturn): ReportTable {
     rows: [
       row(`فروش (${r.output.invoiceCount} صورتحساب)`, m(r.output.taxableBase), m(r.output.vat)),
       row(`خرید (${r.input.documentCount} سند)`, m(r.input.taxableBase), m(r.input.vat)),
+      ...(r.manualPurchaseDecrease?.applied
+        ? [
+            row(
+              'تعدیل دستی کاهش خرید (فقط پیش از استقرار / خارج از سامانه — R45)',
+              -m(r.manualPurchaseDecrease.base),
+              -m(r.manualPurchaseDecrease.vat),
+            ),
+          ]
+        : []),
       row('عوارض (unclear)', null, m(r.levies.amount)),
       row('خالص مالیات فصل (فروش منهای خرید)', null, m(r.netVat), true),
       row('اعتبار منتقل‌شده از فصل قبل', null, m(r.carriedCreditIn)),
