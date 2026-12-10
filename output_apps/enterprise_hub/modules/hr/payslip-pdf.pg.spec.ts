@@ -82,23 +82,25 @@ function extractPdfText(pdf: Buffer): string {
   const parseCmap = (cmapText: string): Map<string, string> => {
     const map = new Map<string, string>();
     for (const block of cmapText.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
-      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
-        map.set(p[1].toUpperCase(), decodeUtf16Hex(p[2]));
+      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f\s]+)>/g)) {
+        map.set(p[1].toUpperCase(), decodeUtf16Hex(p[2].replace(/\s+/g, '')));
       }
     }
     for (const block of cmapText.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
-      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(\[[^\]]*\]|<[0-9A-Fa-f]+>)/g)) {
+      for (const p of block[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(\[[^\]]*\]|<[0-9A-Fa-f\s]+>)/g)) {
         const lo = parseInt(p[1], 16);
         const hi = parseInt(p[2], 16);
         const width = p[1].length;
         const key = (n: number): string => n.toString(16).toUpperCase().padStart(width, '0');
         if (p[3].startsWith('[')) {
-          const targets = [...p[3].matchAll(/<([0-9A-Fa-f]+)>/g)].map((t) => t[1]);
+          const targets = [...p[3].matchAll(/<([0-9A-Fa-f\s]+)>/g)].map((t) =>
+            t[1].replace(/\s+/g, ''),
+          );
           for (let n = lo; n <= hi && n - lo < targets.length; n += 1) {
             map.set(key(n), decodeUtf16Hex(targets[n - lo]));
           }
         } else {
-          const base = parseInt(p[3].slice(1, -1), 16);
+          const base = parseInt(p[3].slice(1, -1).trim(), 16);
           for (let n = lo; n <= hi; n += 1) map.set(key(n), String.fromCharCode(base + n - lo));
         }
       }
