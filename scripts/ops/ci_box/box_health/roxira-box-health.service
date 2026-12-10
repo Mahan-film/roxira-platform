@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish one-line CI_BOX_HEALTH repo variable (B5, #1555)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HTTPS_PROXY=http://127.0.0.1:10809 HTTP_PROXY=http://127.0.0.1:10809 NO_PROXY=localhost,127.0.0.1
+ExecStart=/usr/bin/python3 %h/.local/share/roxira-box-health/bin/box_health.py publish
+TimeoutStartSec=90
+Nice=15
+NoNewPrivileges=true

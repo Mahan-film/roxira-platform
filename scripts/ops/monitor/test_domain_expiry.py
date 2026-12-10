@@ -70,6 +70,7 @@ def test_run_adds_paths_and_domain_checks(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sc, "chat_due", lambda *a: False)
     verdicts = {"ghazihoushmand.ir": (False, "registration expires soon"), "roxira.net": None}
     monkeypatch.setattr(sc.domain_expiry, "check_domain_expiry", lambda d, w: verdicts[d])
+    monkeypatch.setattr(sc.box_heartbeat, "check_box_heartbeat", lambda *a, **k: None)
     sent = []
     monkeypatch.setattr(sc.mc, "queue_alerts", lambda alerts, src, dry_run=False: sent.extend(alerts))
 
@@ -96,6 +97,7 @@ def test_extra_paths_are_opt_in(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sc, "check_health", lambda b: (True, "200"))
     monkeypatch.setattr(sc, "chat_due", lambda *a: False)
     monkeypatch.setattr(sc, "whois_due", lambda *a: False)
+    monkeypatch.setattr(sc.box_heartbeat, "check_box_heartbeat", lambda *a, **k: None)
     assert sc.main(["--state", str(tmp_path / "s.json")]) == 0
     out = capsys.readouterr().out
     assert "site:roxira.ir:" in out and "roxira.ir/app" not in out

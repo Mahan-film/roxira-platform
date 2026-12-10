@@ -48,14 +48,14 @@ test("banner shows to administrators until completed or dismissed", () => {
   assert.equal(shouldShowBanner({ completed: false, dismissed: false }, false), false);
 });
 
-test("redirect fires only on the first visit of an empty organisation, for an administrator with accounting", () => {
-  const ok = { isAdmin: true, hasAccounting: true, accountCount: 0 };
+// The account count is deliberately not an input: listing accounts seeds the default chart (#1610).
+test("redirect fires only on the first visit of an unfinished organisation, for an administrator with accounting", () => {
+  const ok = { isAdmin: true, hasAccounting: true };
   assert.equal(shouldRedirectToWizard({ completed: false, firstVisit: true }, ok), true);
   assert.equal(shouldRedirectToWizard({ completed: false, firstVisit: false }, ok), false);
   assert.equal(shouldRedirectToWizard({ completed: true, firstVisit: true }, ok), false);
   assert.equal(shouldRedirectToWizard({ completed: false, firstVisit: true }, { ...ok, isAdmin: false }), false);
   assert.equal(shouldRedirectToWizard({ completed: false, firstVisit: true }, { ...ok, hasAccounting: false }), false);
-  assert.equal(shouldRedirectToWizard({ completed: false, firstVisit: true }, { ...ok, accountCount: 3 }), false);
 });
 
 test("digits are normalised and the identifier rules match the server", () => {
