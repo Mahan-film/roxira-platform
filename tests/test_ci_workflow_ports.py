@@ -10,7 +10,10 @@ class CiWorkflowPortsTest(unittest.TestCase):
     def test_ci_yaml_valid_and_dynamic_ports_in_steps(self):
         data = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
         jobs = data["jobs"]
-        for job_name in ("backend", "m1-gate"):
+        service_jobs = [name for name, job in jobs.items() if job.get("services")]
+        self.assertIn("backend", service_jobs)
+        self.assertIn("m1-shards", service_jobs)
+        for job_name in service_jobs:
             job = jobs[job_name]
             job_env = job.get("env", {})
             for k, v in job_env.items():
