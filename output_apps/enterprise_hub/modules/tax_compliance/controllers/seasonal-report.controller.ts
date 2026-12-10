@@ -5,7 +5,7 @@ import { ModuleAccess, RequireAction } from '../../access/decorators';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
 import { requireTenantId } from '../../tenants/tenant-context';
 import { ExportVatReturnDto } from '../dto/export-vat-return.dto';
-import { QuerySeasonalReportDto } from '../dto/query-seasonal-report.dto';
+import { QuerySeasonalReportDto, VatReturnQueryDto } from '../dto/query-seasonal-report.dto';
 import {
   QueryTaxInspectorPackageDto,
   TaxInspectorPackageView,
@@ -79,7 +79,7 @@ export class SeasonalReportController {
     purchaseRows: SeasonalPurchaseRow[];
     notes: string[];
   }> {
-    return this.reports.transactions(this.tenantIdOf(request), query.year, query.quarter);
+    return this.reports.transactions(this.tenantIdOf(request), query.year, query.quarter, query.scope);
   }
 
   @RequireAction(AccessAction.EXPORT)
@@ -91,7 +91,7 @@ export class SeasonalReportController {
     @Req() request: AuthenticatedRequest,
     @Query() query: QuerySeasonalReportDto,
   ): Promise<string> {
-    return this.reports.transactionsCsv(this.tenantIdOf(request), query.year, query.quarter);
+    return this.reports.transactionsCsv(this.tenantIdOf(request), query.year, query.quarter, query.scope);
   }
 
   @RequireAction(AccessAction.EXPORT)
@@ -100,13 +100,29 @@ export class SeasonalReportController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'خروجی CSV فهرست خرید فصلی و مالیات ورودی' })
   purchasesCsv(@Req() request: AuthenticatedRequest, @Query() query: QuerySeasonalReportDto): Promise<string> {
-    return this.reports.purchasesCsv(this.tenantIdOf(request), query.year, query.quarter);
+    return this.reports.purchasesCsv(this.tenantIdOf(request), query.year, query.quarter, query.scope);
+  }
+
+  private manualPurchaseDecreaseFromQuery(query: VatReturnQueryDto) {
+    return {
+      baseAmount: query.manualPurchaseDecreaseBase,
+      vatAmount: query.manualPurchaseDecreaseVat,
+      kind: query.manualPurchaseDecreaseKind,
+      hasTaxId: query.manualPurchaseDecreaseHasTaxId,
+      documentDate: query.manualPurchaseDecreaseDocumentDate,
+      cutoverDate: query.cutoverDate,
+    };
   }
 
   @Get('vat-return')
   @ApiOperation({ summary: 'پیش‌نویس اظهارنامه ارزش افزوده فصل، تطبیق‌شده با دفتر کل' })
-  vatReturn(@Req() request: AuthenticatedRequest, @Query() query: QuerySeasonalReportDto): Promise<VatReturn> {
-    return this.vatReturns.vatReturn(this.tenantIdOf(request), query.year, query.quarter);
+  vatReturn(@Req() request: AuthenticatedRequest, @Query() query: VatReturnQueryDto): Promise<VatReturn> {
+    return this.vatReturns.vatReturn(
+      this.tenantIdOf(request),
+      query.year,
+      query.quarter,
+      this.manualPurchaseDecreaseFromQuery(query),
+    );
   }
 
   @RequireAction(AccessAction.EXPORT)
@@ -117,7 +133,12 @@ export class SeasonalReportController {
     @Query() query: ExportVatReturnDto,
     @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
   ): Promise<StreamableFile> {
-    const report = await this.vatReturns.vatReturn(this.tenantIdOf(request), query.year, query.quarter);
+    const report = await this.vatReturns.vatReturn(
+      this.tenantIdOf(request),
+      query.year,
+      query.quarter,
+      this.manualPurchaseDecreaseFromQuery(query),
+    );
     const file = await renderVatReturn(report, query.format ?? 'xlsx');
     response.setHeader('Content-Type', file.contentType);
     response.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);

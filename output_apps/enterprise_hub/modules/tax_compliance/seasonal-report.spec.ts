@@ -4,6 +4,7 @@ import { jalaliToGregorian } from '../data_import/normaliser/normalise';
 import * as fs from 'fs';
 import * as path from 'path';
 import { InvoiceEntity } from '../invoicing/entities/invoice.entity';
+import { EInvoiceType, InvoiceDirection } from '../invoicing/enums/invoice-kind.enum';
 import { seededRates, seededRows } from '../hr/statutory/__fixtures__/seeded-rates';
 import { InvoicePostingService } from '../invoicing/services/invoice-posting.service';
 import { invoiceRateLines, invoiceRialAmounts } from './reports/invoice-rial-amounts';
@@ -339,5 +340,58 @@ describe('statutory rates', () => {
     const rates = seededRates(1405);
     expect(rates.minDailyWage).toBe(5_541_850);
     expect(rates.housingAllowance).toBe(30_000_000);
+  });
+});
+
+describe('Art. 169 (ttms) off-system scope and CSV neutralisation', () => {
+  it('filters seasonal transactions and purchases to off-system/petty trades when scope=off_system', async () => {
+    const eInvoiceWithBuyer = invoice({
+      id: 's1',
+      taxInvoiceNumber: 'E-100',
+      einvoiceType: EInvoiceType.WITH_BUYER,
+      buyerInfo: { name: 'Corporate Buyer', nationalId: '101' },
+    });
+    const retailOffSystem = invoice({
+      id: 's2',
+      taxInvoiceNumber: 'R-200',
+      einvoiceType: EInvoiceType.RETAIL,
+      buyerInfo: { name: '=HYPERLINK("http://evil")', nationalId: '202' },
+    });
+    const purchaseInv = invoice({
+      id: 'p1',
+      taxInvoiceNumber: 'P-1',
+      direction: InvoiceDirection.PURCHASE,
+      einvoiceType: EInvoiceType.WITH_BUYER,
+      sellerInfo: { name: 'E-Invoice Seller', nationalId: '303' },
+    });
+    const captureDoc = capture({
+      invoiceNumber: 'CAP-9',
+      date: '2026-05-10',
+      sellerName: '@PettySeller',
+      sellerTaxId: '404',
+      items: [{ total: '200.00' }],
+      tax: '20.00',
+    });
+    const stub = repoStub(jest.fn().mockResolvedValue([eInvoiceWithBuyer, retailOffSystem]), {
+      invoices: [purchaseInv],
+      captures: [captureDoc],
+    });
+    const svc = new SeasonalReportService(stub);
+
+    const all = await svc.transactions('tenant-a', 1405, 1, 'all');
+    expect(all.rows.map((r) => r.taxInvoiceNumber)).toEqual(['E-100', 'R-200']);
+    expect(all.purchaseRows.map((r) => r.documentNumber)).toEqual(['P-1', 'CAP-9']);
+
+    const offSystem = await svc.transactions('tenant-a', 1405, 1, 'off_system');
+    expect(offSystem.rows.map((r) => r.taxInvoiceNumber)).toEqual(['R-200']);
+    expect(offSystem.purchaseRows.map((r) => r.documentNumber)).toEqual(['CAP-9']);
+
+    const txCsv = await svc.transactionsCsv('tenant-a', 1405, 1, 'off_system');
+    expect(txCsv).toContain("'=HYPERLINK");
+    expect(txCsv).not.toContain('E-100');
+
+    const purCsv = await svc.purchasesCsv('tenant-a', 1405, 1, 'off_system');
+    expect(purCsv).toContain("'@PettySeller");
+    expect(purCsv).not.toContain('P-1');
   });
 });
