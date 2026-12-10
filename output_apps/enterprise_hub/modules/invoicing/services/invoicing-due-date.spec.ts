@@ -33,3 +33,31 @@ describe('InvoicingService.isInvoiceOverdue (Tehran day)', () => {
     expect(InvoicingService.isInvoiceOverdue(InvoiceStatus.ISSUED, null, now)).toBe(false);
   });
 });
+
+describe('InvoicingService.computeOutstandingMinor', () => {
+  it('returns 0 for PAID and CANCELLED invoices', () => {
+    expect(InvoicingService.computeOutstandingMinor(InvoiceStatus.PAID, '500000.00')).toBe('0');
+    expect(InvoicingService.computeOutstandingMinor(InvoiceStatus.CANCELLED, '500000.00')).toBe('0');
+  });
+
+  it('subtracts recorded partial payments in bigint minor units without precision loss', () => {
+    // 900,000,000,000,000.50 major units = 90000000000000050n minor units (> Number.MAX_SAFE_INTEGER)
+    expect(
+      InvoicingService.computeOutstandingMinor(
+        InvoiceStatus.ISSUED,
+        '900000000000000.50',
+        [{ amount: '100000000000000.25' }],
+      ),
+    ).toBe('80000000000000025');
+  });
+
+  it('clamps negative remaining balance to 0', () => {
+    expect(
+      InvoicingService.computeOutstandingMinor(
+        InvoiceStatus.ISSUED,
+        '100.00',
+        [{ amount: 150 }],
+      ),
+    ).toBe('0');
+  });
+});

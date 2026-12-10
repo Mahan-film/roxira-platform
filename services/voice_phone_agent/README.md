@@ -36,6 +36,17 @@ journalctl -u voice-ai-agent -f -o cat
 - **Legal vocabulary:** `src/legal-terms.ts` holds the STT prompt terms (most important last: per the Whisper docs only
   the end of a long prompt is used) and a small repair for misrecognitions from real calls; every rule has a test. `npm test` runs them.
 
+- **Short phone answers:** the agent speaks at most `PHONE_MAX_SENTENCES` (3) sentences per answer and gives up with the
+  error prompt when Smart Judge sends no sentence within `SMARTJUDGE_FIRST_SENTENCE_MS` (20 s). The server adds the same
+  phone rules (prompt addendum, 160-token budget, fixed fallback when retrieval abstains) for the gateway identity only
+  (`output_apps/generated_modules/smartjudge/phone_voice_policy.py`).
+- **Spoken numbers:** the TTS sidecar turns digits, Jalali dates and article numbers into words for every engine
+  (`persian_spoken_normaliser.py`, a byte-identical copy of the smartjudge one; `SPOKEN_NORMALISE=0` turns it off).
+  `GET /health` on the sidecar shows `spoken_normaliser`, `local_tts_enabled` and `local_engine_ready`.
+- **Line health check (one request of the gateway budget, run by hand, not from a timer):**
+  `npm run build && node dist/phone-check.js ["question"] [--show]` sends a test utterance through the real config and code
+  and prints OK/FAIL words only: gateway identity (VIP tier, no upsell), short plain answer, first-sentence time, sidecar health.
+
 `npm run build && node dist/smoke.js "سؤال"` checks TTS → VAD → STT → Smart Judge → TTS without a call.
 Unit files run as user `phone` from `/srv/data/phone/agent` on roxira-ci; see `deploy/README.md`.
 Measured on 2026-11-13: Groq STT ~0.9 s, edge-tts 1.6–2.8 s per sentence, ~200 MB RSS.

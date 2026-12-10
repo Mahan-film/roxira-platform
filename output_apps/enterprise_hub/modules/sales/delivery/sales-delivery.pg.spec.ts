@@ -255,7 +255,7 @@ describePg('Sales delivery notes on PostgreSQL (non-superuser, real posting engi
       [delivery.journalEntryId],
     );
     expect(entryLines.map((line) => [line.code, Number(line.debit), Number(line.credit)])).toEqual([
-      ['5101', 4000, 0],
+      ['5110', 4000, 0],
       ['1030', 0, 4000],
     ]);
     expect(
@@ -294,7 +294,7 @@ describePg('Sales delivery notes on PostgreSQL (non-superuser, real posting engi
       [delivery.journalEntryId],
     );
     expect(second.map((line) => [line.code, Number(line.debit), Number(line.credit)])).toEqual([
-      ['5101', 7000, 0],
+      ['5110', 7000, 0],
       ['1030', 0, 7000],
     ]);
     const sums = await scoped(
@@ -304,7 +304,7 @@ describePg('Sales delivery notes on PostgreSQL (non-superuser, real posting engi
       [[d1.journalEntryId, delivery.journalEntryId]],
     );
     const byCode = new Map(sums.map((row) => [row.code, [Number(row.debit), Number(row.credit)]]));
-    expect(byCode.get('5101')).toEqual([11000, 0]);
+    expect(byCode.get('5110')).toEqual([11000, 0]);
     expect(byCode.get('1030')).toEqual([0, 11000]);
   });
 

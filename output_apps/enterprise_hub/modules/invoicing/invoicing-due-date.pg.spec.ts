@@ -56,6 +56,10 @@ describePg('Invoice dueDate and outstandingAmount on PostgreSQL (NOSUPERUSER NOB
         generalRate: () => 0.1,
         resolve: () => 0.1,
       } as any,
+      undefined,
+      {
+        isPeriodLocked: async () => false,
+      } as any,
     );
   }, 180_000);
 
@@ -116,5 +120,22 @@ describePg('Invoice dueDate and outstandingAmount on PostgreSQL (NOSUPERUSER NOB
     });
     expect(overdueListB.total).toBe(0);
     expect(overdueListB.data).toEqual([]);
+
+    const paidOverdueA = await service.findAll(TENANT_A, {
+      page: 1,
+      limit: 20,
+      status: InvoiceStatus.PAID,
+      overdue: true,
+    });
+    expect(paidOverdueA.total).toBe(0);
+    expect(paidOverdueA.data).toEqual([]);
+
+    const searchOverdueA = await service.findAll(TENANT_A, {
+      page: 1,
+      limit: 20,
+      search: 'خریدار',
+      overdue: true,
+    });
+    expect(searchOverdueA.data.map((i) => i.id)).toEqual([overdueIssued.id]);
   });
 });

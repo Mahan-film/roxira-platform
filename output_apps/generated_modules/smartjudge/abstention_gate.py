@@ -14,6 +14,7 @@ Implements R6 decisions 1, 3, 4, 5 (docs/strategy/research/R5_R6_R7_GTM_LEGAL_PO
 from __future__ import annotations
 
 import datetime
+import os
 import re
 import zoneinfo
 from dataclasses import dataclass, field
@@ -32,12 +33,65 @@ from output_apps.generated_modules.smartjudge.authority_tiers import (
     resolve_chunk_status,
 )
 
+# Exact-article and keyword-boost rows are trusted by the retrieval layer (see retrieval_boost.is_relevant).
+_TRUSTED_MATCH_LEVELS = frozenset({"QDRANT_EXACT", "KEYWORD_BOOST"})
+
 # Re-use digit translation
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 DEFAULT_RERANK_THRESHOLD = 0.35
+ENV_GATE_OVERLAP_FULL = "SMARTJUDGE_GATE_OVERLAP_FULL"
+DEFAULT_GATE_OVERLAP_FULL = 4.0
 BETA_MAX_HALLUCINATION_RATE = 0.10
 BETA_MIN_ABSTENTION_RECALL = 0.85
+
+
+def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def gate_overlap_full() -> float:
+    """Token overlap that counts as full (1.0) confidence; env ``SMARTJUDGE_GATE_OVERLAP_FULL``."""
+    raw = os.environ.get(ENV_GATE_OVERLAP_FULL, "").strip()
+    try:
+        val = float(raw) if raw else DEFAULT_GATE_OVERLAP_FULL
+    except ValueError:
+        return DEFAULT_GATE_OVERLAP_FULL
+    return val if val > 0 else DEFAULT_GATE_OVERLAP_FULL
+
+
+def chunk_gate_confidence(chunk: Any, overlap_full: Optional[float] = None) -> Optional[float]:
+    """Confidence of one retrieved chunk on a 0-1 scale, or None when it carries no signal.
+
+    ``rerank_score`` (already 0-1) wins. Otherwise ``max(vector_score, min(overlap / N, 1))``:
+    ``score`` on lexical rows is an integer token-overlap count, not a probability, so it must
+    be normalised before it is compared with the 0-1 threshold; a strong cosine
+    (``vector_score``) is not discarded just because a paraphrase shares no tokens.
+    """
+    if not isinstance(chunk, dict):
+        return None
+    rerank = _num(chunk.get("rerank_score"))
+    if rerank is not None:
+        return rerank
+    if str(chunk.get("match_level") or "") in _TRUSTED_MATCH_LEVELS:
+        return 1.0  # exact article / keyword-boost rows match by identity, not by similarity
+    full = overlap_full if overlap_full is not None else gate_overlap_full()
+    vec = _num(chunk.get("vector_score"))
+    overlap = _num(chunk.get("score"))
+    parts: List[float] = []
+    if vec is not None:
+        parts.append(max(0.0, min(vec, 1.0)))
+    if overlap is not None:
+        parts.append(max(0.0, min(overlap / full, 1.0)))
+    return max(parts) if parts else None
+
+
+def top_gate_confidence(chunks: Iterable[Any], overlap_full: Optional[float] = None) -> Optional[float]:
+    """Best chunk confidence (0-1), or None when no chunk carries a score (e.g. SQL-only rows)."""
+    vals = [v for v in (chunk_gate_confidence(c, overlap_full) for c in chunks) if v is not None]
+    return max(vals) if vals else None
 
 
 def norm(text: Any) -> str:
@@ -308,7 +362,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="no_as_of_version",
-                message=f"در تاریخ مبنای درخواستی ({as_of_date}) هیچ نسخهٔ معتبری از قانون مربوطه در پیکره یافت نشد.",
+                message=f"برای تاریخی که فرمودید ({as_of_date}) نسخهٔ معتبری از این قانون در منابع من پیدا نکردم. اگر تاریخ دیگری مدنظرتان است بفرمایید تا دوباره بررسی کنم.",
                 details={"as_of_date": as_of_date, "total_chunks": len(retrieved_chunks)},
             )
         retrieved_chunks = valid_chunks
@@ -318,7 +372,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="low_score",
-            message="مستند قانونی کافی و معتبری برای پاسخ به این پرسش در پیکرهٔ قوانین یافت نشد.",
+            message="متأسفانه برای این پرسش در منابع قانونی‌ام مستند کافی و معتبری پیدا نکردم و نمی‌خواهم حدسی جواب بدهم. اگر جزئیات بیشتری بدهید (مثلاً موضوع دقیق، نوع قرارداد یا مرجع مربوط) دوباره جست‌وجو می‌کنم؛ در موارد مهم هم بهتر است با یک وکیل مشورت کنید.",
             details={"rerank_score": rerank_score, "chunks_count": 0},
         )
 
@@ -326,7 +380,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="low_score",
-            message=f"ضریب اطمینان بازیابی ({rerank_score:.2f}) پایین‌تر از آستانهٔ مجاز ({rerank_threshold:.2f}) است.",
+            message="منبع قانونی‌ای که پیدا کردم آن‌قدر به پرسش شما نزدیک نیست که با اطمینان جواب بدهم؛ مطلب پایین‌تر از آستانهٔ اطمینان من است. اگر کمی دقیق‌تر توضیح بدهید که ماجرا چیست، دوباره بررسی می‌کنم.",
             details={"rerank_score": rerank_score, "threshold": rerank_threshold},
         )
 
@@ -335,7 +389,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="version_conflict",
-            message="نسخه‌های متعارض و اصلاح‌شده از این ماده قانونی در اسناد یافت شد و بدون تعیین تاریخ مبنا (as-of) امکان پاسخ قطعی وجود ندارد.",
+            message="این ماده قانونی در طول زمان چند بار اصلاح شده و نسخه‌های متعارضی از آن هست؛ بدون اینکه بدانم به کدام تاریخ مبنا می‌خواهید جواب بدهم، نمی‌توانم پاسخ قطعی بدهم. بفرمایید ماجرا مربوط به چه تاریخی است تا نسخهٔ درست را بررسی کنم.",
             details={"as_of_date": as_of_date},
         )
 
@@ -344,7 +398,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="out_of_scope",
-            message="این پرسش خارج از پیکرهٔ موضوعی قوانین و صلاحیت حقوقی سامانه هوشمند است.",
+            message="این پرسش از حوزه‌ای است که من در آن منبع و تخصصی ندارم (خارج از پیکرهٔ قوانینی که با آن کار می‌کنم). اگر پرسش حقوقی یا پرونده‌ای دارید، با کمال میل کمک می‌کنم.",
             details={"query": query},
         )
 
@@ -353,7 +407,7 @@ def evaluate_abstention_gate(
         return AbstentionDecision(
             should_abstain=True,
             reason="false_premise",
-            message="فرضیهٔ مطرح‌شده در پرسش با مفاد قوانین موضوعه و متون استنادی مغایرت دارد.",
+            message="طبق منابعی که پیدا کردم، فرضی که در پرسش آمده با متن قانون جور درنمی‌آید (فرضیه با مفاد قانون مغایرت دارد). اگر منبع یا ماده‌ای مدنظرتان است بفرمایید تا با هم دقیق‌تر بررسی کنیم.",
             details={"query": query},
         )
 
@@ -363,7 +417,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="repealed_only",
-                message="تمامی مستندات بازیابی‌شده منسوخ یا ملغی شده‌اند و قانون لازم‌الاجرای معتبری یافت نشد.",
+                message="همهٔ منابعی که برای این موضوع پیدا کردم منسوخ یا ملغی شده‌اند و قانون جاری معتبری نیافتم. برای اطمینان بهتر است وضعیت فعلی این موضوع را از یک وکیل بپرسید.",
                 details={"chunks_count": len(retrieved_chunks)},
             )
 
@@ -403,7 +457,7 @@ def evaluate_abstention_gate(
             return AbstentionDecision(
                 should_abstain=True,
                 reason="unofficial_only",
-                message="مستند رسمی یا شبه‌رسمی (سطح ۱ یا ۲) برای پاسخ به این پرسش یافت نشد و منابع غیررسمی به تنهایی کافی نیستند.",
+                message="برای این پرسش فقط منابع غیررسمی پیدا کردم و روی آن‌ها به‌تنهایی نمی‌شود جواب قابل‌اتکایی داد. اگر جزئیات بیشتری بدهید دوباره دنبال متن رسمی قانون می‌گردم.",
                 details={"fallback_attempted": fallback_attempted},
             )
 

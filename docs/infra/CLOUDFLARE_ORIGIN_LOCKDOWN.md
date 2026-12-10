@@ -102,7 +102,7 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/                    
 curl -s  -o /dev/null -w '%{http_code}\n' -H 'Host: 91.107.248.99' http://127.0.0.1/     # 000 / empty reply
 curl -sk --resolve roxira.ir:443:127.0.0.1 -o /dev/null -w '%{http_code}\n' https://roxira.ir/        # 200
 for p in /docs /docs/ /docs-json /redoc /openapi.json; do curl -sk --resolve roxira.net:443:127.0.0.1 -o /dev/null -w "$p %{http_code}\n" https://roxira.net$p; done   # all 404
-curl -sI https://roxira.ir/ | grep -i strict-transport      # max-age=15552000; includeSubDomains
+curl -sI https://roxira.ir/ | grep -i strict-transport      # max-age=31536000; includeSubDomains
 ```
 Verify real-IP: `docker logs --tail 20 roxira_nginx_prod` shows visitor IPs, not 172.69.x / 104.x Cloudflare addresses. From outside: `curl -sI https://roxira.ir/api/v1/auth/request-otp -X POST` repeated 20 times returns some 429.
 Verify certbot renewal still works (ACME webroot is served on the real vhosts): `certbot renew --dry-run`.

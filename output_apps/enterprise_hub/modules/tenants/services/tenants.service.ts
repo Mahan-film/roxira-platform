@@ -117,10 +117,13 @@ export class TenantsService {
    * تا برخورد اسلاگ عملاً حذف شود.
    */
   private buildSlug(name: string): string {
-    const base = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    const dashed = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    // Trim leading/trailing dashes with index scans (no backtracking regex).
+    let start = 0;
+    let end = dashed.length;
+    while (start < end && dashed[start] === '-') start += 1;
+    while (end > start && dashed[end - 1] === '-') end -= 1;
+    const base = dashed.slice(start, end);
     const suffix = randomBytes(4).toString('hex').slice(0, SLUG_SUFFIX_LENGTH);
     const prefix = base || 'org';
     const maxPrefixLength = SLUG_MAX_LENGTH - SLUG_SUFFIX_LENGTH - 1;

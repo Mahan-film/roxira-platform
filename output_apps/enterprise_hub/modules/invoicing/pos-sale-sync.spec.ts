@@ -381,18 +381,20 @@ describe('Offline Counter Sales Sync & Conflict Detection (#782 / T93)', () => {
 
     for (const c of cases) {
       const realInvoicing = new InvoicingService(
-        mockInvoicingRepo,
-        {
+      mockInvoicingRepo,
+      {
           getRate: () => 1,
           round: (val: number) => Math.round(val),
         } as any,
-        undefined,
-        undefined,
-        mockTenantsRepo,
-        undefined,
-        undefined,
-        fixtureVatRates(c.vatPercent / 100),
-      );
+      undefined,
+      undefined,
+      mockTenantsRepo,
+      undefined,
+      undefined,
+      fixtureVatRates(c.vatPercent / 100),
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
 
       const clientTotals = computePosCartTotals(
         c.lines.map((l) => ({ quantity: String(l.quantity), unitPrice: String(l.unitPrice) })),
