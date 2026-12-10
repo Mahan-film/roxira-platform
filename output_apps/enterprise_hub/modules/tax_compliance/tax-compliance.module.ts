@@ -53,6 +53,7 @@ import { MoadianCompliancePolicyService } from './services/moadian-compliance-po
 import { TenantPolicyModule } from '../tenants/policy/policy.module';
 import { AccessModule } from '../access/access.module';
 import { CountryPacksModule } from '../country_packs/country-packs.module';
+import { PostingRulesModule } from '../posting_rules/posting-rules.module';
 
 /**
  * ماژول تطبیق سامانه مودیان و امضای الکترونیک صورتحساب‌ها.
@@ -82,6 +83,7 @@ import { CountryPacksModule } from '../country_packs/country-packs.module';
     TenantPolicyModule,
     AccessModule,
     CountryPacksModule,
+    PostingRulesModule,
     BullModule.registerQueue({ name: MOADIAN_QUEUE }),
   ],
   controllers: [TaxComplianceController, MoadianController, SeasonalReportController, LedgerExportController, CorporateTaxController, BusinessTaxController, RentalTaxController, DoctorWithholdingController, KartableReconciliationController],
