@@ -19,12 +19,14 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import {
   listSalesDeliveries,
   listSalesOrders,
   listSalesQuotations,
 } from "@/lib/api/sales-client";
 import { formatJalaliDate } from "@/lib/fa-format";
+import { formatSalesCycleError } from "@/lib/sales-cycle-ui";
 import { cn } from "@/lib/utils";
 
 import { SalesStats } from "@/components/sales/sales-stats";
@@ -141,7 +143,11 @@ export default function SalesCyclePage() {
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : "خطا در بارگذاری اطلاعات چرخه فروش.");
+          if (err instanceof ApiClientError) {
+            setError(formatSalesCycleError(err.statusCode, err.details.join(" | ")));
+          } else {
+            setError(err instanceof Error ? err.message : "خطا در بارگذاری اطلاعات چرخه فروش.");
+          }
         }
       })
       .finally(() => {
@@ -226,6 +232,7 @@ export default function SalesCyclePage() {
               onClick={refresh}
               disabled={loading}
               className="gap-1.5"
+              data-testid="sales-refresh-btn"
             >
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
               تازه‌سازی
@@ -282,7 +289,7 @@ export default function SalesCyclePage() {
               >
                 <ShoppingCart className="size-3.5" />
                 سفارشات فروش
-                <Badge variant="secondary" className="mr-1 text-[10px]">
+                <Badge variant="secondary" className="me-1 text-[10px]">
                   {orders.length}
                 </Badge>
               </button>
@@ -300,7 +307,7 @@ export default function SalesCyclePage() {
               >
                 <FileText className="size-3.5" />
                 پیش‌فاکتورها
-                <Badge variant="secondary" className="mr-1 text-[10px]">
+                <Badge variant="secondary" className="me-1 text-[10px]">
                   {quotations.length}
                 </Badge>
               </button>
@@ -318,7 +325,7 @@ export default function SalesCyclePage() {
               >
                 <Truck className="size-3.5" />
                 حواله‌های تحویل
-                <Badge variant="secondary" className="mr-1 text-[10px]">
+                <Badge variant="secondary" className="me-1 text-[10px]">
                   {deliveries.length}
                 </Badge>
               </button>
@@ -342,12 +349,13 @@ export default function SalesCyclePage() {
             {/* Search box (when not in price-tiers) */}
             {activeTab !== "price-tiers" && (
               <div className="relative w-full max-w-xs">
-                <Search className="absolute right-3 top-2.5 size-4 text-muted-foreground" />
+                <Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" />
                 <Input
                   placeholder="جستجو بر اساس شماره یا طرف‌حساب..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="pr-9 text-xs"
+                  className="ps-9 text-xs"
+                  data-testid="sales-search-input"
                 />
               </div>
             )}
@@ -361,6 +369,7 @@ export default function SalesCyclePage() {
                 <button
                   key={pill.label}
                   type="button"
+                  data-testid={`sales-order-filter-${pill.status ?? "ALL"}`}
                   onClick={() => setOrderStatusFilter(pill.status)}
                   className={cn(
                     "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
@@ -383,6 +392,7 @@ export default function SalesCyclePage() {
                 <button
                   key={pill.label}
                   type="button"
+                  data-testid={`sales-quotation-filter-${pill.status ?? "ALL"}`}
                   onClick={() => setQuotationStatusFilter(pill.status)}
                   className={cn(
                     "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
@@ -402,16 +412,16 @@ export default function SalesCyclePage() {
           {/* TAB 1: ORDERS */}
           {activeTab === "orders" && (
             <div className="overflow-x-auto">
-              <Table>
+              <Table data-testid="sales-orders-table">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="text-right">شماره سفارش</TableHead>
-                    <TableHead className="text-right">کد مشتری / طرف‌حساب</TableHead>
+                    <TableHead className="text-start">شماره سفارش</TableHead>
+                    <TableHead className="text-start">کد مشتری / طرف‌حساب</TableHead>
                     <TableHead className="text-center">انبار</TableHead>
                     <TableHead className="text-center">تاریخ سفارش</TableHead>
                     <TableHead className="text-center">وعده تحویل</TableHead>
                     <TableHead className="text-center">وضعیت</TableHead>
-                    <TableHead className="text-left">مبلغ کل (ریال)</TableHead>
+                    <TableHead className="text-end">مبلغ کل (ریال)</TableHead>
                     <TableHead className="text-center w-24">عملیات</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -423,7 +433,7 @@ export default function SalesCyclePage() {
                       </TableCell>
                     </TableRow>
                   ) : filteredOrders.length === 0 ? (
-                    <TableRow>
+                    <TableRow data-testid="sales-orders-empty">
                       <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
                         سفارش فروشی یافت نشد.
                       </TableCell>
@@ -437,6 +447,7 @@ export default function SalesCyclePage() {
                       return (
                         <TableRow
                           key={o.id}
+                          data-testid={`sales-order-row-${o.id}`}
                           className="cursor-pointer hover:bg-muted/40"
                           onClick={() => setSelectedOrder(o)}
                         >
@@ -456,7 +467,7 @@ export default function SalesCyclePage() {
                               {st.label}
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-left font-bold tabular-nums text-primary">
+                          <TableCell className="text-end font-bold tabular-nums text-primary">
                             {formatSalesMoney(o.totalAmount)}
                           </TableCell>
                           <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
@@ -481,15 +492,15 @@ export default function SalesCyclePage() {
           {/* TAB 2: QUOTATIONS */}
           {activeTab === "quotations" && (
             <div className="overflow-x-auto">
-              <Table>
+              <Table data-testid="sales-quotations-table">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="text-right">شماره پیش‌فاکتور</TableHead>
-                    <TableHead className="text-right">کد مشتری / طرف‌حساب</TableHead>
+                    <TableHead className="text-start">شماره پیش‌فاکتور</TableHead>
+                    <TableHead className="text-start">کد مشتری / طرف‌حساب</TableHead>
                     <TableHead className="text-center">تاریخ</TableHead>
                     <TableHead className="text-center">مهلت اعتبار</TableHead>
                     <TableHead className="text-center">وضعیت</TableHead>
-                    <TableHead className="text-left">مبلغ کل (ریال)</TableHead>
+                    <TableHead className="text-end">مبلغ کل (ریال)</TableHead>
                     <TableHead className="text-center w-24">عملیات</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -501,7 +512,7 @@ export default function SalesCyclePage() {
                       </TableCell>
                     </TableRow>
                   ) : filteredQuotations.length === 0 ? (
-                    <TableRow>
+                    <TableRow data-testid="sales-quotations-empty">
                       <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                         پیش‌فاکتوری یافت نشد.
                       </TableCell>
@@ -515,6 +526,7 @@ export default function SalesCyclePage() {
                       return (
                         <TableRow
                           key={q.id}
+                          data-testid={`sales-quotation-row-${q.id}`}
                           className="cursor-pointer hover:bg-muted/40"
                           onClick={() => setSelectedQuotation(q)}
                         >
@@ -531,7 +543,7 @@ export default function SalesCyclePage() {
                               {st.label}
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-left font-bold tabular-nums text-primary">
+                          <TableCell className="text-end font-bold tabular-nums text-primary">
                             {formatSalesMoney(q.totalAmount)}
                           </TableCell>
                           <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
@@ -556,15 +568,15 @@ export default function SalesCyclePage() {
           {/* TAB 3: DELIVERIES */}
           {activeTab === "deliveries" && (
             <div className="overflow-x-auto">
-              <Table>
+              <Table data-testid="sales-deliveries-table">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="text-right">شماره حواله</TableHead>
+                    <TableHead className="text-start">شماره حواله</TableHead>
                     <TableHead className="text-center">سفارش فروش متناظر</TableHead>
-                    <TableHead className="text-right">کد مشتری</TableHead>
+                    <TableHead className="text-start">کد مشتری</TableHead>
                     <TableHead className="text-center">انبار</TableHead>
                     <TableHead className="text-center">تاریخ تحویل</TableHead>
-                    <TableHead className="text-left">بهای تمام‌شده (ریال)</TableHead>
+                    <TableHead className="text-end">بهای تمام‌شده (ریال)</TableHead>
                     <TableHead className="text-center">سند خروج انبار</TableHead>
                     <TableHead className="text-center">سند مالی</TableHead>
                     <TableHead className="text-center w-24">عملیات</TableHead>
@@ -578,7 +590,7 @@ export default function SalesCyclePage() {
                       </TableCell>
                     </TableRow>
                   ) : filteredDeliveries.length === 0 ? (
-                    <TableRow>
+                    <TableRow data-testid="sales-deliveries-empty">
                       <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
                         حواله تحویلی یافت نشد.
                       </TableCell>
@@ -587,6 +599,7 @@ export default function SalesCyclePage() {
                     filteredDeliveries.map((d) => (
                       <TableRow
                         key={d.id}
+                        data-testid={`sales-delivery-row-${d.id}`}
                         className="cursor-pointer hover:bg-muted/40"
                         onClick={() => setSelectedDelivery(d)}
                       >
@@ -601,7 +614,7 @@ export default function SalesCyclePage() {
                         <TableCell className="text-center text-xs tabular-nums">
                           {d.deliveryDate}
                         </TableCell>
-                        <TableCell className="text-left font-bold tabular-nums text-primary">
+                        <TableCell className="text-end font-bold tabular-nums text-primary">
                           {formatSalesMoney(d.totalCost)}
                         </TableCell>
                         <TableCell className="text-center text-xs text-muted-foreground">
