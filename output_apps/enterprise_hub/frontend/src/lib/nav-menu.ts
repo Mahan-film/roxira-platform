@@ -66,6 +66,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["sales", "order", "quotation", "سفارش", "پیش‌فاکتور", "حواله", "فروش", "سطح قیمت"],
       },
       {
+        href: "/app/sales/returns",
+        label: "برگشت از فروش",
+        icon: "RotateCcw",
+        module: "invoicing",
+        keywords: ["sales return", "برگشت", "مرجوعی", "برگشت کالا", "حواله تحویل"],
+      },
+      {
         href: "/app/invoicing",
         label: "صورتحساب‌ها",
         icon: "ReceiptText",
@@ -106,6 +113,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "Warehouse",
         module: "inventory",
         keywords: ["stock", "warehouse", "کالا", "انبار", "موجودی", "رسید", "خرید", "هزینه"],
+      },
+      {
+        href: "/app/inventory/openings",
+        label: "موجودی اول دوره",
+        icon: "Boxes",
+        module: "inventory",
+        keywords: ["opening stock", "موجودی اول دوره", "موجودی افتتاحیه", "انبارگردانی", "شروع انبار"],
       },
       {
         href: "/app/inventory/production",
@@ -211,6 +225,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "Calendar",
         module: "accounting",
         keywords: ["fiscal", "year", "سال مالی", "دوره مالی", "بستن حساب"],
+      },
+      {
+        href: "/app/accounting/fx-revaluation",
+        label: "تسعیر ارز پایان دوره",
+        icon: "Banknote",
+        module: "accounting",
+        keywords: ["fx", "revaluation", "تسعیر ارز", "حساب ارزی", "سود و زیان ارزی", "مابه‌التفاوت ارز"],
       },
       {
         href: "/app/accounting/recurring-vouchers",
