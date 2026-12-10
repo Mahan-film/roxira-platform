@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { CostingMethod } from './enums/costing-method.enum';
+import { StandardCostMissingError } from './errors/inventory.errors';
 import { FifoBatchEntity } from './entities/fifo-batch.entity';
 import { StockItemEntity } from './entities/stock-item.entity';
 import { InventoryRepository } from './repositories/inventory.repository';
@@ -209,5 +210,31 @@ describe('Inventory Costing Methods (T195: FIFO, AVCO, STANDARD)', () => {
       .filter((b) => b.sku === 'SKU-STD')
       .reduce((sum, b) => sum + b.quantityRemaining * Number(b.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
     expect(ending).toBe(88);
+  });
+
+  it('STANDARD fails closed when standardCost is null or undefined', async () => {
+    const item: StockItemEntity = {
+      id: 4,
+      tenantId: T,
+      sku: 'SKU-STD-NULL',
+      barcode: 'B-STD-NULL',
+      name: 'Item STD Missing',
+      quantity: 0,
+      minQuantity: 0,
+      batchNumber: null,
+      costingMethod: CostingMethod.STANDARD,
+      standardCost: null,
+    };
+    items.set('SKU-STD-NULL', item);
+
+    await expect(
+      repository.persistInbound(T, {
+        sku: 'SKU-STD-NULL',
+        quantity: 5,
+        unitPurchaseCost: 10,
+        warehouseId: 1,
+        batchNumber: 'B1',
+      }),
+    ).rejects.toThrow(StandardCostMissingError);
   });
 });

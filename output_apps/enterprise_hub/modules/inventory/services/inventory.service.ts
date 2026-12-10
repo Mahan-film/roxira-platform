@@ -45,6 +45,7 @@ import { WarehouseEntity } from '../entities/warehouse.entity';
 import { StockMovementType } from '../enums/stock-movement-type.enum';
 import {
   InsufficientStockError,
+  StandardCostMissingError,
   StockItemMissingError,
   WarehouseInactiveError,
   WarehouseMissingError,
@@ -147,10 +148,7 @@ export class InventoryService {
       batchNumber: entity.batchNumber,
       fifoValuation: this.roundMoney(fifoValuation),
       costingMethod: entity.costingMethod ?? CostingMethod.FIFO,
-      standardCost:
-        entity.standardCost !== null && entity.standardCost !== undefined
-          ? fromMinor(fromDb(entity.standardCost))
-          : null,
+      standardCost: entity.standardCost ?? null,
     };
   }
 
@@ -323,7 +321,8 @@ export class InventoryService {
       minQuantity: this.roundQuantity(dto.minQuantity ?? 0),
       batchNumber: dto.batchNumber ?? null,
       costingMethod,
-      standardCost,
+      standardCost:
+        standardCost !== null ? fromMinor(toMinor(standardCost)) : null,
     });
 
     return this.toStockItemResponse(created, 0);
@@ -779,6 +778,9 @@ export class InventoryService {
       throw new BadRequestException(error.message);
     }
     if (error instanceof InsufficientStockError) {
+      throw new BadRequestException(error.message);
+    }
+    if (error instanceof StandardCostMissingError) {
       throw new BadRequestException(error.message);
     }
   }

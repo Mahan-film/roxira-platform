@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
-import { fromDb, fromMinor, Money, parseScaled, toMinor } from '../../accounting/money';
+import { fromMinor, Money, parseScaled, toMinor } from '../../accounting/money';
 import {
   assertValidQuantityScale,
   MONEY_SCALE,
@@ -15,6 +15,7 @@ import { WarehouseEntity } from '../entities/warehouse.entity';
 import { CostingMethod } from '../enums/costing-method.enum';
 import {
   InsufficientStockError,
+  StandardCostMissingError,
   StockItemMissingError,
   WarehouseInactiveError,
   WarehouseMissingError,
@@ -611,9 +612,10 @@ export class InventoryRepository {
         const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
 
         if (item.costingMethod === CostingMethod.STANDARD) {
-          const stdMinor = item.standardCost !== null && item.standardCost !== undefined
-            ? fromDb(item.standardCost)
-            : toMinor(input.unitPurchaseCost);
+          if (item.standardCost === null || item.standardCost === undefined) {
+            throw new StandardCostMissingError(input.sku);
+          }
+          const stdMinor = toMinor(item.standardCost);
           unitCostMinor = stdMinor;
           const inCostMinor = toMinor(input.unitPurchaseCost);
           const inQtyH = BigInt(Math.round(input.quantity * qtyFactorNum));
@@ -634,9 +636,9 @@ export class InventoryRepository {
           let currentQtyH = 0n;
           let currentValueMinor = 0n;
           for (const b of existingBatches) {
-            const bQtyH = BigInt(Math.round(Number(b.quantityRemaining) * qtyFactorNum)); // money-ok: quantity remaining is a count
+            const bQtyH = parseScaled(String(b.quantityRemaining), QUANTITY_SCALE);
             currentQtyH += bQtyH;
-            currentValueMinor += (bQtyH * fromDb(b.unitPurchaseCost)) / qtyFactorBig;
+            currentValueMinor += (bQtyH * toMinor(b.unitPurchaseCost)) / qtyFactorBig;
           }
 
           const newTotalQtyH = currentQtyH + inQtyH;
