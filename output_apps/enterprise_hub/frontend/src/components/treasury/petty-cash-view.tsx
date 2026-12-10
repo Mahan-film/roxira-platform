@@ -165,12 +165,12 @@ export function PettyCashView() {
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setNewFundOpen(true)}>
-            <Plus className="size-4 ml-1.5" />
+          <Button size="sm" data-testid="petty-cash-create-btn" onClick={() => setNewFundOpen(true)}>
+            <Plus className="size-4 ms-1.5" />
             تنخواه جدید
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void reload(selectedId)}>
-            <RefreshCw className="size-4 ml-1.5" />
+          <Button variant="ghost" size="sm" data-testid="petty-cash-refresh-btn" onClick={() => void reload(selectedId)}>
+            <RefreshCw className="size-4 ms-1.5" />
             تازه‌سازی
           </Button>
         </div>
@@ -197,7 +197,7 @@ export function PettyCashView() {
                     key={f.id}
                     type="button"
                     onClick={() => setSelectedId(f.id)}
-                    className={`w-full p-4 text-right transition-colors hover:bg-muted/50 ${
+                    className={`w-full p-4 text-start transition-colors hover:bg-muted/50 ${
                       selectedId === f.id ? "bg-muted font-semibold" : ""
                     }`}
                   >
@@ -289,11 +289,11 @@ export function PettyCashView() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-28 text-right">تاریخ</TableHead>
+                          <TableHead className="w-28 text-start">تاریخ</TableHead>
                           <TableHead className="w-24 text-center">نوع</TableHead>
                           <TableHead className="w-24 text-center">شماره رسید</TableHead>
-                          <TableHead className="text-right">شرح</TableHead>
-                          <TableHead className="w-32 text-left font-mono">مبلغ (ریال)</TableHead>
+                          <TableHead className="text-start">شرح</TableHead>
+                          <TableHead className="w-32 text-end font-mono">مبلغ (ریال)</TableHead>
                           <TableHead className="w-28 text-center">وضعیت</TableHead>
                           <TableHead className="w-20 text-center">عملیات</TableHead>
                         </TableRow>
@@ -314,7 +314,7 @@ export function PettyCashView() {
                               </TableCell>
                               <TableCell className="text-center font-mono text-xs">{tx.receiptNumber || "—"}</TableCell>
                               <TableCell className="text-sm">{tx.description || "—"}</TableCell>
-                              <TableCell className="text-left font-mono font-medium">
+                              <TableCell className="text-end font-mono font-medium">
                                 {formatReportMoney(tx.amount)}
                               </TableCell>
                               <TableCell className="text-center">

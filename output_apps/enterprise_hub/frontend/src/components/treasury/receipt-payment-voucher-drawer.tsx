@@ -37,9 +37,10 @@ export function ReceiptPaymentPrintButton({
       size={size}
       variant={variant}
       className={className}
+      data-testid="voucher-print-btn"
       onClick={() => printReceiptPaymentVoucher(doc, companyName)}
     >
-      <Printer className="size-4 ml-1.5" />
+      <Printer className="size-4 ms-1.5" />
       چاپ رسید
     </Button>
   );
@@ -130,7 +131,7 @@ export function ReceiptPaymentVoucherDrawer({
                 <TableRow>
                   <TableHead className="w-32">روش</TableHead>
                   <TableHead>جزئیات (بانک، پیگیری، چک)</TableHead>
-                  <TableHead className="text-left w-36">مبلغ (ریال)</TableHead>
+                  <TableHead className="text-end w-36">مبلغ (ریال)</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -142,7 +143,7 @@ export function ReceiptPaymentVoucherDrawer({
                     <TableCell className="text-xs text-muted-foreground">
                       {formatMethodDetail(methodLine)}
                     </TableCell>
-                    <TableCell className="text-left tabular-nums">
+                    <TableCell className="text-end tabular-nums">
                       {formatMoneyRial(String(methodLine.amount).split(".")[0] || "0")}
                     </TableCell>
                   </TableRow>
@@ -162,8 +163,8 @@ export function ReceiptPaymentVoucherDrawer({
                   <TableRow>
                     <TableHead>شماره فاکتور</TableHead>
                     <TableHead>تاریخ تخصیص</TableHead>
-                    <TableHead className="text-left">مبلغ تخصیص (ریال)</TableHead>
-                    <TableHead className="text-left">تخفیف / بخشودگی</TableHead>
+                    <TableHead className="text-end">مبلغ تخصیص (ریال)</TableHead>
+                    <TableHead className="text-end">تخفیف / بخشودگی</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -175,10 +176,10 @@ export function ReceiptPaymentVoucherDrawer({
                       <TableCell className="text-xs">
                         {formatJalaliDate(alloc.allocatedDate)}
                       </TableCell>
-                      <TableCell className="text-left tabular-nums">
+                      <TableCell className="text-end tabular-nums">
                         {formatMoneyRial(String(alloc.amount).split(".")[0] || "0")}
                       </TableCell>
-                      <TableCell className="text-left tabular-nums text-xs text-muted-foreground">
+                      <TableCell className="text-end tabular-nums text-xs text-muted-foreground">
                         {alloc.writeoff ? formatMoneyRial(String(alloc.writeoff).split(".")[0] || "0") : "—"}
                       </TableCell>
                     </TableRow>
