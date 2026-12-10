@@ -22,7 +22,7 @@ lane stack `~/.local/state/roxira-lane` (this is `ROXIRA_AGENTS_HOME` of the que
 | 8 | **Agent bridge** | `touch ~/.config/roxira-bridge/STOP` and `systemctl --user disable --now roxira-bridge.timer` | polling of the WAVE comments on the bridge issue and the `claude -p` runs it starts | lane-run, orch, taskq (they do not use the bridge) |
 | 9 | **Builder egress (root)** | `sudo systemctl stop roxira-builder-proxy` | the builder user's only way out: its nft table allows loopback to the proxy only, so with the proxy down it has no network. The nft table stays loaded (fail closed) | the lane user's own network |
 | 10 | **Builder lock off (root, loosens)** | `sudo systemctl stop roxira-builder-nft` | removes table `roxira_builder`. The builder runner refuses to start without that table, so no NEW builder run starts. **Do not use it to "cut" a running builder: it removes that builder's firewall.** Stop the proxy (#9) first | anything already running keeps running, now without the lock |
-| 11 | **Box proxy off (root, big hammer)** | `sudo box-proxy off` | stops `xray`: the tunnel, `gh`, npm, apt, and every box connection that goes through the local proxy | it also **restarts docker** (CI containers die). It does not stop local-only work |
+| 11 | **Box proxy off (root, big hammer)** | `sudo box-proxy off` | stops the active proxy (`roxira-singbox` since proxy v2; `xray` on the legacy backend; the v2-aware wrapper never touches xray while sing-box is active): the tunnel, `gh`, npm, apt, and every box connection that goes through the local proxy | it also **restarts docker** when the drop-in existed (CI containers die). It does not stop local-only work |
 | 12 | **Lane budgets** | see "Budget zero is not a switch" | nothing reliable | n/a |
 
 Order for "stop the lanes now, keep the box alive": #1, #2, #4, then #3. For "I think the key leaked": #5, #3, then #6.
@@ -76,7 +76,7 @@ Order for "stop the lanes now, keep the box alive": #1, #2, #4, then #3. For "I 
 - Unit names (installed by `builder_egress/apply_root.sh`): `roxira-builder-proxy.service`, `roxira-builder-nft.service`
   (oneshot, `ExecStop` deletes table `inet roxira_builder`). The box-wide lock is `roxira-egress.service`; it is a
   security control, not a kill switch: **do not stop it**.
-- Check state without root: `systemctl is-active roxira-builder-proxy roxira-builder-nft roxira-egress xray`.
+- Check state without root: `systemctl is-active roxira-builder-proxy roxira-builder-nft roxira-egress roxira-singbox xray` (or `sudo box-proxy status`).
 - Resume: `sudo systemctl start roxira-builder-proxy roxira-builder-nft`; `sudo box-proxy on`.
 - `box-proxy off` is the only way the box loses all outbound traffic at once; every tool that needs the proxy stops working while it is off.
 

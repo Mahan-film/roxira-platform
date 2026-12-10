@@ -73,10 +73,66 @@ def json_dumps_compact(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
+SSE_PING_INTERVAL_S = 12.0
+
+
 def sse_frame(event: str, data: Any) -> str:
     """One Server-Sent-Events frame. JSON is single-line (ensure_ascii=False keeps Persian compact)."""
     payload = json_dumps_compact(data)
     return f"event: {event}\ndata: {payload}\n\n"
+
+
+def sse_ping_frame() -> str:
+    """SSE keepalive comment frame emitted during silent intervals."""
+    return ": ping\n\n"
+
+
+async def iter_sse_queue_with_keepalive(
+    task: asyncio.Task,
+    q: asyncio.Queue,
+    *,
+    ping_interval_s: float = SSE_PING_INTERVAL_S,
+) -> AsyncIterator[str]:
+    """Yield ``delta`` SSE frames from ``q`` while ``task`` runs, emitting ``: ping`` on silence.
+
+    Reuses the pending ``q.get()`` task across keepalive timeouts so no queued token is lost.
+    """
+    interval = max(0.001, float(ping_interval_s))
+    getter: Optional[asyncio.Task] = None
+    try:
+        while True:
+            if getter is None:
+                getter = asyncio.create_task(q.get())
+            fin, _ = await asyncio.wait(
+                {task, getter},
+                timeout=interval,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not fin:
+                yield sse_ping_frame()
+                continue
+            if getter in fin:
+                piece = getter.result()
+                getter = None
+                yield sse_frame("delta", {"content": piece})
+                continue
+            # ``task`` finished; cancel the pending getter and drain remaining tokens.
+            getter.cancel()
+            try:
+                await getter
+            except asyncio.CancelledError:
+                pass
+            getter = None
+            while not q.empty():
+                yield sse_frame("delta", {"content": q.get_nowait()})
+            break
+    finally:
+        if getter is not None and not getter.done():
+            getter.cancel()
+            try:
+                await getter
+            except asyncio.CancelledError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -116,8 +172,26 @@ def context_lines(rows: Any, *, top_k: int = 4, summary_chars: int = 500) -> str
     lines = []
     for row in list(rows or [])[:top_k]:
         if isinstance(row, dict):
-            lines.append(f"- {row.get('title')}: {_short(row.get('summary'), summary_chars)}")
+            lines.append(f"- {citation_label(row)}: {_short(row.get('summary'), summary_chars)}")
     return "\n".join(lines)
+
+
+def citation_label(row: dict) -> str:
+    """Label the model can cite: the row title, completed with law name and article number when
+    the title lacks them (e.g. a generic «سند حقوقی N» title). Tolerant of missing keys."""
+    title = str(row.get("title") or "").strip()
+    law = str(row.get("law_name") or "").strip()
+    art = str(row.get("article_no") or row.get("article") or "").strip()
+    if not law and not art:
+        return title
+    extra = []
+    if law and law not in title:
+        extra.append(law)
+    if art and art not in title:
+        extra.append(f"ماده {art}")
+    if not extra:
+        return title
+    return (title + " (" + "، ".join(extra) + ")") if title else "، ".join(extra)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +233,7 @@ class StreamOutcome:
     model: Optional[str] = None
     ttft_ms: Optional[int] = None
     interrupted: bool = False
+    finish_reason: Optional[str] = None
     failures: list = field(default_factory=list)  # [(model, http_status|None, kind)]
     attempts: list = field(default_factory=list)  # [(model, "ok"|"timeout"|"empty"|"error:<Type>")]
 

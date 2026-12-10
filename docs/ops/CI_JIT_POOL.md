@@ -34,7 +34,9 @@ ci.yml "Pick runner" (hosted ubuntu-slim) reads CI_RUNNER_MODE + CI_BOX_HEARTBEA
   and are never logged.
 - Launcher code lives root-owned in `/usr/local/lib/roxira-jit`, so a job cannot change it.
 - A busy slot stays "ok" in the heartbeat, so jobs queue on the box instead of spending hosted
-  minutes; a dead launcher or `HOLD` flips the slot to hosted within one tick (auto mode).
+  minutes; a dead launcher, `HOLD`, or a failed reachability probe (10 s `HEAD` via proxy env on
+  pinned `public.ecr.aws` and `ghcr.io` manifests for both slots, plus PyPI and npm for `light`)
+  flips the affected slot to `0` (`hosted` in `auto`/`main` mode) within one tick.
 - `hp` is never a JIT label: the old persistent runner keeps `hp` until it is retired.
 
 ## Install (once)
@@ -84,7 +86,7 @@ but only while no job runs on the box (otherwise it says so; re-run the script w
 
 ## Job wall-time watchdog and image pin
 
-- `jit_watchdog.py` (called by `jit_launcher.sh` for both slots) kills a JIT job that runs longer than the max wall time: light slot runs `docker kill <name>`, docker slot kills the runner's process group (TERM, then KILL after 10 s). Exit code 124 appears in the launcher log as `done <name> (exit 124)`.
+- `jit_watchdog.py` (called by `jit_launcher.sh` for both slots) kills a JIT job that runs longer than the max wall time, counted from the runner's `Running job:` line (job start), never from runner start: idle time waiting for a job does not count (#965, 2026-11-30: 25 idle runners were killed at 1110 s and a late-picked Semgrep job got 11 s). The runner output is passed through unchanged. If the line never appears the runner runs uncapped and exits after its one job. On kill: light slot runs `docker kill <name>`, docker slot kills the runner's process group (TERM, then KILL after 10 s). Exit code 124 appears in the launcher log as `done <name> (exit 124)`.
 - Default 1110 s: the longest real job among the last 20 completed runs (739 s, M1 gate Playwright) + 50%, rounded up. Change it without root: write seconds to `/srv/data/ci-jit/control/max-wall-s` (floor 60 s; read at each job start). `JIT_MAX_WALL_S` in the unit environment also works. If the watchdog file is missing the launcher falls back to `timeout`.
 - Install: the next run of `sudo bash scripts/ops/ci_box/08_root_ci_pool.sh` copies `jit_watchdog.py` (before the launcher) to `/usr/local/lib/roxira-jit`; running launchers re-exec between jobs. Until then the old launcher has no cap.
 - `Dockerfile.light` pins its base by sha256 digest (ubuntu 24.04 index digest). Bump by replacing the digest; `src/ops/test_jit_watchdog.py` checks the format. `10_runner_rootless_docker.sh` pre-pulls `postgres:17` by tag and CI service images use tags via `CI_IMAGE_REGISTRY`; those are not part of the runner image and are not pinned here.
@@ -94,6 +96,28 @@ but only while no job runs on the box (otherwise it says so; re-run the script w
 - **Light slots** (`JIT_LIGHT_SLOTS`, default 3, in `08_root_ci_pool.sh`): one launcher unit per slot (`light`, `light-2`, ...), all claiming from `spool/light` by atomic rename. Each touches `.alive.<instance>`; the controller counts live launchers. Lowering the number disables the extra units once idle.
 - **Pre-mint** (`ahead` per slot in `~/.config/roxira-jit/jit_pool.toml`, 0..4; the example sets 1): the controller keeps `live launchers + ahead` runners registered. A launcher that finishes a job claims the next config at once instead of waiting for the next tick plus container start (35-70 s per job with one slot and no spare). A spooled config is not stale until `spool_max_age_s` (3600 s).
 - Measured before this change (2026-11-23, auto mode, all agent PR CI on the box): 1 light slot ran about 55 jobs/h; 203 light jobs were queued.
+
+## Registry pulls through the local proxy (B1)
+
+The runner's rootless dockerd lives in its own network namespace (rootlesskit, slirp4netns with
+`--disable-host-loopback`), so it cannot reach the host proxy on loopback, and without a proxy it
+pulls direct. `public.ecr.aws` (the box image registry, see `scripts/ci/pick_runner.sh`) is blocked
+direct from this network, so box CI pulls failed (#965, 2026-11-28). Enabling host loopback would
+let CI jobs reach every host-loopback service, so instead a proxy-only relay is used:
+
+- `roxira-docker-proxy-host.service` (user runner): UNIX socket in the runner runtime dir (0600)
+  to the local proxy port.
+- `roxira-docker-proxy-ns.service` (user runner, bound to `docker.service`):
+  `jit_pool/docker_proxy_ns.sh` enters the rootlesskit user + network namespace (no mount
+  namespace) and listens on that netns loopback only, forwarding to the socket.
+- `docker.service.d/roxira-proxy.conf`: `HTTP(S)_PROXY` = the relay, `NO_PROXY=localhost,127.0.0.1,::1`.
+
+Install, owner, one line at a time: `sudo bash scripts/ops/ci_box/12_root_runner_docker_proxy.sh --check`
+(read-only), then `--dry-run`, then without a flag. The apply restarts the runner dockerd (refused
+while a CI job runs; idle light runner containers restart by themselves) and ends with a
+`docker pull` of the box CI images through the daemon. Revert: the same script with `--revert`.
+After it passes, post `runner registry pulls OK` on #965 with the output; `CI_RUNNER_MODE` goes back
+to `main` only after that (main hub).
 
 ## Revert
 

@@ -96,6 +96,9 @@ def payload_to_row(payload: Dict[str, Any], vector_score: Optional[float] = None
         "match_level": MATCH_LEVEL,
         "vector_score": vector_score,
         "source": f"qdrant:{collection() or 'regulations'}",
+        "valid_from": payload.get("valid_from"),
+        "valid_to": payload.get("valid_to"),
+        "status": payload.get("status"),
     }
 
 
@@ -134,6 +137,25 @@ def split_regulations(rows: Optional[Sequence[Any]]) -> tuple:
     for r in rows or []:
         (regs if is_regulation(r) else others).append(r)
     return regs, others
+
+
+def merge_regulations(precedents: Optional[Sequence[Any]], regulations: Optional[Sequence[Any]]) -> List[Any]:
+    """Existing precedents first (unchanged order), regulation rows appended; a regulation whose (doc_id, chunk_index)
+    or (ref, title) is already present is not added twice."""
+    out = list(precedents or [])
+    have = {(r.get("doc_id"), r.get("chunk_index")) for r in out if is_regulation(r)}
+    have_ref = {(r.get("ref"), r.get("title")) for r in out if is_regulation(r)}
+    for r in regulations or []:
+        key = (r.get("doc_id"), r.get("chunk_index"))
+        if key != (None, None) and key in have:
+            continue
+        ref_key = (r.get("ref"), r.get("title"))
+        if ref_key != (None, None) and ref_key in have_ref:
+            continue
+        have.add(key)
+        have_ref.add(ref_key)
+        out.append(r)
+    return out
 
 
 def _short(text: Any, limit: int) -> str:
@@ -182,6 +204,8 @@ async def retrieve_regulations(
     embed: Optional[EmbedFn] = None,
     search: Optional[SearchFn] = None,
     embedder_name: Optional[str] = None,
+    as_of: Optional[str] = None,
+    tz: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Regulation rows for ``query`` (best effort: any failure -> []). OFF unless the flag names a collection."""
     name = collection()
@@ -207,7 +231,26 @@ async def retrieve_regulations(
         if vector is None:
             return []
         payloads = await search(vector, name, max(k * 4, 8))
-        return hits_to_rows(payloads or [], limit=k)
+        rows = hits_to_rows(payloads or [], limit=k)
+        from output_apps.generated_modules.smartjudge import abstention_gate as _ag
+        return _ag.filter_by_as_of(rows, as_of_date=as_of, tz=tz)
     except Exception as exc:  # noqa: BLE001 - regulations are an optional extra, never break the answer
         logger.warning("regulations retrieval failed: %s", exc)
         return []
+
+
+async def latest_regulations(
+    limit: int = 5,
+    coll_name: Optional[str] = None,
+    issuer: Optional[str] = None,
+    as_of: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return latest regulations sorted descending by date/number (cached 10m)."""
+    from output_apps.generated_modules.smartjudge import rulings_retrieval as _rr
+    return await _rr.latest_rulings(
+        limit=limit,
+        sub_collection="regulations",
+        coll_name=coll_name,
+        issuer=issuer,
+        as_of=as_of,
+    )

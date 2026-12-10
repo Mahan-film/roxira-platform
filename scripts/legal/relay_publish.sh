@@ -93,6 +93,35 @@ if [ "${#DST[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# Open relay/* PRs (best effort: if gh is unavailable we just publish and close nothing).
+HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/relay_supersede.py"
+OPEN_PRS="$(cd "$CHECKOUT" && gh pr list --state open --limit 100 --json number,headRefName,files 2>/dev/null || true)"
+
+# If nothing differs from the newest open relay PR (same paths, same blob ids), do not pile on.
+NEWEST="$(printf '%s' "$OPEN_PRS" | python3 "$HELPER" newest 2>/dev/null || true)"
+if [ -n "$NEWEST" ]; then
+  NEWEST_HEAD="$(printf '%s\n' "$NEWEST" | head -n1 | cut -f2)"
+  CMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/relay-cmp.XXXXXX")"
+  : > "$CMPDIR/new.tsv"
+  : > "$CMPDIR/old.tsv"
+  for i in "${!DST[@]}"; do
+    printf '%s\t%s\n' "${DST[$i]}" "$(git -C "$CHECKOUT" hash-object "${SRC[$i]}")" >> "$CMPDIR/new.tsv"
+  done
+  if git -C "$CHECKOUT" fetch --quiet origin "$NEWEST_HEAD" 2>/dev/null; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      b="$(git -C "$CHECKOUT" rev-parse "FETCH_HEAD:${p}" 2>/dev/null || true)"
+      if [ -n "$b" ]; then printf '%s\t%s\n' "$p" "$b" >> "$CMPDIR/old.tsv"; fi
+    done < <(printf '%s\n' "$NEWEST" | tail -n +2)
+    if python3 "$HELPER" skip --new "$CMPDIR/new.tsv" --old "$CMPDIR/old.tsv"; then
+      rm -rf "$CMPDIR"
+      echo "relay: no new relay data (identical to open PR on ${NEWEST_HEAD})"
+      exit 0
+    fi
+  fi
+  rm -rf "$CMPDIR"
+fi
+
 # Everything below happens in a detached worktree of origin/main; the user checkout is only read.
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/relay-publish.XXXXXX")"
 cleanup() {
@@ -125,5 +154,21 @@ COMMIT_MSG="data(legal): relay batch ${DATE} (${N} files)"
 git -C "$TMP" commit --quiet -m "$COMMIT_MSG"
 # Data-only PR reviewed by the hub: skip the local CI pre-push hook (it runs the code test suite).
 SKIP_LOCAL_CI=1 git -C "$TMP" push --quiet -u origin "$BRANCH"
-(cd "$TMP" && gh pr create --base main --head "$BRANCH" --title "$COMMIT_MSG" --body "$BODY")
+# If this fails, set -e stops here and nothing is closed.
+NEW_URL="$(cd "$TMP" && gh pr create --base main --head "$BRANCH" --title "$COMMIT_MSG" --body "$BODY")"
+echo "$NEW_URL"
+
+# The new PR is a superset of older untouched relay PRs: close those (never delete branches).
+NEW_NUM="$(printf '%s\n' "$NEW_URL" | tail -n1 | sed -n 's#.*/pull/\([0-9][0-9]*\)$#\1#p')"
+if [ -n "$NEW_NUM" ]; then
+  PATHS_FILE="$(mktemp "${TMPDIR:-/tmp}/relay-paths.XXXXXX")"
+  printf '%s\n' "${DST[@]}" > "$PATHS_FILE"
+  OLD_NUMS="$(printf '%s' "$OPEN_PRS" | python3 "$HELPER" close --new-number "$NEW_NUM" --new-paths "$PATHS_FILE" 2>/dev/null || true)"
+  rm -f "$PATHS_FILE"
+  for n in $OLD_NUMS; do
+    gh pr close "$n" --comment "Superseded by #${NEW_NUM} (relay_publish.sh)." >/dev/null 2>&1 \
+      && echo "relay: closed superseded PR #${n}" \
+      || echo "relay: WARNING could not close PR #${n}" >&2
+  done
+fi
 echo "relay: done (${N} files, branch ${BRANCH})"

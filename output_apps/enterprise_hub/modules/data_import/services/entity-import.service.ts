@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import * as path from 'path';
@@ -24,6 +25,7 @@ import {
 import { EntityPreviewResponseDto } from '../dto/entity-preview-response.dto';
 import { parseCsv, ParsedCsv } from '../parsers/csv.parser';
 import { parseXlsx } from '../parsers/xlsx.parser';
+import { dbfReader } from '../readers/dbf.reader';
 import {
   DataImportBatchRepository,
   hashImportMapping,
@@ -45,6 +47,11 @@ import { OpenRouterMappingService } from './openrouter-mapping.service';
 import { UploadedFilePayload } from './data-import.service';
 import { UploadStoreService } from './upload-store.service';
 import { DailyImportQuotaService } from './daily-import-quota.service';
+import {
+  alignMappingToHeaders,
+  headerSignature,
+  MappingMemoryService,
+} from './mapping-memory.service';
 
 /** نتیجه ساخت نگاشت یک موجودیت. */
 interface ResolvedMapping {
@@ -72,11 +79,42 @@ export class EntityImportService {
     private readonly uploadStore: UploadStoreService,
     private readonly batchRepository: DataImportBatchRepository,
     private readonly quota: DailyImportQuotaService,
+    @Optional() private readonly mappingMemory?: MappingMemoryService,
   ) {}
 
   /** فهرست موجودیت‌های قابل ورود و فیلدهای آن‌ها. */
   listEntities(): EntityDescriptorDto[] {
     return this.registry.descriptors();
+  }
+
+  /** ساخت قالب خام CSV (با BOM و امن‌سازی فرمول اکسل) برای یک موجودیت. */
+  getBlankTemplate(entityKey: string): {
+    entity: string;
+    labelFa: string;
+    fileName: string;
+    headers: string[];
+    csv: string;
+  } {
+    const adapter = this.registry.get(entityKey);
+    if (!adapter) {
+      throw new NotFoundException(`موجودیت «${entityKey}» پشتیبانی نمی‌شود.`);
+    }
+    const headers = adapter.fields.map((field) => field.labelFa);
+    const csvHeader = headers
+      .map((h) => {
+        const trimmed = h.trimStart();
+        const safe = /^[=+\-@\t\r]/.test(trimmed) ? `'${h}` : h;
+        const escaped = safe.replace(/"/g, '""');
+        return /[",\n\r]/.test(escaped) ? `"${escaped}"` : escaped;
+      })
+      .join(',');
+    return {
+      entity: adapter.key,
+      labelFa: adapter.labelFa,
+      fileName: `${adapter.key}-template.csv`,
+      headers,
+      csv: `\uFEFF${csvHeader}\n`,
+    };
   }
 
   /** پیش‌نمایش فایل با تشخیص خودکار موجودیت (یا موجودیت اجباری). */
@@ -86,7 +124,7 @@ export class EntityImportService {
     forcedEntity?: string,
   ): Promise<EntityPreviewResponseDto> {
     await this.quota.assertWithinQuota(tenantId);
-    const parsed = this.parseFile(file);
+    const parsed = await this.parseFile(file);
     const rowLimit = maxImportRows();
     if (parsed.rows.length > rowLimit) {
       throw new BadRequestException(
@@ -95,18 +133,37 @@ export class EntityImportService {
     }
 
     const sampleRows = parsed.rows.slice(0, MAX_SAMPLE_ROWS);
+    const signature = headerSignature(parsed.headers);
+    const remembered = this.mappingMemory
+      ? await this.mappingMemory.recall(tenantId, signature)
+      : null;
+
+    const recalledEntity =
+      !forcedEntity && remembered && this.registry.get(remembered.entity)
+        ? remembered.entity
+        : forcedEntity;
+
     const { adapter, confidence } = await this.resolveEntity(
       parsed.headers,
       sampleRows,
-      forcedEntity,
+      recalledEntity,
     );
 
-    const { mapping } = await this.resolveMapping(
-      adapter,
-      parsed.headers,
-      sampleRows,
-      confidence < 1,
-    );
+    const matchedRemembered =
+      remembered && remembered.entity === adapter.key ? remembered : null;
+
+    const alignedRemembered = matchedRemembered
+      ? alignMappingToHeaders(parsed.headers, matchedRemembered.mapping)
+      : null;
+
+    const { mapping } = alignedRemembered
+      ? { mapping: this.toConcreteMapping(adapter, alignedRemembered) }
+      : await this.resolveMapping(
+          adapter,
+          parsed.headers,
+          sampleRows,
+          confidence < 1,
+        );
 
     const { records, errors } = this.buildRecords(adapter, {
       headers: parsed.headers,
@@ -131,10 +188,16 @@ export class EntityImportService {
       detectedEntity: adapter.key,
       confidence,
       headers: parsed.headers,
-      mapping: this.toNullableMapping(parsed.headers, mapping),
+      mapping: alignedRemembered ?? this.toNullableMapping(parsed.headers, mapping),
       sampleRows: this.buildSampleRows(parsed.headers, sampleRows),
       rowCount: parsed.rows.length,
       errors: errors.slice(0, MAX_REPORTED_ERRORS),
+      ...(matchedRemembered
+        ? {
+            templateVersion: matchedRemembered.version,
+            ...(matchedRemembered.dateFormat ? { dateFormat: matchedRemembered.dateFormat } : {}),
+          }
+        : {}),
     };
   }
 
@@ -267,6 +330,15 @@ export class EntityImportService {
       if (result.inserted.length > 0) {
         await this.quota.recordImport(tenantId);
       }
+      if (this.mappingMemory) {
+        await this.mappingMemory.remember(
+          tenantId,
+          headerSignature(upload.headers),
+          adapter.key,
+          dto.mapping,
+          dto.dateFormat,
+        );
+      }
 
       return {
         batchId,
@@ -374,7 +446,7 @@ export class EntityImportService {
     return /^\d+$/.test(ownerId) ? Number(ownerId) : ownerId;
   }
 
-  private parseFile(file?: UploadedFilePayload): ParsedCsv {
+  private async parseFile(file?: UploadedFilePayload): Promise<ParsedCsv> {
     if (!file || !file.buffer) {
       throw new BadRequestException('فایلی بارگذاری نشده است.');
     }
@@ -385,7 +457,7 @@ export class EntityImportService {
       ) &&
       !(file.mimetype ?? '').toLowerCase().includes('spreadsheetml')
     ) {
-      throw new BadRequestException('فقط فایل‌های CSV و XLSX پذیرفته می‌شوند.');
+      throw new BadRequestException('فقط فایل‌های CSV، XLSX و DBF پذیرفته می‌شوند.');
     }
 
     const sizeLimit = maxSheetBytes();
@@ -402,6 +474,9 @@ export class EntityImportService {
       if (this.isXlsxFile(file)) {
         return parseXlsx(file.buffer, locateHeader);
       }
+      if (this.isDbfFile(file)) {
+        return await this.parseDbf(file);
+      }
       return parseCsv(file.buffer.toString('utf8'), maxImportRows(), locateHeader);
     } catch (error) {
       throw new BadRequestException(
@@ -416,6 +491,29 @@ export class EntityImportService {
       return true;
     }
     return (file.mimetype ?? '').toLowerCase().includes('spreadsheetml');
+  }
+
+  private isDbfFile(file: UploadedFilePayload): boolean {
+    const extension = path.extname(file.originalname ?? '').toLowerCase();
+    if (extension === '.dbf') {
+      return true;
+    }
+    return dbfReader.detect(file.buffer, file.originalname ?? 'import.dbf') > 0;
+  }
+
+  private async parseDbf(file: UploadedFilePayload): Promise<ParsedCsv> {
+    const pkg = await dbfReader.read(file.buffer, {
+      fileName: file.originalname ?? 'import.dbf',
+      depth: 0,
+    });
+    const table = pkg.tables[0];
+    if (!table) {
+      throw new BadRequestException('فایل DBF هیچ جدول داده‌ای ندارد.');
+    }
+    const headers = table.columns.map((c) => c.name);
+    const records = table.readPage(0, table.rowCount);
+    const rows = records.map((rec) => headers.map((h) => String(rec[h] ?? '')));
+    return { headers, rows };
   }
 
   private async resolveEntity(

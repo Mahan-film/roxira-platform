@@ -2,15 +2,21 @@ import { Module } from '@nestjs/common';
 import { AccessModule } from '../access/access.module';
 import { AccountingModule } from '../accounting/accounting.module';
 import { ChequesModule } from '../cheques/cheques.module';
+import { CurrencyModule } from '../currency/currency.module';
 import { HrModule } from '../hr/hr.module';
 import { TaxComplianceModule } from '../tax_compliance/tax-compliance.module';
 import { McpModule } from '../../mcp/mcp.module';
 import { redisClientProvider } from '../auth/providers/redis.provider';
 import { InventoryModule } from '../inventory/inventory.module';
+import { InvoiceCaptureModule } from '../invoice_capture/invoice-capture.module';
 import { InvoicingModule } from '../invoicing/invoicing.module';
+import { PartiesModule } from '../parties/parties.module';
 import { TenantScope } from '../access/services/tenant-scope';
 import { AssistantController } from './controllers/assistant.controller';
 import { AssistantMemoryController } from './controllers/assistant-memory.controller';
+import { FinanceAssistantController } from './controllers/finance-assistant.controller';
+import { FinanceAssistantService } from './finance/finance-assistant.service';
+import { FinanceToolsService } from './finance/finance-tools.service';
 import { AssistantMemoryRepository } from './memory/assistant-memory.repository';
 import { AssistantMemoryService } from './memory/assistant-memory.service';
 import { AiInteractionRepository } from './repositories/ai-interaction.repository';
@@ -39,8 +45,11 @@ import { AssistantService } from './services/assistant.service';
     ChequesModule,
     HrModule,
     TaxComplianceModule,
+    CurrencyModule,
+    PartiesModule,
+    InvoiceCaptureModule,
   ],
-  controllers: [AssistantController, AssistantMemoryController],
+  controllers: [AssistantController, AssistantMemoryController, FinanceAssistantController],
   providers: [
     AssistantService,
     AssistantMemoryService,
@@ -48,6 +57,8 @@ import { AssistantService } from './services/assistant.service';
     AiInteractionRepository,
     TenantScope,
     AssistantToolsService,
+    FinanceToolsService,
+    FinanceAssistantService,
     AssistantLlmService,
     AssistantMetricsService,
     LedgerMetricSources,

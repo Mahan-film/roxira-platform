@@ -135,20 +135,7 @@ describePg('FX Revaluation on PostgreSQL (NOSUPERUSER NOBYPASSRLS)', () => {
       parentCode: '2010',
       currency: Currency.USD,
     });
-    await accountingService.createAccount(TENANT_A, {
-      code: '4120',
-      name: 'درآمد تسعیر ارز',
-      accountType: AccountType.REVENUE,
-      level: AccountLevel.MOEIN,
-      currency: Currency.IRR,
-    });
-    await accountingService.createAccount(TENANT_A, {
-      code: '5210',
-      name: 'هزینه‌های مالی و تسعیر ارز',
-      accountType: AccountType.EXPENSE,
-      level: AccountLevel.MOEIN,
-      currency: Currency.IRR,
-    });
+    // 4120 (non-operating income) and 5210 (finance cost) come from the default 4-level chart seeded above.
 
     // Opening FX entries: 10,000 USD asset @ 850,000 IRR and 10,000 USD AP @ 800,000 IRR
     await accountingService.createJournalEntry(TENANT_A, {
