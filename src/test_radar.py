@@ -76,8 +76,7 @@ def test_archived_and_fork_are_hold():
 
 
 def test_young_repo_cannot_be_adopt_below_1500_stars(monkeypatch):
-    # "young" is judged against NOW_HINT (wall clock by default); pin it to the test clock.
-    monkeypatch.setattr(radar, "NOW_HINT", [NOW])
+    monkeypatch.setattr(radar, "NOW_HINT", [NOW])  # pin "young" to the fixed test clock
     c = radar.score_candidate(repo(stars=600, created_days=20, commits_90d=40), NOW)
     assert c["verdict"] == "trial"
 

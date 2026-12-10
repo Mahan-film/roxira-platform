@@ -167,11 +167,14 @@ export const EXPORTABLE_REPORTS = [
 ] as const;
 export type ExportableReport = (typeof EXPORTABLE_REPORTS)[number];
 
+export const REPORT_FORMATS = ['xlsx', 'pdf', 'csv', 'md', 'json', 'docx'] as const;
+export type ReportFormat = (typeof REPORT_FORMATS)[number];
+
 export class ExportReportQueryDto extends TrialBalanceQueryDto {
-  @ApiPropertyOptional({ enum: ['xlsx', 'pdf'], default: 'xlsx' })
+  @ApiPropertyOptional({ enum: REPORT_FORMATS, default: 'xlsx' })
   @IsOptional()
-  @IsIn(['xlsx', 'pdf'])
-  format?: 'xlsx' | 'pdf';
+  @IsIn(REPORT_FORMATS)
+  format?: ReportFormat;
 
   @ApiPropertyOptional({ description: 'Ledger and subsidiary reports' })
   @IsOptional()

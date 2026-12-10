@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
 import os
+import re
+from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+def _safe_output_path(target_dir: str, filename: str) -> str:
+    """Resolve ``filename`` inside ``target_dir``; refuse anything that escapes it.
+
+    ``filename`` may embed a task id, so strip every character that is not a plain
+    name character (separators, CR/LF, quotes) before joining.
+    """
+    base = Path(target_dir).resolve()
+    clean = re.sub(r"[^A-Za-z0-9_.\-]", "_", filename).lstrip(".")
+    path = (base / clean).resolve()
+    if not clean or not path.is_relative_to(base):
+        raise ValueError("output path escapes the target directory")
+    return str(path)
+
 
 def generate_enterprise_docx(task_id: str, prompt: str, target_dir: str, metadata: dict, arch_data: dict = None):
     arch = arch_data or metadata.get("arch_data", {})
@@ -77,7 +93,7 @@ def generate_enterprise_docx(task_id: str, prompt: str, target_dir: str, metadat
     for repo in arch.get("recommended_sota_repositories", []):
         p_repo.add_run(f" • مخزن مرجع: {repo}\n")
 
-    docx_path = os.path.join(target_dir, f"{task_id}_Report.docx")
+    docx_path = _safe_output_path(target_dir, f"{task_id}_Report.docx")
     doc.save(docx_path)
     return docx_path
 
@@ -148,7 +164,7 @@ def generate_markdown_report(task_id: str, prompt: str, target_dir: str, metadat
 - `Component.tsx`: کامپوننت رابط کاربری Next.js
 - `{task_id}_Report.docx`: سند رسمی و ویرایش‌پذیر Word
 """
-    md_path = os.path.join(target_dir, "REPORT.md")
+    md_path = _safe_output_path(target_dir, "REPORT.md")
     with open(md_path, "w", encoding="utf-8") as f:
         f.write(md)
     return md_path

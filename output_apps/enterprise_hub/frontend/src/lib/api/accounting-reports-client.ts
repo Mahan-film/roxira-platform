@@ -74,7 +74,7 @@ export const getEquityChanges = (query: ReportQuery, signal?: AbortSignal) =>
   report<EquityChangesReport>("equity-changes", params(query), signal);
 
 /** Downloads a report as a file through the browser. */
-export async function downloadReport(name: string, format: "xlsx" | "pdf", query: Params): Promise<void> {
+export async function downloadReport(name: string, format: "xlsx" | "pdf" | "csv" | "docx" | "md" | "json", query: Params): Promise<void> {
   const blob = await apiDownloadWithParams(`${REPORTS}/export/${name}`, { ...query, format });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
