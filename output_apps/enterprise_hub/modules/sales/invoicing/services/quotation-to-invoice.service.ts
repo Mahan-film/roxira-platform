@@ -231,6 +231,7 @@ export class QuotationToInvoiceService {
             'مبلغ واحد یا تخفیف سطر بیش از حد مجاز برای صدور صورتحساب است.',
           );
         }
+        // fromMinor() returns number when |minor| <= 2^51 (money.ts:94-96); the check above guarantees number.
         const unitPriceVal = fromMinor(unitPriceMinor);
         const discountVal = discountMinor > 0n ? fromMinor(discountMinor) : 0;
         if (typeof unitPriceVal !== 'number' || typeof discountVal !== 'number') {
