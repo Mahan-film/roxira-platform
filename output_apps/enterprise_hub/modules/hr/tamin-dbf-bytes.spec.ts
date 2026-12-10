@@ -2,9 +2,13 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { writeDbf } from './services/dbf-file';
 import {
+  assertDbfV6HeaderFixture,
+  buildInsuranceList,
   DSKKAR_LAYOUT,
   DSKWOR_LAYOUT,
   INSURANCE_LIST_UNVERIFIED,
+  TAMIN_V6_STATUTORY_DSK_RATE,
+  verifyDbfV6HeaderFixture,
 } from './services/insurance-list';
 
 /**
@@ -86,5 +90,63 @@ describe('Tamin DBF bytes', () => {
 describe('uploadReady honesty', () => {
   it('stays false while any spec item is unverified', () => {
     expect(INSURANCE_LIST_UNVERIFIED.length).toBeGreaterThan(0);
+  });
+});
+
+describe('DBF v6 header fixture gate with DSK_RATE=27', () => {
+  it('passes when generated DSKKAR00/DSKWOR00 headers match verified fixture bytes and fails closed on byte mismatch', () => {
+    const sample = buildInsuranceList(
+      { workshopCode: '1234567890', workshopName: 'کارگاه', employerName: 'کارفرما' },
+      1405,
+      1,
+      [
+        {
+          insuranceNumber: '12345678',
+          firstName: 'علی',
+          lastName: 'کریمی',
+          fatherName: 'حسن',
+          nationalId: '0012345679',
+          birthDate: '13700101',
+          gender: 'MALE',
+          jobTitle: 'کارگر',
+          startDate: '',
+          endDate: '',
+          workDays: 30,
+          dailyWage: 100_000,
+          insurableWage: 3_000_000,
+          grossPay: 3_000_000,
+          employeeInsurance: 210_000,
+          employerInsurance: 600_000,
+          unemploymentInsurance: 90_000,
+        },
+      ],
+      TAMIN_V6_STATUTORY_DSK_RATE,
+    );
+
+    const karBuf = Buffer.from(sample.workshopDbf, 'base64');
+    const worBuf = Buffer.from(sample.workersDbf, 'base64');
+    const karHeaderFixture = Buffer.from(karBuf.subarray(0, karBuf.readUInt16LE(8)));
+    const worHeaderFixture = Buffer.from(worBuf.subarray(0, worBuf.readUInt16LE(8)));
+
+    expect(verifyDbfV6HeaderFixture(karBuf, karHeaderFixture)).toEqual({ ok: true });
+    expect(verifyDbfV6HeaderFixture(worBuf, worHeaderFixture)).toEqual({ ok: true });
+
+    const gated = buildInsuranceList(
+      { workshopCode: '1234567890', workshopName: 'کارگاه', employerName: 'کارفرما' },
+      1405,
+      1,
+      [],
+      TAMIN_V6_STATUTORY_DSK_RATE,
+      {
+        expectedWorkshopHeaderFixture: karHeaderFixture,
+        expectedWorkersHeaderFixture: Buffer.concat([worHeaderFixture]),
+      },
+    );
+    expect(gated.uploadReady).toBe(false);
+
+    const badFixture = Buffer.from(karHeaderFixture);
+    badFixture[29] = 0x00; // corrupt Windows-1256 language driver byte
+    expect(verifyDbfV6HeaderFixture(karBuf, badFixture).ok).toBe(false);
+    expect(() => assertDbfV6HeaderFixture(karBuf, badFixture)).toThrow(/DBF v6 header fixture gate failed/);
   });
 });
