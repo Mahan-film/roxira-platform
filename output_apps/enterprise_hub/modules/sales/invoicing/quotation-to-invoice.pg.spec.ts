@@ -106,11 +106,22 @@ describePg('Quotation to Invoice conversion on PostgreSQL (non-superuser, FORCE 
     const invoiceEntityRepo = app.getRepository(InvoiceEntity);
     const tenantScope = new TenantScope(app);
     invoicingRepo = new InvoicingRepository(invoiceEntityRepo, app, tenantScope);
-    invoicingService = new InvoicingService(invoicingRepo, currencyService);
     const statutoryRepo = new StatutoryRepository(tenantScope);
     const vatRateResolver = new VatRateResolver(statutoryRepo);
     const tenantEntityRepo = app.getRepository(TenantEntity);
     const tenantsRepo = new TenantsRepository(tenantEntityRepo);
+    invoicingService = new InvoicingService(
+      invoicingRepo,
+      currencyService,
+      undefined,
+      undefined,
+      tenantsRepo,
+      undefined,
+      undefined,
+      vatRateResolver,
+      undefined,
+      { isPeriodLocked: async () => false } as never,
+    );
 
     quotationToInvoiceService = new QuotationToInvoiceService(
       salesRepo,
