@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { fromMinor } from '../../accounting/money';
 import { Currency } from '../../currency/enums/currency.enum';
@@ -13,6 +13,7 @@ import { TenantsRepository } from '../../tenants/repositories/tenants.repository
 import { SalesQuotationEntity, SalesQuotationLineEntity } from '../entities/sales-quotation.entity';
 import { SalesQuotationStatus } from '../enums/sales-status.enum';
 import { SalesRepository } from '../repositories/sales.repository';
+import { QuotationToInvoiceController } from './controllers/quotation-to-invoice.controller';
 import { QuotationToInvoiceService } from './services/quotation-to-invoice.service';
 
 describe('QuotationToInvoiceService (T104)', () => {
@@ -544,5 +545,27 @@ describe('QuotationToInvoiceService (T104)', () => {
       }),
       expect.anything(),
     );
+  });
+});
+
+describe('QuotationToInvoiceController', () => {
+  it('sets HTTP 201 on fresh conversion and HTTP 200 on idempotent replay', async () => {
+    const convertMock = jest
+      .fn()
+      .mockResolvedValueOnce({ quotationId: 1, invoiceId: 10, invoiceNumber: 'INV-1', replayed: false })
+      .mockResolvedValueOnce({ quotationId: 1, invoiceId: 10, invoiceNumber: 'INV-1', replayed: true });
+    const controller = new QuotationToInvoiceController({ convertQuotationToInvoice: convertMock } as never);
+    const req = { user: { sub: 'u-1', tenantId: 't-1' } } as never;
+    const status = jest.fn();
+    const res = { status } as never;
+
+    const first = await controller.convertQuotationToInvoice(req, 1, res, { idempotencyKey: 'k1' });
+    expect(first.replayed).toBe(false);
+    expect(status).toHaveBeenCalledWith(HttpStatus.CREATED);
+
+    status.mockClear();
+    const second = await controller.convertQuotationToInvoice(req, 1, res, { idempotencyKey: 'k1' });
+    expect(second.replayed).toBe(true);
+    expect(status).toHaveBeenCalledWith(HttpStatus.OK);
   });
 });
