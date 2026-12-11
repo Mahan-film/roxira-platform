@@ -5,6 +5,7 @@ import hashlib
 import base64
 import json
 import os
+import secrets
 import time
 import pathlib
 import sys
@@ -36,9 +37,35 @@ def init_auth_schema():
     print("✅ AUTH_SCHEMA_INITIALIZED=PASS")
 
 class SecurityAuthEngine:
+    PBKDF2_ITERATIONS = 310_000
+
+    @classmethod
+    def _hash_password(cls, password: str) -> str:
+        salt = secrets.token_hex(16)
+        dk = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt), cls.PBKDF2_ITERATIONS
+        )
+        return f"pbkdf2_sha256${cls.PBKDF2_ITERATIONS}${salt}${dk.hex()}"
+
     @staticmethod
-    def _hash_password(password: str) -> str:
-        return hashlib.sha256(password.encode("utf-8")).hexdigest()
+    def _is_legacy_hash(stored: str) -> bool:
+        return bool(stored) and not stored.startswith("pbkdf2_sha256$")
+
+    @staticmethod
+    def _verify_password(password: str, stored: str) -> bool:
+        if not stored:
+            return False
+        try:
+            if stored.startswith("pbkdf2_sha256$"):
+                _, iters, salt, hash_hex = stored.split("$", 3)
+                dk = hashlib.pbkdf2_hmac(
+                    "sha256", password.encode("utf-8"), bytes.fromhex(salt), int(iters)
+                )
+                return hmac.compare_digest(dk.hex(), hash_hex)
+            legacy_hex = hashlib.sha256(password.encode("utf-8")).hexdigest()
+            return hmac.compare_digest(legacy_hex, stored)
+        except Exception:
+            return False
 
     @classmethod
     def register_user(cls, username: str, password: str, full_name: str, role: str, tenant_id: str) -> Dict[str, Any]:
@@ -57,15 +84,23 @@ class SecurityAuthEngine:
 
     @classmethod
     def authenticate_and_generate_token(cls, username: str, password: str) -> Dict[str, Any]:
-        pwd_hash = cls._hash_password(password)
         with psycopg.connect(DB_URL) as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT id, full_name, role, tenant_id, is_active FROM system_users WHERE username = %s AND password_hash = %s;", (username, pwd_hash))
+                cur.execute(
+                    "SELECT id, full_name, role, tenant_id, is_active, password_hash FROM system_users WHERE username = %s;",
+                    (username,),
+                )
                 row = cur.fetchone()
-                if not row:
+                if not row or not cls._verify_password(password, row[5] or ""):
                     raise ValueError("نام کاربری یا رمز عبور نامعتبر است.")
                 if not row[4]:
                     raise PermissionError("حساب کاربری غیرفعال است.")
+                if cls._is_legacy_hash(row[5] or ""):
+                    cur.execute(
+                        "UPDATE system_users SET password_hash = %s WHERE id = %s;",
+                        (cls._hash_password(password), row[0]),
+                    )
+                    conn.commit()
 
         payload = {
             "sub": str(row[0]),
