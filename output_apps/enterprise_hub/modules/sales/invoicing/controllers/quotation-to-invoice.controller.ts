@@ -1,13 +1,14 @@
 import {
   Body,
   Controller,
-  HttpCode,
   HttpStatus,
   Param,
   ParseIntPipe,
   Post,
   Req,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -42,26 +43,29 @@ export class QuotationToInvoiceController {
 
   @RequireAction(AccessAction.CREATE)
   @Post(':id/convert-to-invoice')
-  @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'تبدیل ۱-کلیکی پیش‌فاکتور به صورتحساب فروش',
     description:
       'پیش‌فاکتور را به صورت ایدمپوتنت و با قفل بدبینانه به یک صورتحساب فروش تبدیل می‌کند. در صورت گذشتن تاریخ انقضا، خطا بازگردانده شده و وضعیت به EXPIRED تغییر می‌کند.',
   })
+  @ApiResponse({ status: HttpStatus.OK, type: ConvertQuotationToInvoiceResponseDto, description: 'بازپخش تبدیل قبلی با همان idempotencyKey' })
   @ApiResponse({ status: HttpStatus.CREATED, type: ConvertQuotationToInvoiceResponseDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: 'پیش‌فاکتور منقضی شده، رد شده یا فاقد سطر است' })
   @ApiResponse({ status: HttpStatus.CONFLICT, description: 'پیش‌فاکتور قبلاً به صورتحساب تبدیل شده است' })
   @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'پیش‌فاکتور یا طرف‌حساب یافت نشد' })
-  convertQuotationToInvoice(
+  async convertQuotationToInvoice(
     @Req() request: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
+    @Res({ passthrough: true }) response: Response,
     @Body() dto?: ConvertQuotationToInvoiceDto,
   ): Promise<ConvertQuotationToInvoiceResponseDto> {
-    return this.quotationToInvoiceService.convertQuotationToInvoice(
+    const result = await this.quotationToInvoiceService.convertQuotationToInvoice(
       requireTenantId(request),
       id,
       dto,
       this.userIdOf(request),
     );
+    response.status(result.replayed ? HttpStatus.OK : HttpStatus.CREATED);
+    return result;
   }
 }
