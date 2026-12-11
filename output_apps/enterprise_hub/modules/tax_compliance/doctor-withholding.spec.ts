@@ -76,6 +76,17 @@ describe('doctors fee advance withholding preview (DTX-04)', () => {
     expect(onTime.latePenalty).toMatchObject({ monthsLate: 0, amount: '0.00' });
   });
 
+  it('MEDICAL_CONTRACT_ART163 withholds 10% without reading or applying Art. 199 late penalties', async () => {
+    const p = await build([PARAMS[0]]).preview(
+      't',
+      dto({ regime: 'MEDICAL_CONTRACT_ART163', remittedOn: '2026-08-30' }),
+    );
+    expect(p.regime).toBe('MEDICAL_CONTRACT_ART163');
+    expect(p.totalWithheld).toBe('50000000.00');
+    expect(p.lines[0].latePenalty).toBeNull();
+    expect(p.latePenalty).toBeNull();
+  });
+
   it('refuses to compute without the statutory parameters, naming the missing one', async () => {
     await expect(build([]).preview('t', dto())).rejects.toThrow(BadRequestException);
     await expect(build([PARAMS[0], PARAMS[1]]).preview('t', dto())).rejects.toThrow(/withholding_late_penalty_monthly_rate/);
