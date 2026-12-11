@@ -111,7 +111,6 @@ services:
         max-file: "3"
     networks:
       - roxira_net
-      - keypool
 
   postgres_prod:
     image: postgres:17-alpine@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
@@ -206,22 +205,22 @@ services:
       - roxira_net
 
   redis_prod:
-    image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+    image: valkey/valkey:9.2.1-alpine
     container_name: roxira_redis_prod
-    # T217 (#931): AOF persistence for queue durability (appendfsync everysec),
-    # maxmemory 200mb with noeviction under the 256m container limit so BullMQ jobs
-    # are never silently evicted. Cache/ephemeral keys use logical DB 1 or dedicated cache.
+    # T217 (#931) / #1561: Valkey 9.2.1 (BSD-3-Clause) with AOF persistence
+    # (appendfsync everysec). maxmemory 144mb with noeviction under 384m mem_limit
+    # leaves >2x headroom for BGREWRITEAOF copy-on-write fork safety.
     command: >
-      redis-server
+      valkey-server
       --appendonly yes
       --appendfsync everysec
       --no-appendfsync-on-rewrite yes
       --auto-aof-rewrite-percentage 100
       --auto-aof-rewrite-min-size 64mb
-      --maxmemory 200mb
+      --maxmemory 144mb
       --maxmemory-policy noeviction
     restart: always
-    mem_limit: 256m
+    mem_limit: 384m
     mem_reservation: 128m
     oom_score_adj: -500  # T205: protect queue/session state
     security_opt:
@@ -231,7 +230,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -586,11 +585,6 @@ networks:
   docker_proxy_net:
     driver: bridge
     internal: true
-  # Default bridge of the key-pool compose project (`-p roxira-keypool` in
-  # scripts/infra/key_pool/install.sh); container `roxira_keypool` resolves here.
-  keypool:
-    external: true
-    name: roxira-keypool_default
 
 volumes:
   postgres_data:
