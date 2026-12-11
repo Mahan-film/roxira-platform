@@ -1,0 +1,19 @@
+# Declarative cloudflared (Apache-2.0) tunnel config template for Roxira local_host.
+# Render via scripts/ops/ci_box/local_host/render_cloudflared.py; never commit real credentials.
+tunnel: __TUNNEL_ID__
+credentials-file: __CREDENTIALS_FILE__
+
+ingress:
+  - hostname: ghazihoushmand.ir
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - hostname: www.ghazihoushmand.ir
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - hostname: roxira.ir
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - hostname: www.roxira.ir
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - hostname: roxira.net
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - hostname: www.roxira.net
+    service: http://127.0.0.1:__LOCAL_PORT__
+  - service: http_status:404
