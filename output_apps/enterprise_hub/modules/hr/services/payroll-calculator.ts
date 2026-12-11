@@ -262,6 +262,13 @@ export function separateStatutoryAllowances(params: {
   };
 }
 
+function safeRialInt(v: bigint): number {
+  if (v > BigInt(Number.MAX_SAFE_INTEGER) || v < BigInt(Number.MIN_SAFE_INTEGER)) {
+    throw new RangeError('Monetary rial value exceeds safe integer range');
+  }
+  return Number(v);
+}
+
 /**
  * Tax due on cumulative income after `months` months: each annual band scaled to m/12, as in the
  * research report's formula. Twelve is multiplied through so no fraction of a rial is ever lost.
@@ -271,9 +278,13 @@ export function cumulativeBandTax(
   months: number,
   brackets: ReadonlyArray<AnnualTaxBracket>,
 ): number {
-  return Number(
-    evaluateWageTaxBracketsBigInt(BigInt(rial(cumulativeIncome)), months, brackets, 1n),
+  const due = evaluateWageTaxBracketsBigInt(
+    BigInt(rial(cumulativeIncome)),
+    months,
+    brackets,
+    1n,
   );
+  return safeRialInt(due);
 }
 
 /** This month's withholding: tax due to date less tax already withheld, never negative. */
