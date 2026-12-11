@@ -484,7 +484,9 @@ describe('T226 Control accounts are system-posted only', () => {
 
     it('TreasuryLedgerPostingAdapter passes isSystem: true when posting to AR/AP', async () => {
       const createSpy = jest.spyOn(service, 'createJournalEntry');
-      const adapter = new TreasuryLedgerPostingAdapter(service);
+      const adapter = new TreasuryLedgerPostingAdapter(service, {
+        mappedAccountForRole: jest.fn().mockResolvedValue(null),
+      } as any);
       await adapter.postDocument(
         TENANT_ID,
         { docNumber: 'RC-0001', date: '2026-05-10', description: 'دریافت مشتری' },

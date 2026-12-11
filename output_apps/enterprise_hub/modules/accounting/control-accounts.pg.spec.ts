@@ -9,6 +9,7 @@ import 'reflect-metadata';
 import { CalendarService } from '../calendar/calendar.service';
 import { CurrencyService } from '../currency/services/currency.service';
 import { createTestDatabase, describePg, TEST_T1 as T1, TEST_T2 as T2, TestDatabaseContext } from '../../test/support/test-pg';
+import { AddSystemPostedOnlyToChartOfAccounts1789900099000 } from '../../migrations/1789900099000-AddSystemPostedOnlyToChartOfAccounts';
 import { ControlAccountPostingException } from './exceptions/ledger.exceptions';
 import { AccountingRepository } from './repositories/accounting.repository';
 import { FiscalYearRepository } from './repositories/fiscal-year.repository';
@@ -180,5 +181,46 @@ describePg('Control accounts & server-side adjustment period on PostgreSQL (roxi
         { isSystem: false, actorRole: 'owner' },
       ),
     ).rejects.toThrow(ControlAccountPostingException);
+  });
+
+  it('backfills system_posted_only on pre-existing tenant rows during migration up() under FORCE RLS', async () => {
+    const migration = new AddSystemPostedOnlyToChartOfAccounts1789900099000();
+    const qr = testDb.owner.createQueryRunner();
+    await qr.connect();
+    try {
+      await testDb.owner.query(
+        `INSERT INTO "tenants" ("id", "name", "slug")
+         VALUES ($1, 'Pre-migration Tenant 1', 'pre-mig-t1')
+         ON CONFLICT ("id") DO NOTHING`,
+        [T1],
+      );
+      await migration.down(qr);
+
+      await testDb.scope.run(T1, async (em) => {
+        await em.query(
+          `INSERT INTO "fin_chart_of_accounts" ("tenant_id", "code", "name", "account_type", "report_line", "currency", "balance")
+           VALUES ($1, '1029', 'Pre-migration AR control', 'ASSET', 'RECEIVABLE', 'IRR', '0')`,
+          [T1],
+        );
+      });
+
+      await migration.up(qr);
+
+      const t1Rows = await testDb.scope.run(T1, (em) =>
+        em.query(
+          `SELECT "code", "system_posted_only" FROM "fin_chart_of_accounts" WHERE "code" = '1029'`,
+        ),
+      );
+      expect(t1Rows).toEqual([{ code: '1029', system_posted_only: true }]);
+
+      const t2Rows = await testDb.scope.run(T2, (em) =>
+        em.query(
+          `SELECT "code", "system_posted_only" FROM "fin_chart_of_accounts" WHERE "code" = '1029'`,
+        ),
+      );
+      expect(t2Rows).toEqual([]);
+    } finally {
+      await qr.release();
+    }
   });
 });
