@@ -314,7 +314,11 @@ describe('FinanceAssistantService (LLM mocked)', () => {
     const llm = { complete: jest.fn() };
     for (const turn of turns) llm.complete.mockResolvedValueOnce(turn);
     const limiter = new AssistantRateLimiterService();
-    const assistant = new AssistantService(llm as never, {} as never, limiter);
+    const entitlements = {
+      consume: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+    };
+    const assistant = new AssistantService(llm as never, {} as never, limiter, undefined, entitlements as never);
     const capture = { transcribe: jest.fn().mockResolvedValue({ content: '  what was our profit today?  ' }) };
     const packs = { resolveForTenant: jest.fn().mockResolvedValue(pack) };
     const service = new FinanceAssistantService(assistant, f.tools, limiter, packs as never, capture as never);
@@ -377,7 +381,11 @@ describe('FinanceAssistantService (LLM mocked)', () => {
     const f = build();
     const turns = { complete: jest.fn().mockResolvedValue(textTurn('ok')) };
     const limiter = new AssistantRateLimiterService();
-    const service = new FinanceAssistantService(new AssistantService(turns as never, {} as never, limiter), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never, undefined, llmStub as never);
+    const entitlements = {
+      consume: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new FinanceAssistantService(new AssistantService(turns as never, {} as never, limiter, undefined, entitlements as never), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never, undefined, llmStub as never);
     await service.chat(owner, plainToInstance(FinanceChatDto, { message: 'hi' }), NOW);
     expect(turns.complete.mock.calls[0][4]).toEqual({ euTenant: true });
     expect(service.voiceAvailable(buildFinanceContext(owner, dePack))).toBe(false);
@@ -404,7 +412,11 @@ describe('FinanceAssistantService (LLM mocked)', () => {
       const f = build();
       const limiter = new AssistantRateLimiterService({ get: (k: string) => process.env[k] } as never);
       const llm = { complete: jest.fn().mockResolvedValue(textTurn('ok')) };
-      const service = new FinanceAssistantService(new AssistantService(llm as never, {} as never, limiter), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never);
+      const entitlements = {
+        consume: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn().mockResolvedValue(undefined),
+      };
+      const service = new FinanceAssistantService(new AssistantService(llm as never, {} as never, limiter, undefined, entitlements as never), f.tools, limiter, { resolveForTenant: jest.fn().mockResolvedValue(dePack) } as never);
       const dto = plainToInstance(FinanceChatDto, { message: 'hi' });
       await service.chat(owner, dto, NOW);
       await expect(service.chat(owner, dto, NOW)).rejects.toMatchObject({ status: 429, response: { message: expect.stringContaining('Fragenlimit'), retryAfterSeconds: expect.any(Number) } });
