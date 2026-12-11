@@ -1,8 +1,8 @@
-name: Build arm64 images
+name: Build multi-arch images (arm64 + amd64)
 
-# Off-prod container image builds (#1559 / #1529 phase 1).
-# Builds enterprise_app, backend and frontend natively on ubuntu-24.04-arm
-# and pushes ghcr.io/mahan-film/roxira-*:<sha> and :main on push to main.
+# Off-prod container image builds (#1559 / #1529 phase 1 / #1735).
+# Builds enterprise_app, backend and frontend natively on ubuntu-24.04-arm (arm64)
+# and ubuntu-24.04 (amd64), then merges multi-arch manifests to ghcr.io/mahan-film/roxira-*:<sha> and :main.
 # Only public build args (GIT_SHA, internal service URLs, NEXT_PUBLIC_*) are passed.
 
 on:
@@ -29,8 +29,8 @@ concurrency:
 
 jobs:
   build:
-    name: Build ${{ matrix.service }} (arm64)
-    runs-on: ubuntu-24.04-arm
+    name: Build ${{ matrix.service }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -38,6 +38,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        service:
+          - enterprise_app
+          - roxira_enterprise_backend
+          - roxira_enterprise_frontend
+        arch:
+          - arm64
+          - amd64
         include:
           - service: enterprise_app
             image: ghcr.io/mahan-film/roxira-app
@@ -51,6 +58,10 @@ jobs:
             image: ghcr.io/mahan-film/roxira-frontend
             context: ./output_apps/enterprise_hub/frontend
             dockerfile: ./output_apps/enterprise_hub/frontend/Dockerfile
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -65,17 +76,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build image (arm64)
+      - name: Build image (${{ matrix.arch }})
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          platforms: linux/arm64
+          platforms: linux/${{ matrix.arch }}
           load: true
           push: false
           tags: |
-            ${{ matrix.image }}:${{ github.sha }}
-            ${{ matrix.image }}:main
+            ${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}
+            ${{ matrix.image }}:main-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -86,13 +97,14 @@ jobs:
             JUDGE_API_ORIGIN=http://roxira_app_prod:8000
             NEXT_PUBLIC_UMAMI_WEBSITE_ID=${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID }}
             NEXT_PUBLIC_UMAMI_WEBSITE_ID_GHAZI=${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID_GHAZI }}
-          cache-from: type=gha,scope=${{ matrix.service }}-arm64
-          cache-to: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope={0}-arm64', matrix.service) || '' }}
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
+          cache-to: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope={0}-{1}', matrix.service, matrix.arch) || '' }}
 
       - name: Smoke test built image and record size
         env:
-          IMAGE_REF: ${{ matrix.image }}:${{ github.sha }}
+          IMAGE_REF: ${{ matrix.image }}:${{ github.sha }}-${{ matrix.arch }}
           SERVICE: ${{ matrix.service }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           case "$SERVICE" in
@@ -111,14 +123,54 @@ jobs:
               ;;
           esac
           size_bytes="$(docker image inspect "$IMAGE_REF" --format '{{.Size}}')"
-          echo "${SERVICE} (${IMAGE_REF}): ${size_bytes} bytes" >> "$GITHUB_STEP_SUMMARY"
+          echo "${SERVICE} (${ARCH}, ${IMAGE_REF}): ${size_bytes} bytes" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Push image tags to GHCR
+      - name: Push per-arch image tags to GHCR
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        env:
+          IMAGE: ${{ matrix.image }}
+          SHA: ${{ github.sha }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE}:${SHA}-${ARCH}"
+          docker push "${IMAGE}:main-${ARCH}"
+
+  merge-manifests:
+    name: Merge multi-arch manifest (${{ matrix.service }})
+    needs: build
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: enterprise_app
+            image: ghcr.io/mahan-film/roxira-app
+          - service: roxira_enterprise_backend
+            image: ghcr.io/mahan-film/roxira-backend
+          - service: roxira_enterprise_frontend
+            image: ghcr.io/mahan-film/roxira-frontend
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifests
         env:
           IMAGE: ${{ matrix.image }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          docker push "${IMAGE}:${SHA}"
-          docker push "${IMAGE}:main"
+          docker buildx imagetools create \
+            -t "${IMAGE}:${SHA}" \
+            -t "${IMAGE}:main" \
+            "${IMAGE}:${SHA}-arm64" \
+            "${IMAGE}:${SHA}-amd64"
