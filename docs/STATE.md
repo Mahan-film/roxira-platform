@@ -59,7 +59,7 @@ Source files: `docs/strategy/research/` (R1-R36 digests win over RAW/GEMINI), `d
 - Python runtime: `Dockerfile.prod` is `python:3.11-slim` while `pyproject.toml` needs >=3.13 (owner choice 3.13 vs 3.14 in Held #1309).
 - Prod: swap about 4 GiB used, disk about 75%; builds run on prod (fix: build off prod). #1200 Postgres/PgBouncer recreate not done.
 - `[needs owner]` CI/ops PRs from the Gemini audit wait for hub review: #1495 #1500 #1514 #1517 #1521 #1522 #1524 #1525, plus #1410 (auth + migration).
-- 164 OSV findings (#1031); CSP report-only; Ruff about 14k violations (non-blocking, report-only).
+- 164 OSV findings (#1031); CSP enforced on all 3 domains (T216; strict nonce script-src Report-Only rollout in Next.js middleware #1653); Ruff about 14k violations (non-blocking, report-only).
 - Box CI port 5432 collisions until #1524 lands. Mac: many worktrees; clean per branch only, never bulk.
 
 ## Next steps (hub)

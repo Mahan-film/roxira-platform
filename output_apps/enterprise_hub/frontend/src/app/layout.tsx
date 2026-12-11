@@ -75,6 +75,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const { isEnglish, isGhazi } = await getHostInfo();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   const locale = isEnglish ? "en" : "fa";
   const messages = getMessages(locale);
   // Umami tracker only when a website id is configured for this host (see lib/analytics/umami.ts).
@@ -87,7 +88,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       className={`h-full antialiased ${vazirmatn.variable}`}
     >
       <body className="min-h-full flex flex-col font-sans">
-        {isGhazi ? <JsonLd id="ghazi-brand-jsonld" data={buildBrandJsonLd()} /> : null}
+        {isGhazi ? <JsonLd id="ghazi-brand-jsonld" data={buildBrandJsonLd()} nonce={nonce} /> : null}
         {isGhazi ? <PwaRegister /> : null}
         <ClientErrorReporter />
         {umami ? (
@@ -95,6 +96,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             src={umami.src}
             data-website-id={umami.websiteId}
             data-host-url={umami.hostUrl}
+            nonce={nonce}
             strategy="afterInteractive"
           />
         ) : null}

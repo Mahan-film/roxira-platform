@@ -76,7 +76,35 @@ function redirectGhazi(): NextResponse {
   return NextResponse.redirect(new URL("https://ghazihoushmand.ir/"));
 }
 
-export function middleware(request: NextRequest) {
+function generateCspNonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function buildStrictCsp(nonce: string, isHttps: boolean): string {
+  const directives = [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data: https:",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    "connect-src 'self' wss: https:",
+  ];
+  if (isHttps) {
+    directives.push("upgrade-insecure-requests");
+  }
+  return directives.join("; ");
+}
+
+function routeRequest(request: NextRequest, requestHeaders: Headers): NextResponse {
   const { pathname } = request.nextUrl;
   const domain = resolveDomain(request.headers.get("host") ?? "");
 
@@ -95,13 +123,13 @@ export function middleware(request: NextRequest) {
     if (pathname === "/contact") {
       const url = request.nextUrl.clone();
       url.pathname = "/support";
-      return NextResponse.rewrite(url);
+      return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
     }
     // ریشه دامنه قاضی = صفحه فرود عمومی (Landing) و /judge = رابط چت حقوقی
     if (pathname === "/") {
       const url = request.nextUrl.clone();
       url.pathname = "/home-ghazi";
-      return NextResponse.rewrite(url);
+      return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
     }
     // نسخه متعارف صفحه فرود فقط ریشه دامنه است (جلوگیری از محتوای تکراری)
     if (pathname === "/home-ghazi") {
@@ -110,9 +138,9 @@ export function middleware(request: NextRequest) {
     if (pathname === "/judge") {
       const url = request.nextUrl.clone();
       url.pathname = "/chat";
-      return NextResponse.rewrite(url);
+      return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
     }
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   // قاضی هوشمند فقط روی دامنه اختصاصی خودش سرو می‌شود
@@ -132,7 +160,7 @@ export function middleware(request: NextRequest) {
   if (domain === "roxira_net") {
     // /admin must stay a plain 404 on every domain (deploy smoke test), never a redirect.
     if (hasPrefix(pathname, "/admin")) {
-      return NextResponse.next();
+      return NextResponse.next({ request: { headers: requestHeaders } });
     }
     // The Persian suite (`/app/*`) is Iran-only; international users get the English
     // account panel at `/en/app` instead of a dead end.
@@ -147,9 +175,9 @@ export function middleware(request: NextRequest) {
     if (pathname === "/") {
       const url = request.nextUrl.clone();
       url.pathname = "/en";
-      return NextResponse.rewrite(url);
+      return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
     }
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   // هدایت مسیرهای قدیمی پیش از اپ‌شل به مسیرهای مدرن /app/... (WAVE 13 / T106)
@@ -173,51 +201,31 @@ export function middleware(request: NextRequest) {
   }
 
   // roxira.ir و IP: پورتال فارسی سازمانی
-  return NextResponse.next();
+  return NextResponse.next({ request: { headers: requestHeaders } });
+}
+
+export function middleware(request: NextRequest) {
+  const nonce = generateCspNonce();
+  const isHttps =
+    request.nextUrl.protocol === "https:" ||
+    request.headers.get("x-forwarded-proto") === "https";
+  const cspHeader = buildStrictCsp(nonce, isHttps);
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", cspHeader);
+
+  const response = routeRequest(request, requestHeaders);
+  const headerName =
+    process.env.CSP_ENFORCE === "1"
+      ? "Content-Security-Policy"
+      : "Content-Security-Policy-Report-Only";
+  response.headers.set(headerName, cspHeader);
+  return response;
 }
 
 export const config = {
   matcher: [
-    "/",
-    "/en",
-    "/home-ghazi",
-    "/chat",
-    "/guide",
-    "/judge",
-    "/draft-ruling",
-    "/draft-indictment",
-    "/damages",
-    "/invoicing",
-    "/invoicing/:path*",
-    "/accounting",
-    "/accounting/:path*",
-    "/inventory",
-    "/inventory/:path*",
-    "/crm",
-    "/crm/:path*",
-    "/team",
-    "/about/:path*",
-    "/terms",
-    "/privacy",
-    "/services/:path*",
-    "/technology/:path*",
-    "/contact/:path*",
-    "/docs",
-    "/hr",
-    "/hr/:path*",
-    "/radar/:path*",
-    "/admin/:path*",
-    "/app",
-    "/app/:path*",
-    "/login",
-    "/signup",
-    "/en/:path*",
-    "/laws/:path*",
-    "/regulations/:path*",
-    "/guides/:path*",
-    "/precedents/:path*",
-    "/coverage/:path*",
-    "/lawyers/:path*",
-    "/support/:path*",
+    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|robots.txt|sitemap.*|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2)$).*)",
   ],
 };
