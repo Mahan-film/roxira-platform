@@ -1,5 +1,4 @@
 import { Injectable, BadRequestException, Optional } from '@nestjs/common';
-import { fromMinor } from '../../accounting/money';
 import { Currency } from '../../currency/enums/currency.enum';
 import { ISO_4217_CURRENCY_EXPONENTS } from '../../country_packs/currency-exponents';
 import { CreateInvoiceDto, InvoiceItemDto, InvoicePartyInfoDto } from '../dto/create-invoice.dto';
@@ -162,7 +161,7 @@ export function multiplyMinorByQuantity(unitPriceMinor: bigint, quantity: number
   const [i, f = ''] = normalised.split('.');
   const denom = 10n ** BigInt(f.length);
   const scaled = BigInt(i) * denom + BigInt(f || '0');
-  const rounded = (unitPriceMinor * scaled + denom / 2n) / denom;
+  const rounded = (unitPriceMinor * scaled) / denom;
   return isNeg ? -rounded : rounded;
 }
 
@@ -420,10 +419,7 @@ export class PostgresSequencerStore implements SequencerStore {
     if (typeof boundTenant !== 'string' || boundTenant !== k.tenantId) {
       throw new BadRequestException('Tenant mismatch: active TenantScope matching DocumentCounterKey.tenantId is required.');
     }
-    // Ensure tenant session configuration is set for tenant-isolated table under FORCE RLS
-    // tenant-scope-ok: sets app.tenant_id for FORCE RLS before atomic counter increment
-    await manager.query(`SELECT set_config('app.tenant_id', $1, true)`, [k.tenantId]);
-    // tenant-scope-ok: atomic upsert on tenant-isolated table fin_document_counters inside transaction
+    // tenant-scope-ok: atomic upsert on tenant-isolated table fin_document_counters inside active TenantScope transaction
     const rows: Array<{ last_number: string | number }> = await manager.query(
       `INSERT INTO "fin_document_counters" ("tenant_id", "document_type", "channel", "fiscal_year", "series", "last_number")
        VALUES ($1, $2, $3, $4, $5, 1)
@@ -678,8 +674,8 @@ export class VendorInvoiceGenerator {
 
     const lines: VendorInvoiceLineItem[] = request.items.map((item) => {
       const net = multiplyMinorByQuantity(item.unitPriceMinor, item.quantity);
-      // Half-up rounding to the nearest currency minor unit (e.g. 0.01 MYR/EUR or 1 IRR)
-      const tax = treatment.isReverseCharge ? 0n : (net * BigInt(treatment.rateBps) + 5000n) / 10000n;
+      // Truncate tax per line to currency minor units
+      const tax = treatment.isReverseCharge ? 0n : (net * BigInt(treatment.rateBps)) / 10000n;
       const gross = net + tax;
 
       totalNet += net;
@@ -719,11 +715,11 @@ export class VendorInvoiceGenerator {
       let taxInBase: bigint;
       if (expDiff >= 0) {
         const factor = 10n ** BigInt(expDiff);
-        taxInBase = (totalTax * rateScaled * factor + rateDenom / 2n) / rateDenom; // money-ok: BigInt integer division
+        taxInBase = (totalTax * rateScaled * factor) / rateDenom; // money-ok: BigInt integer division
       } else {
         const div = 10n ** BigInt(-expDiff);
         const totalDenom = rateDenom * div;
-        taxInBase = (totalTax * rateScaled + totalDenom / 2n) / totalDenom; // money-ok: BigInt integer division
+        taxInBase = (totalTax * rateScaled) / totalDenom; // money-ok: BigInt integer division
       }
 
       fxRateInfo = {
@@ -810,18 +806,7 @@ export class VendorInvoiceGenerator {
         );
       }
 
-      let unitPrice: number;
-      if (exp === 2 && absMinor <= 2n ** 51n) {
-        const safe = fromMinor(l.unitPriceMinor);
-        if (typeof safe !== 'number') {
-          throw new BadRequestException(
-            `Unit price minor units ${l.unitPriceMinor} exceed IEEE 754 safe integer limit for CreateInvoiceDto.`,
-          );
-        }
-        unitPrice = safe;
-      } else {
-        unitPrice = decimalTextToWireNumber(minorToExactMajorString(l.unitPriceMinor, exp));
-      }
+      const unitPrice = decimalTextToWireNumber(minorToExactMajorString(l.unitPriceMinor, exp));
 
       return {
         description: l.description,
