@@ -16,7 +16,7 @@ export function chartTemplateRows(key: string = DEFAULT_CHART_TEMPLATE_KEY) {
     throw new NotFoundException(`قالب سرفصل ${key} یافت نشد.`);
   }
   // standardKolCode and contra are template metadata only; the account row has no column for them.
-  return template.accounts.map(({ code, name, accountType, level, parentCode, reportLine }) => ({
+  return template.accounts.map(({ code, name, accountType, level, parentCode, reportLine, systemPostedOnly }) => ({
     code,
     name,
     accountType,
@@ -25,6 +25,7 @@ export function chartTemplateRows(key: string = DEFAULT_CHART_TEMPLATE_KEY) {
     reportLine,
     currency: Currency.IRR,
     balance: '0',
+    systemPostedOnly: systemPostedOnly ?? false,
   }));
 }
 
