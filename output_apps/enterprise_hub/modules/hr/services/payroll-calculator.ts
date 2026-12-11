@@ -77,6 +77,31 @@ export interface PayrollInput {
   employeeInsuranceRate?: string;
 }
 
+export interface AnnualTaxBracketBigInt {
+  /** Upper bound in integer minor units; null for the top marginal bracket. */
+  upToMinor: bigint | null;
+  rate: string;
+}
+
+export interface StatutoryExemptAllowancesBreakdown {
+  /** Paid housing allowance exempt up to the statutory monthly ceiling. */
+  housingExempt: number;
+  /** Paid food allowance exempt up to the statutory monthly ceiling. */
+  foodExempt: number;
+  /** Child allowance exempt up to the statutory per-child ceiling. */
+  childExempt: number;
+  /** Family / marriage allowance exempt up to the statutory ceiling. */
+  familyExempt: number;
+  /** Sum of the four statutory exempt allowances. */
+  totalExempt: number;
+  /** Amounts paid above statutory ceilings that remain taxable welfare. */
+  excessTaxableWelfare: number;
+  /** Contractual progressive discretionary welfare allowance lines. */
+  discretionaryWelfareLines: number;
+  /** Total taxable discretionary welfare (excess over caps plus progressive lines). */
+  taxableDiscretionaryWelfare: number;
+}
+
 export interface PayrollResult {
   baseWage: number;
   seniorityAmount: number;
@@ -98,6 +123,10 @@ export interface PayrollResult {
   employeeInsurance: number;
   employerInsurance: number;
   unemploymentInsurance: number;
+  /** Breakdown of the 4 statutory exempt allowances vs taxable discretionary welfare. */
+  statutoryExemptAllowances: StatutoryExemptAllowancesBreakdown;
+  /** Discretionary welfare above statutory caps and progressive allowance lines. */
+  taxableDiscretionaryWelfare: number;
   /** Income of this month that joins the cumulative progressive base. */
   taxableIncome: number;
   /** Withheld this month: progressive plus flat. */
@@ -137,20 +166,30 @@ export function applyRate(amount: number, rate: string): number {
 }
 
 /**
- * Tax due on cumulative income after `months` months: each annual band scaled to m/12, as in the
- * research report's formula. Twelve is multiplied through so no fraction of a rial is ever lost.
+ * Cumulative progressive wage tax in pure BigInt minor units.
+ * Annual brackets are scaled by months / 12 before dividing half-up so no remainder is lost.
  */
-export function cumulativeBandTax(
-  cumulativeIncome: number,
+export function evaluateWageTaxBracketsBigInt(
+  cumulativeIncomeMinor: bigint,
   months: number,
-  brackets: ReadonlyArray<AnnualTaxBracket>,
-): number {
-  const income12 = BigInt(rial(cumulativeIncome)) * 12n;
+  brackets: ReadonlyArray<AnnualTaxBracket | AnnualTaxBracketBigInt>,
+  minorScale = 1n,
+): bigint {
+  if (cumulativeIncomeMinor <= 0n || months <= 0) {
+    return 0n;
+  }
+  const income12 = cumulativeIncomeMinor * 12n;
   const m = BigInt(months);
   let lower = 0n;
   let due = 0n;
   for (const band of brackets) {
-    const upper = band.upTo === null ? null : BigInt(band.upTo) * m;
+    const bandUpTo =
+      'upToMinor' in band
+        ? band.upToMinor
+        : band.upTo === null
+          ? null
+          : BigInt(band.upTo) * minorScale;
+    const upper = bandUpTo === null ? null : bandUpTo * m;
     const top = upper === null || income12 < upper ? income12 : upper;
     if (top > lower) {
       due += (top - lower) * ratePpm(band.rate);
@@ -160,7 +199,81 @@ export function cumulativeBandTax(
     }
     lower = upper;
   }
-  return Number(divideHalfUp(due, 12n * RATE_SCALE));
+  return divideHalfUp(due, 12n * RATE_SCALE);
+}
+
+/**
+ * Separates the four statutory tax-exempt allowances (housing, food, child, family/marriage)
+ * from taxable discretionary welfare (excess above statutory caps plus PROGRESSIVE allowance lines).
+ */
+export function separateStatutoryAllowances(params: {
+  rates: PayrollYearRates;
+  housingAllowance: number;
+  foodAllowance: number;
+  childAllowance: number;
+  marriageAllowance: number;
+  childrenCount: number;
+  hasChildOverride: boolean;
+  absenceDays: number;
+  basis: number;
+  allowanceLines: ReadonlyArray<PayrollAllowance>;
+}): StatutoryExemptAllowancesBreakdown {
+  const {
+    rates,
+    housingAllowance,
+    foodAllowance,
+    childAllowance,
+    marriageAllowance,
+    childrenCount,
+    hasChildOverride,
+    absenceDays,
+    basis,
+    allowanceLines,
+  } = params;
+  const housingPaid = Math.max(
+    0,
+    housingAllowance - (absenceDays > 0 ? rial((housingAllowance * absenceDays) / basis) : 0),
+  );
+  const foodPaid = Math.max(
+    0,
+    foodAllowance - (absenceDays > 0 ? rial((foodAllowance * absenceDays) / basis) : 0),
+  );
+  const housingExempt = Math.min(housingPaid, rial(nonNegative(rates.housingAllowance)));
+  const foodExempt = Math.min(foodPaid, rial(nonNegative(rates.foodAllowance)));
+  const eligibleChildren = hasChildOverride ? Math.max(childrenCount, 1) : childrenCount;
+  const childCap = eligibleChildren * rial(nonNegative(rates.childAllowancePerChild));
+  const childExempt = Math.min(childAllowance, childCap);
+  const familyExempt = Math.min(marriageAllowance, rial(nonNegative(rates.marriageAllowance)));
+  const totalExempt = housingExempt + foodExempt + childExempt + familyExempt;
+  const excessTaxableWelfare =
+    housingPaid - housingExempt + (foodPaid - foodExempt) + (childAllowance - childExempt) + (marriageAllowance - familyExempt);
+  const discretionaryWelfareLines = allowanceLines
+    .filter((line) => line.taxTreatment === AllowanceTaxTreatment.PROGRESSIVE)
+    .reduce((sum, line) => sum + line.amount, 0);
+  return {
+    housingExempt,
+    foodExempt,
+    childExempt,
+    familyExempt,
+    totalExempt,
+    excessTaxableWelfare,
+    discretionaryWelfareLines,
+    taxableDiscretionaryWelfare: excessTaxableWelfare + discretionaryWelfareLines,
+  };
+}
+
+/**
+ * Tax due on cumulative income after `months` months: each annual band scaled to m/12, as in the
+ * research report's formula. Twelve is multiplied through so no fraction of a rial is ever lost.
+ */
+export function cumulativeBandTax(
+  cumulativeIncome: number,
+  months: number,
+  brackets: ReadonlyArray<AnnualTaxBracket>,
+): number {
+  return Number(
+    evaluateWageTaxBracketsBigInt(BigInt(rial(cumulativeIncome)), months, brackets, 1n),
+  );
 }
 
 /** This month's withholding: tax due to date less tax already withheld, never negative. */
@@ -306,6 +419,18 @@ export function calculatePayroll(input: PayrollInput): PayrollResult {
     eidiAmount,
     remaining(rates.eidiExemptCeiling, ytd.eidi),
   );
+  const statutoryExemptAllowances = separateStatutoryAllowances({
+    rates,
+    housingAllowance,
+    foodAllowance,
+    childAllowance,
+    marriageAllowance,
+    childrenCount: Math.floor(nonNegative(input.children)),
+    hasChildOverride: override > 0,
+    absenceDays,
+    basis,
+    allowanceLines,
+  });
 
   const taxableIncome = Math.max(
     0,
@@ -313,6 +438,7 @@ export function calculatePayroll(input: PayrollInput): PayrollResult {
       employeeInsurance -
       flatBase -
       exemptBase -
+      statutoryExemptAllowances.totalExempt -
       nonCashExempt -
       eidiExempt,
   );
@@ -353,6 +479,8 @@ export function calculatePayroll(input: PayrollInput): PayrollResult {
     employeeInsurance,
     employerInsurance,
     unemploymentInsurance,
+    statutoryExemptAllowances,
+    taxableDiscretionaryWelfare: statutoryExemptAllowances.taxableDiscretionaryWelfare,
     taxableIncome,
     incomeTax,
     flatTax,
