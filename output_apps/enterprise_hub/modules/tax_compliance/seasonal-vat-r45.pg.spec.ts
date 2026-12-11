@@ -3,8 +3,9 @@
  * under the `roxira_app` (NOSUPERUSER NOBYPASSRLS) role.
  */
 import 'reflect-metadata';
+import * as path from 'path';
 import { BadRequestException } from '@nestjs/common';
-import { TenantScope } from '../access/services/tenant-scope';
+import { EntityManager } from 'typeorm';
 import { Currency } from '../currency/enums/currency.enum';
 import { CaptureDocumentEntity } from '../invoice_capture/entities/capture.entities';
 import { InvoiceEntity } from '../invoicing/entities/invoice.entity';
@@ -31,9 +32,11 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
   let vatReturns: VatReturnService;
 
   beforeAll(async () => {
-    testDb = await createTestDatabase('seasonal_vat_r45');
-    const ds = testDb.appDataSource;
-    const scope = new TenantScope(ds);
+    testDb = await createTestDatabase('seasonal_vat_r45', {
+      entities: [path.join(__dirname, '../**/*.entity.ts'), CaptureDocumentEntity],
+    });
+    const ds = testDb.app;
+    const scope = testDb.scope;
     const repo = new SeasonalReportRepository(
       ds.getRepository(InvoiceEntity),
       ds.getRepository(CaptureDocumentEntity),
@@ -42,7 +45,7 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
     seasonal = new SeasonalReportService(repo);
     vatReturns = new VatReturnService(seasonal, new VatReturnRepository(scope));
 
-    await testDb.asTenant(TENANT_A, async (m) => {
+    await testDb.scope.run(TENANT_A, async (m: EntityManager) => {
       const invRepo = m.getRepository(InvoiceEntity);
       const capRepo = m.getRepository(CaptureDocumentEntity);
 
@@ -51,12 +54,13 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
           tenantId: TENANT_A,
           taxInvoiceNumber: 'E-1405-1',
           direction: InvoiceDirection.SALE,
-          jurisdiction: InvoiceJurisdiction.DOMESTIC,
+          jurisdiction: InvoiceJurisdiction.IR,
           einvoiceType: EInvoiceType.WITH_BUYER,
           subject: InvoiceSubject.ORIGINAL,
           status: InvoiceStatus.ISSUED,
           currency: Currency.IRR,
           fxRate: '1',
+          sellerInfo: { name: 'Own Seller', nationalId: '0000000000' },
           buyerInfo: { name: 'Buyer A', nationalId: '1111111111' },
           items: [
             {
@@ -79,12 +83,13 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
           tenantId: TENANT_A,
           taxInvoiceNumber: 'R-1405-2',
           direction: InvoiceDirection.SALE,
-          jurisdiction: InvoiceJurisdiction.DOMESTIC,
+          jurisdiction: InvoiceJurisdiction.IR,
           einvoiceType: EInvoiceType.RETAIL,
           subject: InvoiceSubject.ORIGINAL,
           status: InvoiceStatus.ISSUED,
           currency: Currency.IRR,
           fxRate: '1',
+          sellerInfo: { name: 'Own Seller', nationalId: '0000000000' },
           buyerInfo: { name: '=HYPERLINK("http://bad")', nationalId: '2222222222' },
           items: [
             {
@@ -107,12 +112,13 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
           tenantId: TENANT_A,
           taxInvoiceNumber: 'P-1405-1',
           direction: InvoiceDirection.PURCHASE,
-          jurisdiction: InvoiceJurisdiction.DOMESTIC,
+          jurisdiction: InvoiceJurisdiction.IR,
           einvoiceType: EInvoiceType.WITH_BUYER,
           subject: InvoiceSubject.ORIGINAL,
           status: InvoiceStatus.ISSUED,
           currency: Currency.IRR,
           fxRate: '1',
+          buyerInfo: { name: 'Own Buyer', nationalId: '0000000000' },
           sellerInfo: { name: 'Supplier E-Inv', nationalId: '3333333333' },
           items: [
             {
@@ -136,41 +142,42 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
       await capRepo.save(
         capRepo.create({
           tenantId: TENANT_A,
-          kind: 'purchase',
           status: 'posted',
-          fileName: 'petty.jpg',
-          mimeType: 'image/jpeg',
-          fileSize: 100,
-          storagePath: '/tmp/petty.jpg',
-          sha256: 'a'.repeat(64),
-          draft: {
-            kind: 'purchase',
-            invoiceNumber: 'CAP-1405-1',
-            date: '2026-04-21',
-            sellerName: '@PettyVendor',
-            sellerTaxId: '4444444444',
-            currency: 'IRR',
-            fxRate: '1',
-            items: [{ total: '300.00' }],
-            tax: '30.00',
+          sourceKind: 'image',
+          sourceSha256: 'a'.repeat(64),
+          createdBy: TENANT_A,
+          extracted: {
+            draft: {
+              kind: 'purchase',
+              invoiceNumber: 'CAP-999',
+              date: '2026-04-21',
+              sellerName: '@PettyVendor',
+              sellerTaxId: '4444444444',
+              currency: 'IRR',
+              fxRate: '1',
+              items: [{ total: '300.00' }],
+              tax: '30.00',
+            },
           },
-        } as Partial<CaptureDocumentEntity>),
+          edited: null,
+        }),
       );
     });
 
-    await testDb.asTenant(TENANT_B, async (m) => {
+    await testDb.scope.run(TENANT_B, async (m: EntityManager) => {
       const invRepo = m.getRepository(InvoiceEntity);
       await invRepo.save(
         invRepo.create({
           tenantId: TENANT_B,
           taxInvoiceNumber: 'B-ONLY-1',
           direction: InvoiceDirection.SALE,
-          jurisdiction: InvoiceJurisdiction.DOMESTIC,
+          jurisdiction: InvoiceJurisdiction.IR,
           einvoiceType: EInvoiceType.RETAIL,
           subject: InvoiceSubject.ORIGINAL,
           status: InvoiceStatus.ISSUED,
           currency: Currency.IRR,
           fxRate: '1',
+          sellerInfo: { name: 'Tenant B Seller', nationalId: '8888888888' },
           buyerInfo: { name: 'Tenant B Buyer', nationalId: '9999999999' },
           items: [
             {
@@ -233,7 +240,7 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
     expect(txCsv).not.toContain('B-ONLY-1');
 
     const purCsv = await seasonal.purchasesCsv(TENANT_A, 1405, 1, 'off_system');
-    expect(purCsv).toContain('CAP-1405-1');
+    expect(purCsv).toContain('CAP-999');
     expect(purCsv).toContain("'@PettyVendor");
     expect(purCsv).not.toContain('P-1405-1');
   });
