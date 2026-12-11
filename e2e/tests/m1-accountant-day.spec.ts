@@ -2155,7 +2155,9 @@ test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () =
 
     await send(page, 'POST', 'accounting/chart-templates/iran-trading/apply', {}, 200);
     x.fiscalYearId = (await send<{ id: number }>(page, 'POST', 'accounting/fiscal-years', { ...FY }, 201)).id;
+    await send(page, 'POST', `accounting/fiscal-years/${x.fiscalYearId}/adjustment-period`, { open: true }, 200);
     await postVoucherX(page, OPENING_VOUCHER);
+    await send(page, 'POST', `accounting/fiscal-years/${x.fiscalYearId}/adjustment-period`, { open: false }, 200);
     await send(page, 'PUT', 'posting-rules/invoice.sale.issue/roles/revenue', { accountCode: '4020' }, 204);
 
     const item = await send<{ id: number }>(
