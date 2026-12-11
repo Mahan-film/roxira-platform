@@ -6,8 +6,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * partial/full FIFO consumption during the rollback window, and record
  * `rolled_back_at` / `rollback_actor_id` on `data_import_batches`.
  */
-export class AddMigrationBatchIdAndRollbackAudit1789900099000 implements MigrationInterface {
-  name = 'AddMigrationBatchIdAndRollbackAudit1789900099000';
+export class AddMigrationBatchIdAndRollbackAudit1789900105000 implements MigrationInterface {
+  name = 'AddMigrationBatchIdAndRollbackAudit1789900105000';
 
   private readonly stampedTables = [
     'fin_chart_of_accounts',
