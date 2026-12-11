@@ -633,7 +633,7 @@ def _do_login(identifier: str, password: str) -> Dict[str, Any]:
                 "SELECT COUNT(*) FROM users WHERE password_hash IS NOT NULL AND password_hash != '' AND password_hash NOT LIKE 'pbkdf2_sha256$%'"
             ).fetchone()[0]
             conn.commit()
-        logger.info("[AUTH] Upgraded legacy password hash; remaining legacy rows=%d", remaining)
+        logger.info("[AUTH] Upgraded legacy hash; remaining legacy rows=%d", remaining)
     token = issue_jwt(user)
     return {
         "status": "AUTHENTICATED",
