@@ -84,6 +84,26 @@ function PrintFormBuilderPage() {
   const [newItemCount, setNewItemCount] = useState("4");
   const [barcodePrinting, setBarcodePrinting] = useState(false);
 
+  const applyTemplateToForm = (def: PrintTemplateDto | null | undefined) => {
+    if (!def) {
+      setTitle("");
+      setIsDefault(false);
+      setShowLogo(false);
+      setLogoUrl("");
+      setFooterNote("");
+      setColumns([]);
+      setEditingTemplateId(null);
+      return;
+    }
+    setTitle(def.title);
+    setIsDefault(def.isDefault);
+    setShowLogo(def.showLogo);
+    setLogoUrl(def.logoUrl ?? "");
+    setFooterNote(def.options?.footerNote ?? "");
+    setColumns(def.columnsConfig ?? []);
+    setEditingTemplateId(def.id > 0 ? def.id : null);
+  };
+
   const fetchTemplates = async (resetSelection = false) => {
     setLoading(true);
     setError(null);
@@ -96,13 +116,7 @@ function PrintFormBuilderPage() {
         const def =
           (await getDefaultPrintTemplate(docType, paperSize)) ??
           (await getPrintTemplatePreset(docType, paperSize));
-        setTitle(def.title);
-        setIsDefault(def.isDefault);
-        setShowLogo(def.showLogo);
-        setLogoUrl(def.logoUrl ?? "");
-        setFooterNote(def.options?.footerNote ?? "");
-        setColumns(def.columnsConfig ?? []);
-        setEditingTemplateId(def.id > 0 ? def.id : null);
+        applyTemplateToForm(def);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "خطا در دریافت قالب‌های چاپ");
@@ -126,13 +140,7 @@ function PrintFormBuilderPage() {
           (await getDefaultPrintTemplate(docType, paperSize)) ??
           (await getPrintTemplatePreset(docType, paperSize));
         if (cancelled) return;
-        setTitle(def.title);
-        setIsDefault(def.isDefault);
-        setShowLogo(def.showLogo);
-        setLogoUrl(def.logoUrl ?? "");
-        setFooterNote(def.options?.footerNote ?? "");
-        setColumns(def.columnsConfig ?? []);
-        setEditingTemplateId(def.id > 0 ? def.id : null);
+        applyTemplateToForm(def);
       } catch (err: unknown) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "خطا در دریافت قالب‌های چاپ");

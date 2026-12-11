@@ -130,7 +130,11 @@ export function InvoicePrintView({
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => printSalesInvoice(invoice, statusLabel(invoice.status), templates.a4)}
+              onClick={() =>
+                templates.a4
+                  ? printSalesInvoice(invoice, statusLabel(invoice.status), templates.a4)
+                  : printSalesInvoice(invoice, statusLabel(invoice.status))
+              }
             >
               <Printer />
               چاپ
