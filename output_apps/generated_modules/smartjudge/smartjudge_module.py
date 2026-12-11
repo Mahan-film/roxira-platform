@@ -1,5 +1,6 @@
 
 import io, wave
+import logging as _logging
 
 from output_apps.ecosystem_core.src.factory.smartjudge_live_voice import router as live_voice_router
 
@@ -29,6 +30,7 @@ from output_apps.generated_modules.smartjudge import voice_stt as _voice_stt
 from output_apps.generated_modules.smartjudge import voice_tts as _voice_tts
 from output_apps.generated_modules.smartjudge import small_talk as _small_talk
 from output_apps.generated_modules.smartjudge import legal_notes as _legal_notes
+from output_apps.generated_modules.smartjudge import phone_voice_policy as _phone_policy
 from output_apps.generated_modules.smartjudge import prompt_library as _prompt_library
 from output_apps.generated_modules.smartjudge import source_filter as _source_filter
 from output_apps.generated_modules.smartjudge import rulings_retrieval as _rulings
@@ -236,6 +238,8 @@ except Exception as _lr_import_exc:  # noqa: BLE001
         with _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartjudge-sync") as pool:
             return pool.submit(asyncio.run, coro).result(timeout=timeout)
 
+
+_sj_log = _logging.getLogger("smartjudge")
 
 router = APIRouter(
     prefix="/api/v1/apps/judge",
@@ -873,8 +877,12 @@ async def list_knowledge_nodes(
                     (n_type, limit, offset),
                 )
                 rows = cur.fetchall()
-    except Exception as exc:
-        return JSONResponse({"status": "ERROR", "message": str(exc)}, status_code=500)
+    except Exception:
+        _sj_log.exception("graph_nodes query failed")
+        return JSONResponse(
+            {"status": "ERROR", "message": "خطای داخلی سرور؛ لطفاً دوباره تلاش کنید."},
+            status_code=500,
+        )
 
     return {
         "status": "SUCCESS",
@@ -919,8 +927,12 @@ async def get_knowledge_node(slug: str):
                     (normalized, normalized),
                 )
                 row = cur.fetchone()
-    except Exception as exc:
-        return JSONResponse({"status": "ERROR", "message": str(exc)}, status_code=500)
+    except Exception:
+        _sj_log.exception("graph_nodes query failed")
+        return JSONResponse(
+            {"status": "ERROR", "message": "خطای داخلی سرور؛ لطفاً دوباره تلاش کنید."},
+            status_code=500,
+        )
 
     if not row:
         return JSONResponse(
@@ -2390,6 +2402,8 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
         target = cat_intent.get("target") or "unity_supreme_court"
         if cat_intent.get("is_number_ask"):
             direct_ans = _catalog_intent.format_deterministic_answer(cat_rows, target=target, is_voice=is_voice)
+            if is_voice and chat_auth.is_phone_gateway(user):
+                direct_ans = _phone_policy.shape_phone_reply(direct_ans)
             return _consult_body(
                 conv_id=conv_id or str(uuid.uuid4()),
                 reply=direct_ans,
@@ -2458,12 +2472,7 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
     # Abstention gate (R6 Decision 3): low score / no grounding, version conflict, out of scope, false premise, or missing as-of
     if not review_mode and not case_records:
         all_chunks = list(laws) + list(precedents)
-        chunk_scores = [
-            float(c.get("rerank_score") if c.get("rerank_score") is not None else c.get("score"))
-            for c in all_chunks
-            if isinstance(c, dict) and (c.get("rerank_score") is not None or c.get("score") is not None)
-        ]
-        top_rerank_score = max(chunk_scores) if chunk_scores else None
+        top_rerank_score = _abstention_gate.top_gate_confidence(all_chunks)
         gate_decision = _abstention_gate.evaluate_abstention_gate(
             user_text,
             retrieved_chunks=all_chunks,
@@ -2472,9 +2481,13 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
             require_grounding=True,
         )
         if gate_decision.should_abstain:
+            _abstain_reply_text = _chat_safety.to_latin_digits(gate_decision.message or "برای پاسخ قابل‌اتکا به این پرسش، اطلاعات حقوقی معتبر کافی پیدا نکردم؛ اگر جزئیات بیشتری بدهید دوباره بررسی می‌کنم.")
+            if is_voice and chat_auth.is_phone_gateway(user):
+                # Short, plain spoken line; the fixed fallback when the server's text is long or empty.
+                _abstain_reply_text = _phone_policy.phone_abstain_reply(_abstain_reply_text)
             return _consult_body(
                 conv_id=conv_id or str(uuid.uuid4()),
-                reply=_chat_safety.to_latin_digits(gate_decision.message or "اطلاعات حقوقی معتبر برای پاسخ قطعی یافت نشد."),
+                reply=_abstain_reply_text,
                 prob=None,
                 draft=None,
                 laws=[],
@@ -2547,6 +2560,9 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
                 if not grounded:
                     # Low relevance: never force a citation; ask a clarifying question instead.
                     system_msg += " " + _chat_safety.VOICE_LOW_RELEVANCE_INSTRUCTION
+                if chat_auth.is_phone_gateway(user):
+                    # Phone line only (identity from the verified gateway key, never the body).
+                    system_msg += " " + _phone_policy.PHONE_STYLE_INSTRUCTION
             elif use_prompt_library:
                 system_msg = _prompt_library.build_system_prompt(detected_domains, grounded, user_text)
             else:
@@ -2743,6 +2759,8 @@ async def _consult_core(payload: dict, request, user: chat_auth.CurrentUser, str
         _persist_task.add_done_callback(_BG_TASKS.discard)
 
     spoken_reply = clean_spoken_text(reply_msg) if is_voice else None
+    if spoken_reply and chat_auth.is_phone_gateway(user):
+        spoken_reply = _phone_policy.shape_phone_reply(spoken_reply)
     return _consult_body(
         conv_id=conv_id, reply=reply_msg, prob=prob, draft=draft, laws=laws, precedents=precedents,
         court_suggestion=court_suggestion, case_file_refs=case_file_refs,
@@ -3267,8 +3285,18 @@ async def create_payment_invoice(request: Request, payload: dict = Body(...)):
         )
 
     if result.get("status") != "SUCCESS":
-        return JSONResponse(status_code=400, content=result)
-    return result
+        _sj_log.warning("create_invoice failed: %s", str(result.get("message"))[:300])
+        return JSONResponse(
+            status_code=400,
+            content={"status": "FAILED", "message": "ایجاد فاکتور پرداخت ناموفق بود؛ لطفاً دوباره تلاش کنید."},
+        )
+    return {
+        "status": "SUCCESS",
+        "track_id": result.get("track_id"),
+        "payment_url": result.get("payment_url"),
+        "amount_rial": result.get("amount_rial"),
+        "plan_type": result.get("plan_type"),
+    }
 
 
 @router.post("/payments/verify")
@@ -3869,7 +3897,11 @@ async def calculate_damages(payload: dict = Body(...)):
             payload.get("payment_date", payload.get("payment")), "payment_date"
         )
     except ValueError as exc:
-        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+        _sj_log.info("damages input rejected: %s", exc)
+        return JSONResponse(
+            {"status": "error", "message": "ورودی‌های محاسبه نامعتبر است؛ مبلغ و تاریخ‌ها (قالب YYYY/MM) را بررسی کنید."},
+            status_code=400,
+        )
 
     stage_raw = payload.get("court_stage", payload.get("stage", "BADAWI"))
     stage_key = str(stage_raw or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -3899,7 +3931,8 @@ async def calculate_damages(payload: dict = Body(...)):
             else _damages_cbi_index(*payment)
         )
     except (TypeError, ValueError) as exc:
-        return JSONResponse({"status": "error", "message": f"شاخص تورم نامعتبر است: {exc}"}, status_code=400)
+        _sj_log.info("damages index rejected: %s", exc)
+        return JSONResponse({"status": "error", "message": "شاخص تورم نامعتبر است."}, status_code=400)
     if idx_due <= 0 or idx_pay <= 0:
         return JSONResponse(
             {"status": "error", "message": "شاخص تورم باید بزرگ‌تر از صفر باشد."}, status_code=400
@@ -4151,6 +4184,15 @@ async def run_simulation_qa():
 # اندپوینت‌های سیستمی و ارتباطی قاضی هوشمند (Stream, Health, Voice STT)
 # ===========================================================================
 
+def _public_legal_graph_health() -> dict:
+    """LightRAG health without raw exception text (details stay in server logs)."""
+    health = dict(_lightrag_health())
+    for key in ("import_error", "init_error"):
+        if health.get(key):
+            health[key] = "see server logs"
+    return health
+
+
 @router.get("/health")
 async def health_check():
     return {
@@ -4164,7 +4206,7 @@ async def health_check():
             "endpoint": "/api/v1/apps/judge/documents/convert",
             "install_hint": "pip install docling",
         },
-        "legal_graph": _lightrag_health(),
+        "legal_graph": _public_legal_graph_health(),
     }
 
 # --- تبدیل گفتار به متن (STT فوق‌سریع و دقیق با OpenAI Whisper Large V3 / Google Chirp-3) ---
@@ -4302,10 +4344,14 @@ async def transcribe_audio(request: Request, user: chat_auth.CurrentUser = Depen
         return denied
     try:
         audio_bytes, mime_type = await _read_audio_from_request(request)
-    except _AudioTooLarge as exc:
-        return chat_auth.error_json(413, str(exc), code="PAYLOAD_TOO_LARGE")
+    except _AudioTooLarge:
+        return chat_auth.error_json(413, chat_auth.MSG_UPLOAD_TOO_LARGE, code="PAYLOAD_TOO_LARGE")
     except ValueError as exc:
-        return JSONResponse({"status": "error", "message": str(exc)}, status_code=400)
+        _sj_log.info("transcribe-audio request rejected: %s", exc)
+        return JSONResponse(
+            {"status": "error", "message": "درخواست صوتی نامعتبر است؛ فایل صوتی را با فرمت multipart/form-data یا JSON ارسال کنید."},
+            status_code=400,
+        )
 
     audio_format = _detect_audio_format(mime_type)
 
@@ -4829,7 +4875,7 @@ async def chat_stream(request: Request, payload: dict = Body(default=None)):
                 last_error = f"{type(exc).__name__}: {exc}"
                 print(f"[SMARTJUDGE][STREAM-FAIL] model={model}: {last_error}", file=sys.stderr)
 
-        yield _sse_frame("error", {"message": f"مسیریابی OpenRouter ناموفق بود: {last_error}"})
+        yield _sse_frame("error", {"message": "مسیریابی OpenRouter ناموفق بود؛ لطفاً دوباره تلاش کنید."})
         yield _sse_frame("done", {"model": None})
 
     return StreamingResponse(
@@ -5601,7 +5647,7 @@ def _resolve_citation_collection(environ=None) -> str:
 CITATION_QDRANT_COLLECTION = _resolve_citation_collection()
 CITATION_MISMATCH_FLAG = "[فاقد تطابق رسمی]"
 CITATION_GUARD_QDRANT_ENABLED = os.environ.get("ROXIRA_CITATION_GUARD_QDRANT", "1") != "0"
-CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "1.5"))
+CITATION_QDRANT_TIMEOUT = float(os.environ.get("ROXIRA_CITATION_QDRANT_TIMEOUT", "3.0"))
 # پالایش قوانین منسوخ: هنگام پرس‌وجو از iran_laws_bge_m3 پالایهٔ {"is_active": True}
 # به‌صورت پیشفرض اعمال می‌شود تا هرگز مادهٔ منسوخ در تولید پیش‌نویس استناد نشود.
 CITATION_QDRANT_ACTIVE_ONLY = os.environ.get("ROXIRA_CITATION_QDRANT_ACTIVE_ONLY", "1") != "0"

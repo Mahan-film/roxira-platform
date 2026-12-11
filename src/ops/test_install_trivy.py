@@ -40,3 +40,12 @@ def test_install_trivy_runs_cleanly_when_installed(tmp_path: Path):
     assert res.returncode == 0
     assert "trivy 0.75.0 verified" in res.stderr
     assert str(fake_bin) == res.stdout.strip()
+
+
+def test_install_trivy_download_is_time_bounded():
+    # #965: the download stalled through the box proxy and hung \"Install Trivy\" until the job cap.
+    curl = [l for l in SCRIPT.read_text(encoding="utf-8").splitlines() if l.strip().startswith("curl ")]
+    assert curl
+    for line in curl:
+        assert "--connect-timeout 20" in line
+        assert "--max-time 180" in line
