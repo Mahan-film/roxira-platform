@@ -1,0 +1,124 @@
+name: Build arm64 images
+
+# Off-prod container image builds (#1559 / #1529 phase 1).
+# Builds enterprise_app, backend and frontend natively on ubuntu-24.04-arm
+# and pushes ghcr.io/mahan-film/roxira-*:<sha> and :main on push to main.
+# Only public build args (GIT_SHA, internal service URLs, NEXT_PUBLIC_*) are passed.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "output_apps/enterprise_hub/frontend/public/autonomous_dashboard.json"
+      - "output_apps/enterprise_hub/frontend/public/tech_radar_report.json"
+      - "TECH_RADAR_*"
+  pull_request:
+    paths:
+      - ".github/workflows/build-images.yml"
+      - "Dockerfile.prod"
+      - "output_apps/enterprise_hub/Dockerfile"
+      - "output_apps/enterprise_hub/frontend/Dockerfile"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.service }} (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: enterprise_app
+            image: ghcr.io/mahan-film/roxira-app
+            context: .
+            dockerfile: Dockerfile.prod
+          - service: roxira_enterprise_backend
+            image: ghcr.io/mahan-film/roxira-backend
+            context: ./output_apps/enterprise_hub
+            dockerfile: ./output_apps/enterprise_hub/Dockerfile
+          - service: roxira_enterprise_frontend
+            image: ghcr.io/mahan-film/roxira-frontend
+            context: ./output_apps/enterprise_hub/frontend
+            dockerfile: ./output_apps/enterprise_hub/frontend/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image (arm64)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: |
+            ${{ matrix.image }}:${{ github.sha }}
+            ${{ matrix.image }}:main
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.roxira.git_sha=${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            NEST_API_ORIGIN=http://roxira_enterprise_backend:3000
+            JUDGE_API_ORIGIN=http://roxira_app_prod:8000
+            NEXT_PUBLIC_UMAMI_WEBSITE_ID=${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID }}
+            NEXT_PUBLIC_UMAMI_WEBSITE_ID_GHAZI=${{ vars.NEXT_PUBLIC_UMAMI_WEBSITE_ID_GHAZI }}
+          cache-from: type=gha,scope=${{ matrix.service }}-arm64
+          cache-to: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && format('type=gha,mode=max,scope={0}-arm64', matrix.service) || '' }}
+
+      - name: Smoke test built image and record size
+        env:
+          IMAGE_REF: ${{ matrix.image }}:${{ github.sha }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          case "$SERVICE" in
+            enterprise_app)
+              docker run --rm --entrypoint python3 "$IMAGE_REF" -c "import fastapi, uvicorn; print('enterprise_app ok')"
+              ;;
+            roxira_enterprise_backend)
+              docker run --rm --entrypoint sh "$IMAGE_REF" -c "test -f /app/dist/main.js && node -v"
+              ;;
+            roxira_enterprise_frontend)
+              docker run --rm --entrypoint sh "$IMAGE_REF" -c "test -f /app/server.js && node -v"
+              ;;
+            *)
+              echo "unknown service: $SERVICE" >&2
+              exit 1
+              ;;
+          esac
+          size_bytes="$(docker image inspect "$IMAGE_REF" --format '{{.Size}}')"
+          echo "${SERVICE} (${IMAGE_REF}): ${size_bytes} bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push image tags to GHCR
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        env:
+          IMAGE: ${{ matrix.image }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE}:${SHA}"
+          docker push "${IMAGE}:main"

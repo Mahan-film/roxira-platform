@@ -193,7 +193,7 @@ export async function replaceContractAllowances(
 ): Promise<ContractAllowance[]> {
   return apiRequest<ContractAllowance[]>(`${HR_ENDPOINT}/contracts/${contractId}/allowances`, {
     method: "PUT",
-    body: JSON.stringify({ allowances }),
+    body: { allowances },
   });
 }
 
@@ -222,7 +222,7 @@ export async function setStatutoryParameter(
 ): Promise<StatutoryParameter[]> {
   return apiRequest<StatutoryParameter[]>(`${HR_ENDPOINT}/statutory-parameters`, {
     method: "PUT",
-    body: JSON.stringify(payload),
+    body: payload,
   });
 }
 

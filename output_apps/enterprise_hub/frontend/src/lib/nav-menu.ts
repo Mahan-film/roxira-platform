@@ -63,6 +63,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["sales", "order", "quotation", "سفارش", "پیش‌فاکتور", "حواله", "فروش", "سطح قیمت"],
       },
       {
+        href: "/app/sales/returns",
+        label: "برگشت از فروش",
+        icon: "RotateCcw",
+        module: "invoicing",
+        keywords: ["sales return", "برگشت", "مرجوعی", "برگشت کالا", "حواله تحویل"],
+      },
+      {
         href: "/app/invoicing",
         label: "صورتحساب‌ها",
         icon: "ReceiptText",
@@ -77,8 +84,15 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["pos", "صندوق", "فروش سریع", "آفلاین"],
       },
       {
+        href: "/app/invoicing/pos/day-end",
+        label: "پایان روز صندوق",
+        icon: "Calculator",
+        module: "invoicing",
+        keywords: ["پایان روز", "صندوق", "گزارش روزانه", "pos", "day-end"],
+      },
+      {
         href: "/app/crm",
-        label: "مشتریان و طرف‌حساب‌ها",
+        label: "مشتریان و سرنخ‌ها",
         icon: "Contact",
         module: "crm",
         keywords: ["customer", "lead", "مشتری", "سرنخ", "crm"],
@@ -96,6 +110,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "Warehouse",
         module: "inventory",
         keywords: ["stock", "warehouse", "کالا", "انبار", "موجودی", "رسید", "خرید", "هزینه"],
+      },
+      {
+        href: "/app/inventory/openings",
+        label: "موجودی اول دوره",
+        icon: "Boxes",
+        module: "inventory",
+        keywords: ["opening stock", "موجودی اول دوره", "موجودی افتتاحیه", "انبارگردانی", "شروع انبار"],
       },
       {
         href: "/app/inventory/production",
@@ -196,6 +217,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["fiscal", "year", "سال مالی", "دوره مالی", "بستن حساب"],
       },
       {
+        href: "/app/accounting/fx-revaluation",
+        label: "تسعیر ارز پایان دوره",
+        icon: "Banknote",
+        module: "accounting",
+        keywords: ["fx", "revaluation", "تسعیر ارز", "حساب ارزی", "سود و زیان ارزی", "مابه‌التفاوت ارز"],
+      },
+      {
         href: "/app/accounting/recurring-vouchers",
         label: "اسناد مکرر",
         icon: "RotateCcw",
@@ -281,6 +309,20 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "ShoppingCart",
         module: "invoicing",
         keywords: ["خرید", "تأمین‌کننده", "گزارش خرید", "purchases"],
+      },
+      {
+        href: "/app/reports/cheques",
+        label: "گزارش چک‌ها",
+        icon: "Banknote",
+        module: "cheques",
+        keywords: ["چک", "پرتفوی چک", "چک برگشتی", "سررسید چک", "بانک"],
+      },
+      {
+        href: "/app/reports/party-statement",
+        label: "صورت‌حساب طرف حساب",
+        icon: "Users",
+        module: "accounting",
+        keywords: ["صورت‌حساب", "طرف حساب", "بدهکار", "بستانکار", "party statement", "ageing"],
       },
       {
         href: "/app/accounting/report-builder",

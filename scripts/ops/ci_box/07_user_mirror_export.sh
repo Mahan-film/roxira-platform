@@ -63,7 +63,8 @@ fi
 say "job: box-mirror.sh"
 put "$LIB/box-mirror.sh" 755 <<'JOB'
 #!/bin/bash
-# Nightly: git clone --mirror on first run, git remote update --prune afterwards.
+# Nightly: git clone --mirror on first run, git fetch --prune afterwards (a mirror clone fetches +refs/*:refs/*).
+# Not `git remote update -q`: that subcommand has no -q switch and failed every night 2026-11-22..28.
 set -euo pipefail
 REPO="${REPO:-Mahan-film/roxira-platform}"   # the units set no REPO; default to the canonical repo
 DEST="${MIRROR_DIR:-/srv/data/mirror/roxira-platform.git}"
@@ -79,7 +80,7 @@ if [ ! -d "$DEST" ]; then
   mv "$tmp" "$DEST"
   echo "$(stamp) cloned" >> "$STATE/mirror.log"
 else
-  "${GIT[@]}" -C "$DEST" remote update --prune -q || fail "remote update"
+  "${GIT[@]}" -C "$DEST" fetch --prune --quiet origin || fail "fetch"
 fi
 git -C "$DEST" for-each-ref --count=1 >/dev/null || fail "empty mirror"
 head=$(git -C "$DEST" log -1 --format=%cI --all 2>/dev/null || echo unknown)

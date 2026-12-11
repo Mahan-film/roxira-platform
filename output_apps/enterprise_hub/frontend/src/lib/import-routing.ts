@@ -30,7 +30,7 @@ const ACCEPTED_STATUSES = new Set(["supported", "partial", "heuristic"]);
  * formats the whole-database tab reads.
  */
 export const FALLBACK_ACCEPT =
-  ".csv,.db,.dbf,.iif,.jpeg,.jpg,.json,.ods,.ofx,.pdf,.png,.prn,.qbo,.qfx,.sql,.sqlite,.tsv,.txt,.webp,.xls,.xlsx,.xml,.zip";
+  ".csv,.db,.dbf,.docx,.iif,.jpeg,.jpg,.json,.markdown,.md,.ods,.ofx,.pdf,.png,.prn,.qbo,.qfx,.sql,.sqlite,.tsv,.txt,.webp,.xls,.xlsx,.xml,.zip";
 
 export function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
@@ -108,4 +108,18 @@ export function clearResumeJobId(
   } catch {
     // storage disabled
   }
+}
+
+/** Human label for a server-detected format id (`analysis.format.id`); unknown ids show as-is. */
+const FORMAT_LABELS: Record<string, string> = {
+  csv: "CSV", tsv: "TSV", "fixed-width": "متن عرض‌ثابت", json: "JSON", xml: "XML",
+  "html-table": "جدول HTML", xlsx: "Excel (XLSX)", xls: "Excel (XLS)", ods: "OpenDocument (ODS)",
+  docx: "Word (DOCX)", markdown: "جدول Markdown", datev: "DATEV EXTF", dbf: "DBF",
+  sqlite: "SQLite", sql: "SQL", "sql-mysql": "SQL (MySQL)", "sql-postgres": "SQL (PostgreSQL)",
+  "sql-mssql": "SQL (T-SQL)", iif: "QuickBooks IIF", ofx: "OFX / QBO", zip: "ZIP", multi: "چند فایل",
+  pdf: "PDF", image: "تصویر",
+};
+
+export function formatLabel(id: string): string {
+  return FORMAT_LABELS[id] ?? id;
 }
