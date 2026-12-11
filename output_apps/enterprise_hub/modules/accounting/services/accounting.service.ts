@@ -1394,6 +1394,15 @@ export class AccountingService {
     return this.reverseWithin(tenantId, id, options, manager);
   }
 
+  /** Deletes an unposted draft/temporary entry inside the caller's transaction. */
+  async deleteUnpostedEntry(
+    tenantId: string,
+    entryId: number,
+    manager: EntityManager,
+  ): Promise<void> {
+    await this.accountingRepository.deleteUnpostedEntry(tenantId, entryId, manager);
+  }
+
   private async reverseWithin(
     tenantId: string,
     id: number,

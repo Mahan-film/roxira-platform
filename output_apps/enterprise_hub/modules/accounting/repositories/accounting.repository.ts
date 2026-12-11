@@ -1159,4 +1159,18 @@ export class AccountingRepository {
       return qb.getMany();
     });
   }
+
+  /** Deletes an unposted (DRAFT/TEMPORARY) entry within an existing transaction. */
+  async deleteUnpostedEntry(
+    tenantId: string,
+    entryId: number,
+    outerManager: EntityManager,
+  ): Promise<void> {
+    await this.scope.within(tenantId, outerManager, async (manager) => {
+      await manager.query(
+        `DELETE FROM "fin_journal_entries" WHERE "tenant_id" = $1 AND "id" = $2 AND "status" <> 'POSTED'`,
+        [tenantId, entryId],
+      );
+    });
+  }
 }

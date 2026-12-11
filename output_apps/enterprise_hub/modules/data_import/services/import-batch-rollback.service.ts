@@ -112,10 +112,7 @@ export class ImportBatchRollbackService {
             );
             reversedVouchers += 1;
           } else {
-            await manager.query(
-              `DELETE FROM "fin_journal_entries" WHERE "tenant_id" = $1 AND "id" = $2`,
-              [tenantId, entry.id],
-            );
+            await this.accountingService.deleteUnpostedEntry(tenantId, entry.id, manager);
           }
         }
       }
