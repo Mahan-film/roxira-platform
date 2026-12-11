@@ -20,7 +20,12 @@ Switching the backend to `roxira_app` activates kernel-enforced multi-tenant iso
 | Role | Used By | Privileges & Restrictions |
 | :--- | :--- | :--- |
 | `enterprise_admin` | Migrations, Python AI Core, backups, `agent_db.sh` | Owner, superuser (`rolsuper=true`, `rolbypassrls=true`). Full DDL & DML. |
-| `roxira_app` | NestJS Enterprise Hub (`output_apps/enterprise_hub`) via PgBouncer | Restricted runtime role (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`).<br>• `SELECT, INSERT, UPDATE, DELETE` on application tables and sequences.<br>• Read-only (`SELECT`) on `migrations`.<br>• Append-only (`SELECT, INSERT`) on `audit_log` (no UPDATE/DELETE).<br>• **No DDL privileges** (`CREATE TABLE`, `ALTER TABLE`, `DROP`, `TRUNCATE` denied). |
+| `roxira_app` | NestJS Enterprise Hub (`output_apps/enterprise_hub`) via PgBouncer | Restricted runtime role (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`).<br>• `SELECT, INSERT, UPDATE, DELETE` on application tables and sequences.<br>• Read-only (`SELECT`) on `migrations`.<br>• Append-only (`SELECT, INSERT`) on `audit_log` (no UPDATE/DELETE).<br>• **No DDL or PG17 `MAINTAIN` privileges** (`CREATE TABLE`, `ALTER TABLE`, `DROP`, `TRUNCATE`, `VACUUM`/`ANALYZE` denied). |
+
+### 1.3 PgBouncer Zero-Downtime `roxira_rls` Alias & Session Reset
+- `docker-compose.prod.yml` sets `SERVER_RESET_QUERY=DISCARD ALL` and `SERVER_RESET_QUERY_ALWAYS=1` on `pgbouncer_prod` so session GUCs (`app.tenant_id`, `app.user_id`, `app.current_tenant`) never leak across pooled transactions.
+- `roxira_enterprise_backend` reads `DATABASE_NAME=${APP_DB_NAME:-enterprise_db}`, allowing a zero-downtime PgBouncer pool alias (`APP_DB_NAME=roxira_rls` pointing to `enterprise_db`) during cutover so `roxira_app` traffic uses an isolated pool without sharing server connections with `enterprise_admin`.
+- `scripts/ops/db_app_role.sh verify` asserts both zero `MAINTAIN` privileges on PG17+ and that every `pg_policies` expression using `current_setting(...)` wraps it in `NULLIF(..., '')` (empty-string-safe).
 
 ---
 

@@ -68,6 +68,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE $OWNER IN SCHEMA public GRANT USAGE, SELECT ON
 -- The application reads migration history and appends to the audit log, nothing more.
 REVOKE INSERT, UPDATE, DELETE ON migrations FROM $ROLE;
 REVOKE UPDATE, DELETE ON audit_log FROM $ROLE;
+DO \$\$
+BEGIN
+  IF current_setting('server_version_num')::int >= 170000 THEN
+    EXECUTE 'REVOKE MAINTAIN ON ALL TABLES IN SCHEMA public FROM $ROLE';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE $OWNER IN SCHEMA public REVOKE MAINTAIN ON TABLES FROM $ROLE';
+  END IF;
+END
+\$\$;
 SELECT 'tables granted: ' || count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND has_table_privilege('$ROLE', c.oid, 'SELECT');
 SQL
@@ -136,6 +144,12 @@ cmd_verify() {
   missing="$(admin_psql -qtAX -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT has_table_privilege('$ROLE', c.oid, 'SELECT')")"
   if [ "$missing" = 0 ]; then ok "every table is readable"; else bad "$missing tables without grants: rerun apply"; fi
+  local pg_ver
+  pg_ver="$(admin_psql -qtAX -c "SELECT current_setting('server_version_num')::int")"
+  if [ "$pg_ver" -ge 170000 ]; then
+    expect "no MAINTAIN privilege on tables (PG17)" "0" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND has_table_privilege('$ROLE', c.oid, 'MAINTAIN')"
+  fi
+  expect "all current_setting() RLS policies use NULLIF" "0" "SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND ((coalesce(qual, '') ~* 'current_setting\(' AND coalesce(qual, '') !~* 'nullif\s*\(\s*current_setting\(') OR (coalesce(with_check, '') ~* 'current_setting\(' AND coalesce(with_check, '') !~* 'nullif\s*\(\s*current_setting\('))"
   [ "$CHECK_FAILED" = 0 ] || die "verify failed; do not switch"
   log "verify passed"
 }
