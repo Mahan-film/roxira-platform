@@ -1,5 +1,9 @@
 import 'reflect-metadata';
+import { getQueueToken } from '@nestjs/bullmq';
+import { MODULE_METADATA } from '@nestjs/common/constants';
 import { Job } from 'bullmq';
+import { TENANT_EXPORT_QUEUE } from '../../tenants/services/tenant-cancellation.service';
+import { DataImportModule } from '../data-import.module';
 import { TenantFullExportProcessor } from './tenant-full-export.processor';
 
 describe('TenantFullExportProcessor', () => {
@@ -40,5 +44,17 @@ describe('TenantFullExportProcessor', () => {
       filename: 'tenant-100-export-20261116.zip',
       checksum: 'abc123sha256',
     });
+  });
+
+  it('registers TENANT_EXPORT_QUEUE inside DataImportModule for TenantFullExportProcessor', () => {
+    const imports: any[] = Reflect.getMetadata(MODULE_METADATA.IMPORTS, DataImportModule) ?? [];
+    const bullExportProviders = imports.flatMap((imp) => {
+      if (imp && Array.isArray(imp.exports)) return imp.exports;
+      return [];
+    });
+    const hasExportQueue = bullExportProviders.some(
+      (exp) => exp === getQueueToken(TENANT_EXPORT_QUEUE) || (exp && exp.provide === getQueueToken(TENANT_EXPORT_QUEUE)),
+    );
+    expect(hasExportQueue).toBe(true);
   });
 });
