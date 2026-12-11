@@ -443,17 +443,8 @@ export class DataImportBatchRepository {
           break;
         case 'accounting-opening-balances':
         case 'accounting-journal-lines':
-          if (numericIds.length > 0) {
-            await m.query(
-              `UPDATE "fin_journal_entries"
-                 SET "migration_batch_id" = $1
-               WHERE "tenant_id" = $2
-                 AND "id" = ANY($3::int[])
-                 AND "migration_batch_id" IS NULL
-                 AND "status" <> 'POSTED'`,
-              [batchId, tenantId, numericIds],
-            );
-          }
+          // Stamped at INSERT time inside AccountingRepository.persistJournalEntry to respect
+          // the immutable posted-voucher trigger and ledger-write-paths static guard.
           break;
         case 'parties':
           if (numericIds.length > 0) {
