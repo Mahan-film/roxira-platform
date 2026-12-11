@@ -21,13 +21,13 @@ qdrant_http="$(curl -s -o /dev/null -w '%{http_code}' "${QDRANT_URL}/readyz")"
 restic snapshots --repo "${RESTIC_ROOT}/restic" >/dev/null
 cfd_http="$(curl -s -o /dev/null -w '%{http_code}' "$CFD_READY_URL")"
 
-python3 - "$pg_ver" "$role_flags" "$maintain_cnt" "$PG_DB" "$valkey_pong" "$QDRANT_PATH" "$qdrant_http" "$RESTIC_ROOT" "$cfd_http" <<'PY'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 - "$SCRIPT_DIR" "$pg_ver" "$role_flags" "$maintain_cnt" "$PG_DB" "$valkey_pong" "$QDRANT_PATH" "$qdrant_http" "$RESTIC_ROOT" "$cfd_http" <<'PY'
 import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, sys.argv[1])
 from cutover_contract import CutoverProbeInput, validate_cutover_probe
 
-pg_ver, role_flags, maintain_cnt, pg_db, valkey_pong, q_path, q_http, r_root, cfd_http = sys.argv[1:10]
+pg_ver, role_flags, maintain_cnt, pg_db, valkey_pong, q_path, q_http, r_root, cfd_http = sys.argv[2:11]
 user, rolsuper, rolbypass = role_flags.strip().split("|")
 probe = CutoverProbeInput(
     pg_version_num=int(pg_ver),
