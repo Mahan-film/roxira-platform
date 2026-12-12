@@ -90,7 +90,7 @@ export default async function LawsIndexPage() {
       {laws.length === 0 ? (
         <p className="rounded-2xl border border-border bg-card/60 p-6 text-sm text-muted-foreground">
           در حال حاضر فهرست قوانین در دسترس نیست. لطفاً از طریق{" "}
-          <Link href="/chat" className="text-amber-300 hover:underline">
+          <Link href="/chat" className="text-amber-300 underline underline-offset-4">
             قاضی هوشمند
           </Link>{" "}
           جست‌وجو کنید.
@@ -136,7 +136,7 @@ export default async function LawsIndexPage() {
         <Gavel className="size-5 shrink-0 text-amber-300" />
         <span className="text-muted-foreground">
           برای یافتن مادهٔ مرتبط با پروندهٔ خود و تحلیل آن، از{" "}
-          <Link href="/chat" className="font-semibold text-amber-300 hover:underline">
+          <Link href="/chat" className="font-semibold text-amber-300 underline underline-offset-4">
             دستیار حقوقی قاضی هوشمند
           </Link>{" "}
           استفاده کنید.
