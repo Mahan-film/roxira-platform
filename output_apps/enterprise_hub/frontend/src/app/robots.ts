@@ -58,7 +58,7 @@ const MALICIOUS_BOTS = [
 ];
 
 /** مسیرهای فنی/محافظت‌شده که خزش آن‌ها هیچ ارزش سئویی ندارد. */
-const TECHNICAL_DISALLOW = ["/api/", "/docs", "/enterprise-hub/", "/_next/"];
+const TECHNICAL_DISALLOW = ["/api/", "/app/", "/app", "/admin/", "/admin", "/docs", "/enterprise-hub/", "/_next/"];
 
 /**
  * گاردریل‌های اختصاصی هر دامنه برای جلوگیری از محتوای تکراری و اتلاف
