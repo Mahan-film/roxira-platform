@@ -152,8 +152,11 @@ export function EnSettlementPanel() {
         </div>
 
         <div className="mt-4 flex items-center justify-between rounded-lg border border-border bg-background/60 px-3 py-2">
-          <span className="text-xs text-muted-foreground">Invoice amount</span>
+          <label htmlFor="settlement-invoice-amount" className="text-xs text-muted-foreground">
+            Invoice amount
+          </label>
           <input
+            id="settlement-invoice-amount"
             type="number"
             min={1}
             value={amount}

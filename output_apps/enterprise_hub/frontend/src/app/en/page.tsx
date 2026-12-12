@@ -578,7 +578,7 @@ Request early access and we will contact you.`}</code>
               llms.txt
             </a>
           </div>
-          <span className="font-mono text-[10px] text-slate-500">
+          <span className="font-mono text-[10px] text-slate-400">
             © {new Date().getFullYear()} Roxira
           </span>
         </div>

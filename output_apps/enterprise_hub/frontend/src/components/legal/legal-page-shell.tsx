@@ -21,7 +21,7 @@ export function LegalPageShell({ children }: { children: React.ReactNode }) {
             </span>
             <span className="flex flex-col leading-tight">
               <span className="text-sm font-bold text-white">قاضی هوشمند</span>
-              <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+              <span className="font-mono text-[10px] text-slate-400" dir="ltr">
                 ghazihoushmand.ir
               </span>
             </span>
