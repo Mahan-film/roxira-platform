@@ -154,7 +154,7 @@ export default function ReportBuilderPage() {
                   key={ds.id}
                   type="button"
                   onClick={() => setSelectedDataset(ds.id)}
-                  className={`p-4 rounded-lg border text-right transition-all ${
+                  className={`p-4 rounded-lg border text-start transition-all ${
                     selectedDataset === ds.id
                       ? "border-primary bg-primary/5 shadow-sm"
                       : "border-border hover:bg-muted/50"
@@ -310,9 +310,9 @@ export default function ReportBuilderPage() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="text-right w-12">#</TableHead>
+                        <TableHead className="text-start w-12">#</TableHead>
                         {result.columns.map((c) => (
-                          <TableHead key={c.id} className="text-right">
+                          <TableHead key={c.id} className="text-start">
                             {c.labelFa}
                           </TableHead>
                         ))}

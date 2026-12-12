@@ -84,6 +84,7 @@ const SALE_ROWS: readonly InvoiceRow[] = [
 const PURCHASE_ROWS: readonly InvoiceRow[] = [
   ['stock', 'inventory', 'ورود کالا به انبار'],
   ['purchases', 'purchases', 'خرید کالا و خدمات'],
+  ['cogs', 'cogs', 'تفاوت بهای تمام‌شده برگشت خرید'],
   ['vat', 'vat_input', 'مالیات بر ارزش افزوده خرید'],
   ['payable', 'payable', '', true],
 ];

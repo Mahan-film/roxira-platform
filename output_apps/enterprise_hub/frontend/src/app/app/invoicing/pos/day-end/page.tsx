@@ -63,7 +63,7 @@ export default function PosDayEndPage() {
 
   return (
     <EnterpriseRouteGuard>
-      <div className="space-y-6">
+      <div className="space-y-6" data-testid="pos-day-end-page">
         <PageHeader
           title="بستن پایان روز صندوق و گزارش فروش روزانه"
           description="جمع فروش روزانه به تفکیک نقد، کارت‌خوان و انتقال بانکی و تطبیق موجودی نقدی صندوق"
@@ -76,12 +76,18 @@ export default function PosDayEndPage() {
               <Label htmlFor="targetDate">تاریخ گزارش</Label>
               <Input
                 id="targetDate"
+                data-testid="pos-day-end-date"
                 type="date"
                 value={targetDate}
                 onChange={(e) => setTargetDate(e.target.value)}
               />
             </div>
-            <Button type="button" onClick={loadSummary} disabled={loading}>
+            <Button
+              type="button"
+              onClick={loadSummary}
+              disabled={loading}
+              data-testid="pos-day-end-refresh"
+            >
               {loading ? (
                 <Loader2 className="me-2 size-4 animate-spin" />
               ) : (

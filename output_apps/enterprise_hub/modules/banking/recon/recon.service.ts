@@ -4,14 +4,16 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  Optional,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { sniffFileKind } from '../../data_import/parsers/file-kind';
 import { AccountingService } from '../../accounting/services/accounting.service';
-import { minorToDecimal } from '../../accounting/money';
+import { minorToDecimal, parseMinor } from '../../accounting/money';
+import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { BankCode } from '../enums/banking.enum';
-import { BankingService } from '../services/banking.service';
+import { BankingService, resolvePostedBankLineId } from '../services/banking.service';
 import {
   buildHistory,
   Category,
@@ -94,6 +96,7 @@ export class ReconService {
     private readonly repo: ReconRepository,
     private readonly banking: BankingService,
     private readonly accounting: AccountingService,
+    @Optional() private readonly postingRules?: PostingRulesService,
   ) {}
 
   // ================================================================== settings
@@ -854,29 +857,95 @@ export class ReconService {
       throw new BadRequestException('حساب مقابل نمی‌تواند همان حساب بانک باشد.');
     }
     const isIn = draft.direction === 'in';
-    return this.repo.runInTransaction(async (manager) => {
-      const entry = await this.accounting.createJournalEntry(
+    const docType = isIn ? 'bank.receipt' : 'bank.payment';
+
+    let sourceId = String(draft.id);
+    let entryNumber = `RCN-${draft.id}`;
+    if (this.postingRules) {
+      const prior = await this.postingRules.findSource(
         tenantId,
-        {
-          entryNumber: `RCN-${draft.id}`,
-          date: draft.entry_date,
-          description: draft.description,
-          lines: [
-            { accountCode: account.ledgerAccountCode, debit: isIn ? draft.amount : '0', credit: isIn ? '0' : draft.amount, description: draft.description },
-            { accountCode: draft.counter_account_code, debit: isIn ? '0' : draft.amount, credit: isIn ? draft.amount : '0', description: draft.description },
-          ],
-        },
-        manager,
+        'bank_recon_draft',
+        sourceId,
+        docType,
       );
-      const bankLine = entry.lines.find((line) => line.accountId === account.ledgerAccountId);
-      if (!bankLine) {
+      if (prior?.entryId && !prior.reversalEntryId && typeof (this.accounting as Partial<AccountingService>).findOneJournalEntry === 'function') {
+        const existingEntry = await this.accounting.findOneJournalEntry(tenantId, prior.entryId).catch(() => null);
+        const existingCounter = existingEntry?.lines.find((l) => l.accountCode !== account.ledgerAccountCode);
+        if (existingCounter && existingCounter.accountCode !== draft.counter_account_code) {
+          const reversed = await this.postingRules.reverse(
+            tenantId,
+            docType,
+            'bank_recon_draft',
+            sourceId,
+            { reason: 'اصلاح حساب مقابل پیش‌نویس مغایرت' },
+          );
+          sourceId = `${draft.id}:r${reversed.entryId}`;
+          entryNumber = `RCN-${draft.id}-R${reversed.entryId}`;
+        }
+      } else if (prior?.reversalEntryId) {
+        sourceId = `${draft.id}:r${prior.reversalEntryId}`;
+        entryNumber = `RCN-${draft.id}-R${prior.reversalEntryId}`;
+      }
+    }
+
+    return this.repo.runInTransaction(async (manager) => {
+      let entryId: number;
+      let bankLineId: number | null = null;
+      let replayed = false;
+
+      if (this.postingRules) {
+        const posted = await this.postingRules.post(
+          tenantId,
+          {
+            docType,
+            sourceType: 'bank_recon_draft',
+            sourceId,
+            date: draft.entry_date,
+            entryNumber,
+            description: draft.description,
+            amounts: { amount: parseMinor(draft.amount) },
+            overrides: {
+              bank: account.ledgerAccountCode,
+              counter: draft.counter_account_code,
+            },
+          },
+          manager,
+        );
+        entryId = posted.entryId;
+        replayed = posted.replayed;
+        bankLineId = await resolvePostedBankLineId(
+          this.accounting,
+          tenantId,
+          entryId,
+          account.ledgerAccountId,
+          manager,
+        );
+      } else {
+        const entry = await this.accounting.createJournalEntry(
+          tenantId,
+          {
+            entryNumber,
+            date: draft.entry_date,
+            description: draft.description,
+            lines: [
+              { accountCode: account.ledgerAccountCode, debit: isIn ? draft.amount : '0', credit: isIn ? '0' : draft.amount, description: draft.description },
+              { accountCode: draft.counter_account_code, debit: isIn ? '0' : draft.amount, credit: isIn ? draft.amount : '0', description: draft.description },
+            ],
+          },
+          manager,
+        );
+        entryId = entry.id;
+        bankLineId = entry.lines.find((line) => line.accountId === account.ledgerAccountId)?.id ?? null;
+      }
+
+      if (!bankLineId) {
         throw new BadRequestException('سطر بانک در سند ساخته‌شده یافت نشد.');
       }
       await this.repo.insertMatch(tenantId, {
         sessionId: draft.session_id,
         groupId: `${draft.session_id}-draft-${draft.id}`,
         itemId: draft.item_id,
-        journalLineId: bankLine.id,
+        journalLineId: bankLineId,
         stage: 'created',
         confidence: 1,
         status: 'confirmed',
@@ -884,9 +953,9 @@ export class ReconService {
         decidedBy: actor,
       }, manager);
       await this.repo.updateItem(tenantId, draft.item_id, { status: 'matched' }, manager);
-      await this.repo.updateDraft(tenantId, draft.id, { status: 'posted', journal_entry_id: entry.id }, manager);
-      await this.repo.audit(tenantId, actor, 'draft.post', 'draft', draft.id, { journalEntryId: entry.id, auto: draft.auto }, manager);
-      return entry.id;
+      await this.repo.updateDraft(tenantId, draft.id, { status: 'posted', journal_entry_id: entryId }, manager);
+      await this.repo.audit(tenantId, actor, 'draft.post', 'draft', draft.id, { journalEntryId: entryId, auto: draft.auto, replayed }, manager);
+      return entryId;
     }, tenantId);
   }
 
@@ -907,9 +976,18 @@ export class ReconService {
       throw new NotFoundException('سند ثبت‌شده‌ای برای برگشت یافت نشد.');
     }
     let reversalId: number | null = null;
+    const docType = draft.direction === 'in' ? 'bank.receipt' : 'bank.payment';
     try {
-      const reversal = await this.accounting.reverseJournalEntry(tenantId, draft.journal_entry_id, { reason });
-      reversalId = reversal.id;
+      const source = this.postingRules
+        ? await this.postingRules.findSource(tenantId, 'bank_recon_draft', String(draft.id), docType)
+        : null;
+      if (this.postingRules && source?.entryId && !source.reversalEntryId) {
+        const reversal = await this.postingRules.reverse(tenantId, docType, 'bank_recon_draft', String(draft.id), { reason });
+        reversalId = reversal.entryId;
+      } else {
+        const reversal = await this.accounting.reverseJournalEntry(tenantId, draft.journal_entry_id, { reason });
+        reversalId = reversal.id;
+      }
     } catch (error) {
       if (!(error instanceof ConflictException)) {
         throw error; // 423 locked period etc. surface unchanged

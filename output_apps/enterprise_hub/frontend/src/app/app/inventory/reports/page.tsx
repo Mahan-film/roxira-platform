@@ -240,8 +240,8 @@ function CardexSection({
             </div>
 
             <div className="sm:col-span-2 md:col-span-5 flex flex-wrap gap-2 justify-between items-center pt-2">
-              <Button type="submit" disabled={loading}>
-                {loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Download className="ml-2 h-4 w-4" />}
+              <Button type="submit" disabled={loading} data-testid="inventory-reports-cardex-submit">
+                {loading ? <Loader2 className="me-2 h-4 w-4 animate-spin" /> : <Download className="me-2 h-4 w-4" />}
                 دریافت کاردکس
               </Button>
 
@@ -249,12 +249,12 @@ function CardexSection({
                 <div className="flex items-center gap-2">
                   <Button variant="outline" size="sm" asChild>
                     <a href={getExportUrl("xlsx")} target="_blank" rel="noopener noreferrer">
-                      <FileSpreadsheet className="ml-1.5 h-4 w-4" /> خروجی اکسل
+                      <FileSpreadsheet className="me-1.5 h-4 w-4" /> خروجی اکسل
                     </a>
                   </Button>
                   <Button variant="outline" size="sm" asChild>
                     <a href={getExportUrl("pdf")} target="_blank" rel="noopener noreferrer">
-                      <FileText className="ml-1.5 h-4 w-4" /> خروجی PDF
+                      <FileText className="me-1.5 h-4 w-4" /> خروجی PDF
                     </a>
                   </Button>
                 </div>
@@ -329,17 +329,17 @@ function CardexSection({
                   هیچ گردش مقداری در بازه انتخابی برای این کالا ثبت نشده است.
                 </p>
               ) : (
-                <Table>
+                <Table data-testid="inventory-reports-cardex-table">
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-16">ردیف</TableHead>
                       <TableHead>تاریخ</TableHead>
                       <TableHead>شماره سند</TableHead>
-                      <TableHead className="text-left">وارده</TableHead>
-                      <TableHead className="text-left">صادره</TableHead>
-                      <TableHead className="text-left">بهای واحد (ریال)</TableHead>
-                      <TableHead className="text-left">مانده مقدار</TableHead>
-                      <TableHead className="text-left">مانده ارزش (ریال)</TableHead>
+                      <TableHead className="text-end">وارده</TableHead>
+                      <TableHead className="text-end">صادره</TableHead>
+                      <TableHead className="text-end">بهای واحد (ریال)</TableHead>
+                      <TableHead className="text-end">مانده مقدار</TableHead>
+                      <TableHead className="text-end">مانده ارزش (ریال)</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -348,11 +348,11 @@ function CardexSection({
                         <TableCell>{formatNumber(idx + 1)}</TableCell>
                         <TableCell className="font-mono text-xs">{row.date}</TableCell>
                         <TableCell className="font-mono text-xs">{row.document}</TableCell>
-                        <TableCell className="text-left font-mono">{formatNumber(row.inQty)}</TableCell>
-                        <TableCell className="text-left font-mono">{formatNumber(row.outQty)}</TableCell>
-                        <TableCell className="text-left font-mono">{formatMoneyRial(row.unitCost)}</TableCell>
-                        <TableCell className="text-left font-mono font-semibold">{formatNumber(row.runningQty)}</TableCell>
-                        <TableCell className="text-left font-mono font-bold text-primary">{formatMoneyRial(row.runningValue)}</TableCell>
+                        <TableCell className="text-end font-mono">{formatNumber(row.inQty)}</TableCell>
+                        <TableCell className="text-end font-mono">{formatNumber(row.outQty)}</TableCell>
+                        <TableCell className="text-end font-mono">{formatMoneyRial(row.unitCost)}</TableCell>
+                        <TableCell className="text-end font-mono font-semibold">{formatNumber(row.runningQty)}</TableCell>
+                        <TableCell className="text-end font-mono font-bold text-primary">{formatMoneyRial(row.runningValue)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -441,8 +441,8 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
             </div>
 
             <div className="flex gap-2">
-              <Button type="submit" disabled={loading} className="w-full">
-                {loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Download className="ml-2 h-4 w-4" />}
+              <Button type="submit" disabled={loading} className="w-full" data-testid="inventory-reports-balance-submit">
+                {loading ? <Loader2 className="me-2 h-4 w-4 animate-spin" /> : <Download className="me-2 h-4 w-4" />}
                 به‌روزرسانی
               </Button>
             </div>
@@ -462,12 +462,12 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" asChild>
                 <a href={getExportUrl("xlsx")} target="_blank" rel="noopener noreferrer">
-                  <FileSpreadsheet className="ml-1.5 h-4 w-4" /> خروجی اکسل
+                  <FileSpreadsheet className="me-1.5 h-4 w-4" /> خروجی اکسل
                 </a>
               </Button>
               <Button variant="outline" size="sm" asChild>
                 <a href={getExportUrl("pdf")} target="_blank" rel="noopener noreferrer">
-                  <FileText className="ml-1.5 h-4 w-4" /> خروجی PDF
+                  <FileText className="me-1.5 h-4 w-4" /> خروجی PDF
                 </a>
               </Button>
             </div>
@@ -487,14 +487,14 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
                     تمامی کالاها بالاتر از نقطه سفارش قرار دارند و کسری مقداری وجود ندارد.
                   </p>
                 ) : (
-                  <Table>
+                  <Table data-testid="inventory-reports-reorder-table">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-16">ردیف</TableHead>
                         <TableHead>شناسه کالا</TableHead>
-                        <TableHead className="text-left">موجودی فعلی</TableHead>
-                        <TableHead className="text-left">نقطه سفارش</TableHead>
-                        <TableHead className="text-left text-destructive font-bold">کسری سفارش</TableHead>
+                        <TableHead className="text-end">موجودی فعلی</TableHead>
+                        <TableHead className="text-end">نقطه سفارش</TableHead>
+                        <TableHead className="text-end text-destructive font-bold">کسری سفارش</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -502,9 +502,9 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
                         <TableRow key={idx}>
                           <TableCell>{formatNumber(idx + 1)}</TableCell>
                           <TableCell className="font-mono font-medium">{alert.itemId}</TableCell>
-                          <TableCell className="text-left font-mono">{formatNumber(alert.quantity)}</TableCell>
-                          <TableCell className="text-left font-mono">{formatNumber(alert.reorderPoint)}</TableCell>
-                          <TableCell className="text-left font-mono font-bold text-destructive">
+                          <TableCell className="text-end font-mono">{formatNumber(alert.quantity)}</TableCell>
+                          <TableCell className="text-end font-mono">{formatNumber(alert.reorderPoint)}</TableCell>
+                          <TableCell className="text-end font-mono font-bold text-destructive">
                             {formatNumber(alert.shortfall)}
                           </TableCell>
                         </TableRow>
@@ -525,15 +525,15 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
                     هیچ موجودی ثبتی برای انبارها یافت نشد.
                   </p>
                 ) : (
-                  <Table>
+                  <Table data-testid="inventory-reports-balance-table">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-16">ردیف</TableHead>
                         <TableHead>شناسه کالا</TableHead>
                         <TableHead>انبار</TableHead>
-                        <TableHead className="text-left">مقدار موجودی</TableHead>
-                        <TableHead className="text-left">ارزش ریالی (FIFO)</TableHead>
-                        <TableHead className="text-left">کسری</TableHead>
+                        <TableHead className="text-end">مقدار موجودی</TableHead>
+                        <TableHead className="text-end">ارزش ریالی (FIFO)</TableHead>
+                        <TableHead className="text-end">کسری</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -542,13 +542,13 @@ function StockBalanceSection({ warehouses }: { warehouses: WarehouseModel[] }) {
                           <TableCell>{formatNumber(idx + 1)}</TableCell>
                           <TableCell className="font-mono font-medium">{line.itemId}</TableCell>
                           <TableCell>{warehouseMap.get(line.warehouseId) ?? `انبار ${line.warehouseId}`}</TableCell>
-                          <TableCell className="text-left font-mono font-semibold">
+                          <TableCell className="text-end font-mono font-semibold">
                             {formatNumber(line.quantity)}
                           </TableCell>
-                          <TableCell className="text-left font-mono font-bold text-primary">
+                          <TableCell className="text-end font-mono font-bold text-primary">
                             {formatMoneyRial(line.value)}
                           </TableCell>
-                          <TableCell className="text-left font-mono text-xs">
+                          <TableCell className="text-end font-mono text-xs">
                             {isPositiveQty(line.shortageQty) ? (
                               <span className="text-destructive font-bold">{formatNumber(line.shortageQty)}</span>
                             ) : (

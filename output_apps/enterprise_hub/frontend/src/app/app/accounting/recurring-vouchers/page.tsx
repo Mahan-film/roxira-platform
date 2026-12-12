@@ -382,7 +382,7 @@ export default function RecurringVouchersPage() {
                       {template.active ? "فعال" : "غیرفعال"}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-left">
+                  <TableCell className="text-end">
                     <div className="flex justify-end gap-1">
                       <Button variant="ghost" size="sm" disabled={busy} onClick={() => toggleActive(template)}>
                         {template.active ? "غیرفعال‌سازی" : "فعال‌سازی"}

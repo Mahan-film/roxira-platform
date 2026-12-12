@@ -35,6 +35,7 @@ FREEZE_FILE=".deploy-freeze"
 # confirm_read() below; see docs/ops/AUTODEPLOY.md.
 AUTO_CONFIRM_MARKER="${DEPLOY_AUTO_CONFIRM_MARKER:-/etc/roxira/autodeploy.enabled}"
 PG_CONTAINER="roxira_postgres_prod"
+PGBOUNCER_CONTAINER="${DEPLOY_PGBOUNCER_CONTAINER:-roxira_pgbouncer}"
 BACKEND_CONTAINER="roxira_enterprise_backend"
 DB_USER="enterprise_admin"          # same literals as docker-compose.prod.yml
 DB_NAME="enterprise_db"
@@ -654,7 +655,18 @@ cmd_migrate() {
     echo "  $(restore_cmd "$dump")"
     die "verification failed"
   fi
+  pgbouncer_reconnect
   log "migrate OK. Backup kept at $SSH_HOST:$dump. Next: scripts/ops/deploy_local.sh deploy"
+}
+
+pgbouncer_reconnect() {  # flush PgBouncer server connections + prepared-statement cache after DDL migrations
+  if rsh "docker inspect -f '{{.State.Running}}' '$PGBOUNCER_CONTAINER' 2>/dev/null | grep -qx true"; then
+    log "reconnecting PgBouncer pool ($PGBOUNCER_CONTAINER) to clear prepared-statement cache"
+    rsh "docker exec '$PGBOUNCER_CONTAINER' sh -ceu 'PGPASSWORD=\"\${DB_PASSWORD:?missing DB_PASSWORD}\" psql -h 127.0.0.1 -p 6432 -U \"\$DB_USER\" -d pgbouncer -v ON_ERROR_STOP=1 -c \"RECONNECT;\"'" \
+      || die "PgBouncer RECONNECT failed; backend prepared-statement cache may be stale"
+  else
+    log "PgBouncer container $PGBOUNCER_CONTAINER not running; skipping RECONNECT"
+  fi
 }
 
 cmd_migrate_rollback() {

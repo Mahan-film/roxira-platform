@@ -304,6 +304,13 @@ export function parseJalaliDate(value: string): string | null {
 
   let match = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[T\s].*)?$/.exec(fixed);
   if (!match) {
+    // Compact 8-digit YYYYMMDD (common in DBF exports, e.g. 14030715 or 20241006).
+    const compact = /^(1[2-6]\d{2}|(?:19|20|21)\d{2})(\d{2})(\d{2})$/.exec(fixed);
+    if (compact) {
+      match = compact;
+    }
+  }
+  if (!match) {
     // Day-first Jalali ("15/07/1403") is only accepted when the year is unmistakably Jalali.
     const dayFirst = /^(\d{1,2})[/.-](\d{1,2})[/.-](1[2-6]\d{2})(?:[T\s].*)?$/.exec(fixed);
     if (dayFirst) {

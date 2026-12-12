@@ -81,6 +81,12 @@ describe('parseJalaliDate', () => {
     expect(parseJalaliDate('2024-10-06T10:00:00.000Z')).toBe('2024-10-06');
   });
 
+  it('converts compact 8-digit YYYYMMDD DBF dates (Jalali and Gregorian)', () => {
+    expect(parseJalaliDate('14030715')).toBe('2024-10-06');
+    expect(parseJalaliDate('20241006')).toBe('2024-10-06');
+    expect(parseJalaliDate('14031301')).toBeNull();
+  });
+
   it('rejects invalid input', () => {
     expect(parseJalaliDate('not-a-date')).toBeNull();
     expect(parseJalaliDate('1403/13/01')).toBeNull();

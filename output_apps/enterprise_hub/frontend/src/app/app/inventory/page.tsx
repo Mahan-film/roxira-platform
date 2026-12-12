@@ -139,7 +139,11 @@ export default function SuiteInventoryPage() {
               <ClipboardList />
               موجودی اول دوره
             </Button>
-            <Button variant="outline" onClick={() => setDocumentKind("adjustment")}>
+            <Button
+              variant="outline"
+              onClick={() => setDocumentKind("adjustment")}
+              data-testid="inventory-adjustment-btn"
+            >
               <ClipboardCheck />
               تعدیل موجودی
             </Button>
@@ -191,6 +195,7 @@ export default function SuiteInventoryPage() {
                 placeholder="جست‌وجوی کد کالا، بارکد یا نام"
                 className="ps-8"
                 aria-label="جست‌وجوی کالا"
+                data-testid="inventory-search-input"
               />
             </div>
             {(["all", "low", "empty"] as Filter[]).map((key) => (
@@ -203,6 +208,7 @@ export default function SuiteInventoryPage() {
                   setPage(1);
                 }}
                 aria-pressed={filter === key}
+                data-testid={`inventory-filter-${key}`}
               >
                 {key === "low" && <TriangleAlert />}
                 {key === "all" ? "همه" : key === "low" ? "زیر نقطهٔ سفارش" : "بدون موجودی"}

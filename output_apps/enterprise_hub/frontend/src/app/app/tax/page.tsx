@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Download, FileText, Send, Sparkles } from "lucide-react";
+import { Download, FileCheck, FileText, Send, Sparkles } from "lucide-react";
 
 import {
   ErrorNotice,
@@ -57,7 +57,7 @@ const selectClass =
 function DeadlineCard({ input }: { input: NextDeadlineInput }) {
   const view = nextDeadlineView(input);
   return (
-    <Card>
+    <Card data-testid="tax-deadline-card">
       <CardHeader>
         <CardTitle className="text-base">مهلت بعدی</CardTitle>
       </CardHeader>
@@ -219,19 +219,28 @@ function MoadianCard() {
   const canSubmit = enabled && configured && invoiceId !== "" && !busy;
 
   return (
-    <Card>
+    <Card data-testid="tax-moadian-card">
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
           <span className="flex items-center gap-2">
             <Send className="size-4" /> اتصال به سامانه مودیان
           </span>
-          <Link
-            href="/app/tax/wizard"
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs min-h-[44px] min-w-[44px]" })}
-          >
-            <Sparkles className="h-3.5 w-3.5 text-primary" />
-            ویزارد راه‌اندازی مودیان
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/app/tax/kartable"
+              className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs min-h-[44px] min-w-[44px]" })}
+            >
+              <FileCheck className="h-3.5 w-3.5 text-primary" />
+              مغایرت‌گیری کارپوشه
+            </Link>
+            <Link
+              href="/app/tax/wizard"
+              className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 text-xs min-h-[44px] min-w-[44px]" })}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              ویزارد راه‌اندازی مودیان
+            </Link>
+          </div>
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -269,11 +278,11 @@ function MoadianCard() {
           </Alert>
         )}
         {status && (
-          <div className="flex flex-wrap gap-2 text-sm">
-            <Badge variant={enabled ? "default" : "outline"}>
+          <div className="flex flex-wrap gap-2 text-sm" data-testid="tax-moadian-status">
+            <Badge variant={enabled ? "default" : "outline"} data-testid="tax-moadian-enabled-badge">
               پرچم اتصال: {enabled ? "روشن" : "خاموش"}
             </Badge>
-            <Badge variant={configured ? "default" : "outline"}>
+            <Badge variant={configured ? "default" : "outline"} data-testid="tax-moadian-configured-badge">
               اطلاعات اتصال: {configured ? "ثبت‌شده" : "ثبت نشده"}
             </Badge>
           </div>
@@ -282,6 +291,7 @@ function MoadianCard() {
         <div className="flex flex-wrap items-center gap-2">
           <input
             id="moadian-search-invoice"
+            data-testid="tax-moadian-search-input"
             aria-label="جست‌وجوی صورتحساب"
             placeholder="شماره یا نام خریدار"
             className={`${selectClass} w-full sm:w-48`}
@@ -303,6 +313,7 @@ function MoadianCard() {
           </Button>
           <select
             id="moadian-select-invoice"
+            data-testid="tax-moadian-invoice-select"
             aria-label="صورتحساب"
             className={`${selectClass} w-full sm:w-auto flex-1`}
             value={invoiceId}
@@ -317,6 +328,7 @@ function MoadianCard() {
             ))}
           </select>
           <Button
+            data-testid="tax-moadian-submit-btn"
             className="min-h-[44px] min-w-[44px]"
             onClick={submit}
             disabled={!canSubmit}
@@ -432,7 +444,7 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
   }
 
   return (
-    <Card>
+    <Card data-testid="tax-seasonal-card">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <FileText className="size-4" /> گزارش فصلی ارزش افزوده و معاملات
@@ -442,6 +454,7 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
         <div className="flex flex-wrap items-center gap-2">
           <input
             aria-label="سال شمسی"
+            data-testid="tax-vat-year-input"
             type="number"
             min={1300}
             max={1600}
@@ -454,6 +467,7 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
           />
           <select
             aria-label="فصل"
+            data-testid="tax-vat-quarter-select"
             className={selectClass}
             value={quarter}
             onChange={(e) => setQuarter(Number(e.target.value))}
@@ -464,19 +478,19 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
               </option>
             ))}
           </select>
-          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => download("vat-seasonal")} disabled={loading || !vat}>
+          <Button variant="outline" size="sm" className="min-h-[44px]" data-testid="tax-vat-csv-btn" onClick={() => download("vat-seasonal")} disabled={loading || !vat}>
             <Download className="size-4" /> CSV ارزش افزوده
           </Button>
-          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => download("seasonal-transactions")} disabled={loading || !tx}>
+          <Button variant="outline" size="sm" className="min-h-[44px]" data-testid="tax-sales-csv-btn" onClick={() => download("seasonal-transactions")} disabled={loading || !tx}>
             <Download className="size-4" /> CSV فهرست فروش
           </Button>
-          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => download("seasonal-purchases")} disabled={loading || !tx}>
+          <Button variant="outline" size="sm" className="min-h-[44px]" data-testid="tax-purchases-csv-btn" onClick={() => download("seasonal-purchases")} disabled={loading || !tx}>
             <Download className="size-4" /> CSV خرید و مالیات ورودی
           </Button>
-          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => downloadReturn("xlsx")} disabled={loading || !ret}>
+          <Button variant="outline" size="sm" className="min-h-[44px]" data-testid="tax-vat-return-xlsx-btn" onClick={() => downloadReturn("xlsx")} disabled={loading || !ret}>
             <Download className="size-4" /> اظهارنامه Excel
           </Button>
-          <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => downloadReturn("pdf")} disabled={loading || !ret}>
+          <Button variant="outline" size="sm" className="min-h-[44px]" data-testid="tax-vat-return-pdf-btn" onClick={() => downloadReturn("pdf")} disabled={loading || !ret}>
             <Download className="size-4" /> اظهارنامه PDF
           </Button>
           <Button variant="outline" size="sm" className="min-h-[44px]" onClick={() => download("journal")} disabled={loading}>
@@ -490,7 +504,7 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
         {error && <ErrorNotice title="خطا در دریافت اظهارنامه ارزش افزوده" message={error} />}
 
         {ret && (
-          <Alert variant={ret.ledger.reconciled ? "default" : "destructive"}>
+          <Alert variant={ret.ledger.reconciled ? "default" : "destructive"} data-testid="tax-vat-return-alert">
             <AlertTitle>پیش‌نویس اظهارنامه ارزش افزوده</AlertTitle>
             <AlertDescription>
               مالیات فروش {formatMoneyRial(Number(ret.output.vat))} — مالیات ورودی{" "}
@@ -510,7 +524,7 @@ function SeasonalCard({ onDeadline }: { onDeadline: (input: NextDeadlineInput) =
               بازه: <span dir="ltr">{vat.period.label}</span> — {formatNumber(vat.sales.invoiceCount)} صورتحساب
             </p>
             <div className="w-full overflow-x-auto">
-              <Table>
+              <Table data-testid="tax-vat-sales-table">
                 <TableHeader>
                   <TableRow>
                     <TableHead>نرخ</TableHead>
@@ -602,7 +616,7 @@ export default function TaxPage() {
 
   return (
     <EnterpriseRouteGuard>
-      <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-6" data-testid="tax-page">
         <PageHeader
           title="مالیات و مودیان"
           description="ارسال صورتحساب به سامانه مودیان (پیش‌فرض خاموش) و گزارش فصلی ارزش افزوده و معاملات."
@@ -611,6 +625,7 @@ export default function TaxPage() {
         <div role="tablist" aria-label="بخش‌های مالیات" className="flex flex-wrap gap-2">
           <Button
             id="tax-tab-vat"
+            data-testid="tax-tab-vat"
             role="tab"
             aria-selected={tab === "vat"}
             aria-controls="tax-panel-vat"
@@ -622,6 +637,7 @@ export default function TaxPage() {
           </Button>
           <Button
             id="tax-tab-moadian"
+            data-testid="tax-tab-moadian"
             role="tab"
             aria-selected={tab === "moadian"}
             aria-controls="tax-panel-moadian"

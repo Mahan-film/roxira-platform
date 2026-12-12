@@ -1879,6 +1879,195 @@ test.describe('M1 gate · one month of «سپهر البرز نمونه»', () =
     expect(moved('1102'), 'source account down by the charge plus the refill').toBe(-(imprest + expense));
   });
 
+  test('17i payment of 6,000,000 allocated partially across two purchase invoices: exact remaining balances, overpayment refused, posted through payable control 2101 [E2] [#1473 S6]', async ({
+    page,
+  }) => {
+    await loginAsTestTenant(page, '/app/treasury');
+    const originalId = await findInvoiceIdByNumber(page, M1_MONTH_OPERATIONS.salesReturn.invoiceNumber);
+    const original = await apiGet<{ sellerInfo: unknown; currency: string }>(page, `invoicing/${originalId}`);
+    const suppliers = await apiGet<{ data: Array<{ code: string; name: string }> }>(
+      page,
+      'parties?role=supplier&limit=5',
+    );
+    expect(suppliers.data.length, 'fixture has suppliers').toBeGreaterThan(0);
+    const supplier = suppliers.data[0]!;
+
+    const issuePurchase = async (description: string, unitPrice: number, total: bigint): Promise<string> => {
+      const created = await apiPost<{ id: string }>(page, 'invoicing', {
+        direction: 'PURCHASE',
+        sellerInfo: { name: supplier.name, partyCode: supplier.code },
+        buyerInfo: original.sellerInfo,
+        currency: original.currency,
+        items: [{ description, quantity: 1, unitPrice, vatRate: 10 }],
+        status: 'ISSUED',
+      });
+      const posted = await waitForInvoice(page, created.id);
+      expect(posted.status, `${description} stays ISSUED (unpaid)`).toBe('ISSUED');
+      expect(rials(posted.finalPayable), `${description} payable`).toBe(total);
+      return created.id;
+    };
+
+    const purAId = await issuePurchase('خدمات آزمون پرداخت خزانه الف', 5_000_000, 5_500_000n);
+    const purBId = await issuePurchase('خدمات آزمون پرداخت خزانه ب', 3_000_000, 3_300_000n);
+
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    type SupplierLedger = {
+      closing: number | string;
+      lines: Array<{ journalEntryId: number; partyCode: string | null; debit: number | string }>;
+    };
+    const supplierLedger = () =>
+      apiGet<SupplierLedger>(
+        page,
+        `accounting/reports/ledger?accountCode=2101&partyCode=${supplier.code}&from=2020-01-01&to=${today()}`,
+      );
+    const payableBefore = rials((await supplierLedger()).closing);
+
+    const payment = (cash: string, allocations: Array<{ invoiceId: string; amount: string }>) => ({
+      kind: 'payment',
+      partyType: 'supplier',
+      partyCode: supplier.code,
+      partyName: supplier.name,
+      docDate: today(),
+      methods: [{ method: 'cash', amount: cash }],
+      allocations,
+    });
+    const created = await apiPost<{
+      id: number;
+      docNumber: string;
+      total: number | string;
+      advanceRemaining: number | string;
+      journalEntryId: number | null;
+      allocations: Array<{ invoiceId: string; amount: number | string }>;
+    }>(
+      page,
+      'treasury/documents',
+      payment('6000000', [
+        { invoiceId: purAId, amount: '5000000' },
+        { invoiceId: purBId, amount: '1000000' },
+      ]),
+    );
+    expect(rials(created.total)).toBe(6_000_000n);
+    expect(rials(created.advanceRemaining), 'everything is allocated: no advance').toBe(0n);
+    expect(created.allocations.map((a) => [a.invoiceId, rials(a.amount)])).toEqual([
+      [purAId, 5_000_000n],
+      [purBId, 1_000_000n],
+    ]);
+    expect(created.journalEntryId, 'the payment posted a voucher').not.toBeNull();
+    const voucher = await journalVoucher(page, created.journalEntryId!);
+    test.info().annotations.push({
+      type: 'voucher',
+      description: `payment ${created.docNumber}: ${voucherLineText(voucher)}`,
+    });
+    expect(rials(voucher.totalDebit), 'the payment voucher carries the 6,000,000 paid').toBe(6_000_000n);
+    expect(debitOf(voucher.lines, '2101'), 'payment: payable control 2101 is debited').toBe(6_000_000n);
+    expect(creditOf(voucher.lines, '2101'), 'payment: 2101 is not credited').toBe(0n);
+    expect(creditOf(voucher.lines, '1011'), 'payment: cash box 1011 is credited').toBe(6_000_000n);
+    expect(debitOf(voucher.lines, '1011'), 'payment: 1011 is not debited').toBe(0n);
+    expect(voucher.lines.map((l) => l.accountCode).sort()).toEqual(['1011', '2101']);
+
+    const open = async () =>
+      (
+        await apiGet<Array<{ invoiceId: string; outstanding: number | string }>>(
+          page,
+          `treasury/open-invoices?kind=payment&ids=${purAId},${purBId}`,
+        )
+      ).map((row) => [row.invoiceId, rials(row.outstanding)]);
+    const expectedOpen = [
+      [purAId, 500_000n], // 5,500,000 - 5,000,000
+      [purBId, 2_300_000n], // 3,300,000 - 1,000,000
+    ];
+    expect(await open(), 'remaining supplier invoice balances are exact').toEqual(expectedOpen);
+
+    // Overpaying either purchase invoice by 1 rial is refused with 400 and changes nothing.
+    const overA = await rawPost(page, 'treasury/documents', payment('500001', [{ invoiceId: purAId, amount: '500001' }]));
+    expect(overA.status(), 'overpaying purchase invoice A is refused').toBe(400);
+    const overB = await rawPost(page, 'treasury/documents', payment('2300001', [{ invoiceId: purBId, amount: '2300001' }]));
+    expect(overB.status(), 'overpaying purchase invoice B is refused').toBe(400);
+    expect(await open(), 'a refused payment leaves open balances untouched').toEqual(expectedOpen);
+    const documents = await apiGet<Array<{ id: number }>>(
+      page,
+      `treasury/documents?kind=payment&partyCode=${supplier.code}`,
+    );
+    expect(documents.map((d) => d.id), 'only the accepted payment exists').toEqual([created.id]);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(balanceOf(accountsAfter, '2101') - balanceOf(accountsBefore, '2101'), '2101 debited by 6M').toBe(6_000_000n);
+    expect(balanceOrZero(accountsAfter, '1011') - balanceOrZero(accountsBefore, '1011'), '1011 credited by 6M').toBe(
+      -6_000_000n,
+    );
+    const ledgerAfter = await supplierLedger();
+    expect(rials(ledgerAfter.closing) - payableBefore, 'supplier 2101 balance moved by +6M').toBe(6_000_000n);
+    const paymentLine = ledgerAfter.lines.find((l) => l.journalEntryId === created.journalEntryId);
+    expect(paymentLine?.partyCode).toBe(supplier.code);
+    expect(paymentLine && rials(paymentLine.debit)).toBe(6_000_000n);
+  });
+
+  test('17j cheque lifecycle: register -> deposit -> clear moves notes in hand (1110) through collection (1120) to bank (1101) [E1] [#1473 S6]', async ({
+    page,
+  }) => {
+    await loginAsTestTenant(page, '/app/cheques');
+    const amount = 4_000_000n;
+    expect(await apiPut(page, 'posting-rules/cheque.received.deposit/roles/cheques_receivable', { accountCode: '1110' })).toBe(204);
+    expect(await apiPut(page, 'posting-rules/cheque.received.deposit/roles/cheques_in_collection', { accountCode: '1120' })).toBe(204);
+    expect(await apiPut(page, 'posting-rules/cheque.received.clear/roles/cheques_in_collection', { accountCode: '1120' })).toBe(204);
+    expect(await apiPut(page, 'posting-rules/cheque.received.clear/roles/bank', { accountCode: '1101' })).toBe(204);
+
+    const accountsBefore = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    const created = await apiPost<{ id: number; status: string }>(page, 'cheques', {
+      direction: 'received',
+      chequeNumber: 'M1-CHQ-0003',
+      amount: Number(amount),
+      issueDate: '2024-05-04',
+      dueDate: '2026-05-02',
+      partyName: 'مشتری آزمون چرخه چک',
+      partyCode: 'CUST-003',
+      bankName: 'بانک ملت نمونه',
+    });
+    expect(created.status).toBe('registered');
+
+    const deposited = await apiPost<{ status: string; events: Array<{ toStatus: string; journalEntryId: number | null }> }>(
+      page,
+      `cheques/${created.id}/transition`,
+      { status: 'deposited', eventDate: '2026-05-02', note: 'واگذاری به بانک در آزمون M1' },
+      200,
+    );
+    expect(deposited.status).toBe('deposited');
+    const depositEntryId = deposited.events.find((e) => e.toStatus === 'deposited')?.journalEntryId;
+    expect(depositEntryId, 'deposit posted a voucher').toBeTruthy();
+    const depositVoucher = await journalVoucher(page, depositEntryId!);
+    expect(debitOf(depositVoucher.lines, '1120'), 'deposit: notes in collection debited').toBe(amount);
+    expect(creditOf(depositVoucher.lines, '1110'), 'deposit: notes in hand credited').toBe(amount);
+
+    const accountsMid = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(balanceOf(accountsMid, '1110') - balanceOf(accountsBefore, '1110'), '1110 net zero after deposit').toBe(0n);
+    expect(balanceOf(accountsMid, '1120') - balanceOf(accountsBefore, '1120'), '1120 holds cheque during collection').toBe(
+      amount,
+    );
+    expect(balanceOf(accountsMid, '1101') - balanceOf(accountsBefore, '1101'), '1101 unmoved before clear').toBe(0n);
+
+    const cleared = await apiPost<{ status: string; events: Array<{ toStatus: string; journalEntryId: number | null }> }>(
+      page,
+      `cheques/${created.id}/transition`,
+      { status: 'cleared', eventDate: '2026-05-05', note: 'وصول چک در آزمون M1' },
+      200,
+    );
+    expect(cleared.status).toBe('cleared');
+    expect(cleared.events.map((e) => e.toStatus)).toEqual(['registered', 'deposited', 'cleared']);
+    const clearEntryId = cleared.events.find((e) => e.toStatus === 'cleared')?.journalEntryId;
+    expect(clearEntryId, 'clear posted a voucher').toBeTruthy();
+    const clearVoucher = await journalVoucher(page, clearEntryId!);
+    expect(debitOf(clearVoucher.lines, '1101'), 'clear: bank debited').toBe(amount);
+    expect(creditOf(clearVoucher.lines, '1120'), 'clear: notes in collection credited').toBe(amount);
+
+    const accountsAfter = await apiGet<AccountBalances>(page, 'accounting/accounts');
+    expect(balanceOf(accountsAfter, '1110') - balanceOf(accountsBefore, '1110'), '1110 net zero after clear').toBe(0n);
+    expect(balanceOf(accountsAfter, '1120') - balanceOf(accountsBefore, '1120'), '1120 net zero after clear').toBe(0n);
+    expect(balanceOf(accountsAfter, '1101') - balanceOf(accountsBefore, '1101'), '1101 up by cleared cheque').toBe(amount);
+    expect(balanceOf(accountsAfter, '1201') - balanceOf(accountsBefore, '1201'), '1201 down by cleared cheque').toBe(
+      -amount,
+    );
+  });
+
   // ---- Sales cycle gate (#227 T1 slice 6): quote -> order -> 2 deliveries -> 1 invoice -> partial return ------
   // One synthetic item and customer of their own; the figures are derived by hand in m1/sales-cycle-expected.ts.
   // These steps run last and alone on this tenant, so account deltas over the whole run are exact.

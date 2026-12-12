@@ -1,0 +1,36 @@
+# Slimmed Docker Compose override for hosting the Roxira stack on the Linux laptop.
+# Hot DB/WAL/cache state lives on NVMe (${ROXIRA_HOT_NVME_DIR:-/var/lib/roxira-hot});
+# cold snapshots, archives, and restore-drill staging live on HDD (${ROXIRA_COLD_HDD_DIR:-/srv/data/roxira-host}).
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f scripts/ops/ci_box/local_host/docker-compose.local_host.yml up -d
+
+services:
+  postgres_prod:
+    mem_limit: 1024m
+    mem_reservation: 512m
+    volumes:
+      - ${ROXIRA_HOT_NVME_DIR:-/var/lib/roxira-hot}/postgres:/var/lib/postgresql/data
+
+  redis_prod:
+    mem_limit: 256m
+    mem_reservation: 128m
+    volumes:
+      - ${ROXIRA_HOT_NVME_DIR:-/var/lib/roxira-hot}/redis:/data
+
+  qdrant_prod:
+    mem_limit: 512m
+    mem_reservation: 256m
+    volumes:
+      - ${ROXIRA_HOT_NVME_DIR:-/var/lib/roxira-hot}/qdrant:/qdrant/storage
+
+  roxira_embeddings:
+    profiles:
+      - embeddings
+
+  keypool:
+    profiles:
+      - keypool
+
+  nginx_gateway:
+    ports:
+      - "127.0.0.1:${ROXIRA_LOCAL_HTTP_PORT:-8080}:80"

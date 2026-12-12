@@ -454,9 +454,11 @@ export class InvoicePostingService {
     );
     const amounts = await this.amountsFor(invoice, manager);
     const net = amounts.net;
-    // Purchases never book more to stock than the invoice net; the rest is an expense.
+    const isPurchaseReturn =
+      direction === InvoiceDirection.PURCHASE && subject === InvoiceSubject.RETURN;
+    // Purchases never book more to stock than the invoice net; purchase returns net FIFO cost variance to COGS.
     const stock =
-      direction === InvoiceDirection.PURCHASE
+      direction === InvoiceDirection.PURCHASE && !isPurchaseReturn
         ? this.clampToward(stockMinor, net)
         : stockMinor;
     return {
@@ -741,9 +743,16 @@ export class InvoicePostingService {
     reverse: boolean,
   ): { docType: string; amounts: Record<string, bigint> } {
     const sale = this.directionOf(invoice) === InvoiceDirection.SALE;
+    const purchaseReturn =
+      !sale &&
+      this.subjectOf(invoice) === InvoiceSubject.RETURN &&
+      amounts.stock !== 0n;
+    const docAmounts = purchaseReturn
+      ? { ...amounts, cogsVariance: amounts.net - amounts.stock }
+      : amounts;
     return {
       docType: documentDocType(sale, reverse),
-      amounts: drCrAmounts(documentRows(sale, amounts, reverse)),
+      amounts: drCrAmounts(documentRows(sale, docAmounts, reverse)),
     };
   }
 
