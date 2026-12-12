@@ -15,6 +15,7 @@ import {
   TieOutCategory,
   TieOutControlAccountRule,
 } from './effective-tie-out-config.registry';
+import { computeOpeningEquityBalanceMinor } from './opening-balance-cutover.guard';
 
 export interface TieOutItemReport {
   category: TieOutCategory;
@@ -50,6 +51,9 @@ export interface EvaluateTieOutsOptions {
   controlTotals?: Partial<Record<TieOutCategory, number | string | bigint>>;
   /** Fail closed when a control account or subledger is present without its counterpart or controlTotal. */
   requireSubledgerOrControl?: boolean;
+  /** Fail closed when opening balance equity (3030/3199) does not net to 0n. */
+  requireOpeningEquityZeroed?: boolean;
+  openingEquityAccountCodes?: string[];
 }
 
 const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
@@ -347,10 +351,22 @@ export class ImportTieOutEngine {
     }
 
     const discrepancies = items.filter((item) => !item.matched);
-    const passed = discrepancies.length === 0;
     const blockersFa = discrepancies
       .map((d) => d.blockerFa)
       .filter((b): b is string => Boolean(b));
+
+    if (options.requireOpeningEquityZeroed) {
+      const eqMinor = computeOpeningEquityBalanceMinor(openingRecords, {
+        currency,
+        equityAccountCodes: options.openingEquityAccountCodes,
+      });
+      if (eqMinor !== 0n) {
+        blockersFa.push(
+          `Opening balance equity is not zeroed (${eqMinor.toString()} minor units).`,
+        );
+      }
+    }
+    const passed = discrepancies.length === 0 && blockersFa.length === 0;
 
     return {
       passed,
