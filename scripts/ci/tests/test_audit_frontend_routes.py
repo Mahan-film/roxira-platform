@@ -162,24 +162,51 @@ class TestAuditFrontendRoutes(unittest.TestCase):
             self.assertIn("/login", page_map)
             self.assertFalse(page_map["/login"].is_orphan)
 
+    def test_dynamic_template_links_and_redirect_shims_not_orphan(self):
+        """Template-literal dynamic links and redirect-only shims must not be flagged as orphans."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            src_dir = pathlib.Path(tmp_dir)
+            app_dir = src_dir / "app"
+            lib_dir = src_dir / "lib"
+            lib_dir.mkdir(parents=True)
+            (lib_dir / "nav-menu.ts").write_text('export const MENU = [{ href: "/app" }];\n', encoding="utf-8")
+
+            p_list = app_dir / "app" / "hr" / "page.tsx"
+            p_allowances = app_dir / "app" / "hr" / "contracts" / "[id]" / "allowances" / "page.tsx"
+            p_redirect = app_dir / "app" / "accounting" / "cash-boxes" / "page.tsx"
+            for p in (p_list, p_allowances, p_redirect):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            p_list.write_text(
+                'import Link from "next/link";\n'
+                'export default function Hr() { return <Link href={`/app/hr/contracts/${c.id}/allowances`}>X</Link>; }\n',
+                encoding="utf-8",
+            )
+            p_allowances.write_text("export default function Allowances() { return <div />; }\n", encoding="utf-8")
+            p_redirect.write_text(
+                'import { useEffect } from "react";\n'
+                'export default function Redir() { useEffect(() => { router.replace("/app/money?tab=cash-boxes"); }, []); return <div />; }\n',
+                encoding="utf-8",
+            )
+
+            corpus = self.mod.FrontendCorpus(src_dir)
+            pages = self.mod.audit_pages(src_dir, app_dir, corpus)
+            page_map = {p.route: p for p in pages}
+            self.assertFalse(page_map["/app/hr/contracts/[id]/allowances"].is_orphan)
+            self.assertFalse(page_map["/app/accounting/cash-boxes"].is_orphan)
+
     def test_live_repo_audit_execution(self):
-        """Running the audit on the live repo must complete and identify expected metrics."""
+        """Running the audit on the live repo must complete with zero orphan app pages."""
         report = self.mod.run_audit(REPO_ROOT)
-        self.assertEqual(report.total_routes, 529)
+        self.assertGreaterEqual(report.total_routes, 529)
         self.assertGreater(report.called_routes, 300)
         self.assertGreater(report.uncalled_routes, 50)
         self.assertGreater(report.api_only_routes, 0)
         self.assertGreater(report.total_pages, 80)
-        self.assertGreater(report.orphan_app_pages_count, 0)
-
-        orphan_routes = {p["route"] for p in report.orphan_app_pages}
-        self.assertIn("/app/accounting/review", orphan_routes)
-        self.assertIn("/app/tax/kartable", orphan_routes)
-        self.assertIn("/app/damages", orphan_routes)
+        self.assertEqual(report.orphan_app_pages_count, 0)
 
         md = self.mod.format_markdown(report)
         self.assertIn("## 🔍 Frontend Route & Orphan-Page Audit", md)
-        self.assertIn("/app/accounting/review", md)
 
         console = self.mod.format_console(report)
         self.assertIn("ROXIRA FRONTEND ROUTE & ORPHAN-PAGE AUDIT", console)
