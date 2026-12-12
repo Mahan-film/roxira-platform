@@ -232,11 +232,17 @@ export function separateStatutoryAllowances(params: {
   } = params;
   const housingPaid = Math.max(
     0,
-    housingAllowance - (absenceDays > 0 ? rial((housingAllowance * absenceDays) / basis) : 0),
+    housingAllowance -
+      (absenceDays > 0
+        ? safeRialInt(divideHalfUp(BigInt(housingAllowance) * BigInt(absenceDays), BigInt(basis)))
+        : 0),
   );
   const foodPaid = Math.max(
     0,
-    foodAllowance - (absenceDays > 0 ? rial((foodAllowance * absenceDays) / basis) : 0),
+    foodAllowance -
+      (absenceDays > 0
+        ? safeRialInt(divideHalfUp(BigInt(foodAllowance) * BigInt(absenceDays), BigInt(basis)))
+        : 0),
   );
   const housingExempt = Math.min(housingPaid, rial(nonNegative(rates.housingAllowance)));
   const foodExempt = Math.min(foodPaid, rial(nonNegative(rates.foodAllowance)));

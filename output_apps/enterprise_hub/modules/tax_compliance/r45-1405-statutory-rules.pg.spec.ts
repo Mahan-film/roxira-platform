@@ -7,8 +7,6 @@ import 'reflect-metadata';
 import { BadRequestException } from '@nestjs/common';
 import { AuditService } from '../access/services/audit.service';
 import { AccountingService } from '../accounting/services/accounting.service';
-import { EmployeeEntity } from '../hr/entities/employee.entity';
-import { EmploymentContractEntity } from '../hr/entities/employment-contract.entity';
 import { AllowanceTaxTreatment, Gender, MaritalStatus } from '../hr/enums/hr.enum';
 import { HrRepository } from '../hr/repositories/hr.repository';
 import { HrService } from '../hr/services/hr.service';
@@ -27,13 +25,14 @@ import {
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
 
-const M = 1_000_000;
+const M = 1_000_000n;
 
 describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE RLS)', () => {
   let testDb: TestDatabaseContext;
   let statutoryRepo: StatutoryRepository;
   let statutoryService: StatutoryService;
   let hrRepo: HrRepository;
+  let hr: HrService;
   let payrollRuns: PayrollRunService;
   let businessTax: BusinessTaxService;
   let doctorWithholding: DoctorWithholdingService;
@@ -58,7 +57,7 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
       new PostingRulesRepository(testDb.scope),
       accounting,
     );
-    const hr = new HrService(hrRepo, accounting, statutoryService, postingRules);
+    hr = new HrService(hrRepo, accounting, statutoryService, postingRules);
     payrollRuns = new PayrollRunService(
       hrRepo,
       hr,
@@ -83,24 +82,29 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
     expect(roleRow.rolbypassrls).toBe(false);
 
     const rates = await statutoryService.ratesFor(T1, 1405);
-    expect(rates.annualTaxBrackets).toEqual([
-      { upTo: 4_800_000_000, rate: '0' },
-      { upTo: 9_600_000_000, rate: '0.1' },
-      { upTo: 12_000_000_000, rate: '0.15' },
-      { upTo: 14_400_000_000, rate: '0.2' },
-      { upTo: 16_800_000_000, rate: '0.25' },
+    expect(
+      rates.annualTaxBrackets.map((b) => ({
+        upTo: b.upTo === null ? null : BigInt(b.upTo),
+        rate: b.rate,
+      })),
+    ).toEqual([
+      { upTo: 4_800_000_000n, rate: '0' },
+      { upTo: 9_600_000_000n, rate: '0.1' },
+      { upTo: 12_000_000_000n, rate: '0.15' },
+      { upTo: 14_400_000_000n, rate: '0.2' },
+      { upTo: 16_800_000_000n, rate: '0.25' },
       { upTo: null, rate: '0.3' },
     ]);
-    expect(rates.eidiExemptCeiling).toBe(400_000_000);
-    expect(rates.nonCashExemptAnnual).toBe(800_000_000);
-    expect(rates.housingAllowance).toBe(30_000_000);
-    expect(rates.foodAllowance).toBe(22_000_000);
-    expect(rates.childAllowancePerChild).toBe(16_625_550);
-    expect(rates.marriageAllowance).toBe(5_000_000);
+    expect(BigInt(rates.eidiExemptCeiling!)).toBe(400_000_000n);
+    expect(BigInt(rates.nonCashExemptAnnual!)).toBe(800_000_000n);
+    expect(BigInt(rates.housingAllowance)).toBe(30_000_000n);
+    expect(BigInt(rates.foodAllowance)).toBe(22_000_000n);
+    expect(BigInt(rates.childAllowancePerChild)).toBe(16_625_550n);
+    expect(BigInt(rates.marriageAllowance)).toBe(5_000_000n);
 
     const rows = await statutoryRepo.findForYear(T1, 'IR', 1405);
     const byKey = new Map(rows.map((r) => [r.paramKey, r]));
-    expect(byKey.get('income_exemption_ceiling_art57_art101')?.value).toBe(2_800_000_000);
+    expect(BigInt(String(byKey.get('income_exemption_ceiling_art57_art101')?.value))).toBe(2_800_000_000n);
     expect(byKey.get('civil_partnership_max_exemptions')?.value).toBe(2);
     expect(byKey.get('doctor_fee_withholding_rate')?.value).toBe('0.1');
     expect(byKey.get('withholding_late_penalty_rate')?.value).toBe('0.1');
@@ -108,9 +112,7 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
   });
 
   it('computes payroll runs under FORCE RLS with 4 statutory exempt allowances excluded and welfare taxed', async () => {
-    const now = new Date();
-    const emp = await testDb.owner.getRepository(EmployeeEntity).save({
-      tenantId: T1,
+    const emp = await hr.createEmployee(T1, {
       employeeNumber: 'R45-1',
       firstName: 'سارا',
       lastName: 'محمدی',
@@ -123,27 +125,23 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
       dependants: 1,
       hireDate: '2026-03-21',
       insuranceNumber: '98765432',
-      createdAt: now,
     });
-    const contract = await testDb.owner.getRepository(EmploymentContractEntity).save({
-      tenantId: T1,
+    const contract = await hr.createContract(T1, {
       contractNumber: 'R45-C1',
       employeeId: emp.id,
       startDate: '2026-03-21',
       jobTitle: 'کارشناس ارشد',
       department: 'فنی',
-      baseSalary: 500 * M,
-      housingAllowance: 30 * M,
-      foodAllowance: 22 * M,
+      baseSalary: Number(500n * M), // money-ok: CreateContractDto API takes rial integer
+      housingAllowance: Number(30n * M), // money-ok: CreateContractDto API takes rial integer
+      foodAllowance: Number(22n * M), // money-ok: CreateContractDto API takes rial integer
       childAllowance: 0,
       insuranceRate: 0.07,
-      createdAt: now,
-      updatedAt: now,
-    } as Partial<EmploymentContractEntity>);
+    });
     await hrRepo.replaceAllowances(T1, contract.id, [
       {
         title: 'رفاهی اختیاری',
-        amount: 50 * M,
+        amount: Number(50n * M), // money-ok: contract allowance API takes rial integer
         insurable: false,
         taxTreatment: AllowanceTaxTreatment.PROGRESSIVE,
       },
@@ -155,14 +153,14 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
     });
     expect(run.payslips).toHaveLength(1);
     const slip = run.payslips[0];
-    expect(slip.housingAllowance).toBe(30 * M);
-    expect(slip.foodAllowance).toBe(22 * M);
-    expect(slip.childAllowance).toBe(16_625_550);
-    expect(slip.marriageAllowance).toBe(5 * M);
+    expect(BigInt(slip.housingAllowance)).toBe(30n * M);
+    expect(BigInt(slip.foodAllowance)).toBe(22n * M);
+    expect(BigInt(slip.childAllowance)).toBe(16_625_550n);
+    expect(BigInt(slip.marriageAllowance)).toBe(5n * M);
     // Gross includes 31d of 500M base (~516,666,667) + 30M + 22M + 16,625,550 + 5M + 50M welfare
     // Statutory exempt sum (73,625,550) + employeeInsurance are deducted from taxableIncome; 50M welfare remains taxable
-    expect(slip.taxableIncome).toBe(
-      slip.grossPay - slip.insuranceDeduction - 73_625_550,
+    expect(BigInt(slip.taxableIncome)).toBe(
+      BigInt(slip.grossPay) - BigInt(slip.insuranceDeduction) - 73_625_550n,
     );
 
     // Cross-tenant isolation via FORCE RLS
