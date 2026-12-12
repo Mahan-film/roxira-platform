@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import { acceptSupplierInvoice, postSupplierInvoice } from "@/lib/api/purchasing-client";
-import { formatMinorMoney, formatQuantity } from "./purchasing-format";
+import { formatMinorMoney, formatPurchasingError, formatQuantity } from "./purchasing-format";
 import { formatJalaliDate } from "@/lib/fa-format";
 import type { MatchStatus, SupplierInvoice } from "@/types/purchasing";
 
@@ -59,7 +60,11 @@ export function InvoiceDetailDrawer({
       setShowAcceptForm(false);
       setAcceptNote("");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در پذیرش اختلاف صورتحساب.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در پذیرش اختلاف صورتحساب.");
+      }
     } finally {
       setBusy(false);
     }
@@ -73,7 +78,11 @@ export function InvoiceDetailDrawer({
       const res = await postSupplierInvoice(invoice.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در ثبت سند صورتحساب.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ثبت سند صورتحساب.");
+      }
     } finally {
       setBusy(false);
     }
@@ -150,6 +159,7 @@ export function InvoiceDetailDrawer({
             <Button
               size="sm"
               variant="outline"
+              data-testid="supplier-invoice-accept-btn"
               onClick={() => setShowAcceptForm(true)}
               className="gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-50"
             >
@@ -161,6 +171,7 @@ export function InvoiceDetailDrawer({
           {isMatched && canPost && (
             <Button
               size="sm"
+              data-testid="supplier-invoice-post-btn"
               onClick={handlePost}
               disabled={busy}
               className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -175,6 +186,7 @@ export function InvoiceDetailDrawer({
         {showAcceptForm && (
           <form
             onSubmit={handleAccept}
+            data-testid="supplier-invoice-accept-form"
             className="flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50/30 p-4"
           >
             <Label htmlFor="accept-note" className="text-xs font-semibold text-amber-900">
@@ -213,7 +225,7 @@ export function InvoiceDetailDrawer({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="text-right">کد کالا (SKU)</TableHead>
+                  <TableHead className="text-start">کد کالا (SKU)</TableHead>
                   <TableHead className="text-center">مقدار صورتحساب</TableHead>
                   <TableHead className="text-center">قیمت واحد</TableHead>
                   <TableHead className="text-center">ارزش طبق سفارش</TableHead>
