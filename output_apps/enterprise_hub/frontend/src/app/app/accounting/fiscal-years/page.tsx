@@ -195,7 +195,7 @@ export default function FiscalYearsPage() {
                       {year.status === "OPEN" ? "باز" : "بسته"}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-left">
+                  <TableCell className="text-end">
                     <Button
                       variant="ghost"
                       size="sm"
