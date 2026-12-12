@@ -49,6 +49,7 @@ test.describe('S7 · hash-chained audit verify (#1473)', () => {
         password,
         displayName: 'S7 Audit Tester',
         organizationName: `شرکت تست ممیزی ${suffix}`,
+        acceptTerms: true,
       },
     });
     const signupText = await signupRes.text();

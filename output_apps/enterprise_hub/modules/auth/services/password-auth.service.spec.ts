@@ -14,11 +14,14 @@ import {
   InMemoryRefreshTokenRepository,
 } from '../../../test/support/in-memory-auth';
 import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
   FORGOT_GENERIC_RESPONSE,
   LOGIN_GENERIC_ERROR,
   LOGIN_RATE_LIMIT_ERROR,
   RESET_INVALID_ERROR,
   SIGNUP_UNAVAILABLE_ERROR,
+  TERMS_VERSION_MISMATCH_ERROR,
 } from '../constants/password-auth.constants';
 import { SignupDto } from '../dto/password-auth.dto';
 import { UserEntity } from '../entities/user.entity';
@@ -64,7 +67,7 @@ const setup = () => {
 };
 
 const signup = (service: PasswordAuthService, over: Partial<SignupDto> = {}, ip = IP) =>
-  service.signup({ email: 'jane@example.com', password: PW, ...over } as SignupDto, ip);
+  service.signup({ email: 'jane@example.com', password: PW, acceptTerms: true, ...over } as SignupDto, ip);
 
 describe('PasswordAuthService.signup', () => {
   it('creates the user with a hashed password and a session, and no organisation by default', async () => {
@@ -108,11 +111,49 @@ describe('PasswordAuthService.signup', () => {
   it('requires an identifier and enforces the password policy', async () => {
     const { service } = setup();
     await expect(
-      service.signup({ password: PW } as SignupDto, IP),
+      service.signup({ password: PW, acceptTerms: true } as SignupDto, IP),
     ).rejects.toThrow('Provide a username or an email');
     await expect(signup(service, { password: 'short' })).rejects.toBeInstanceOf(BadRequestException);
     await expect(signup(service, { password: 'password123' })).rejects.toThrow(/easy to guess/);
     await expect(signup(service, { email: 'not-an-email' })).rejects.toThrow(/Email format/);
+  });
+
+  it('requires terms acceptance, rejects mismatched client versions, and stores server versions per user', async () => {
+    const { service, repo } = setup();
+    await expect(signup(service, { acceptTerms: false })).rejects.toThrow(/accept the terms/i);
+    await expect(
+      service.signup({ email: 'jane@example.com', password: PW } as SignupDto, IP),
+    ).rejects.toThrow(/accept the terms/i);
+
+    await expect(
+      signup(service, {
+        username: 'jane',
+        acceptTerms: true,
+        termsVersion: 'spoofed-v0',
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+      }),
+    ).rejects.toThrow(TERMS_VERSION_MISMATCH_ERROR);
+    await expect(
+      signup(service, {
+        username: 'jane',
+        acceptTerms: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: 'spoofed-p0',
+      }),
+    ).rejects.toThrow(TERMS_VERSION_MISMATCH_ERROR);
+    expect(repo.users.size).toBe(0);
+
+    await signup(service, {
+      username: 'jane',
+      acceptTerms: true,
+      termsVersion: CURRENT_TERMS_VERSION,
+      privacyVersion: CURRENT_PRIVACY_VERSION,
+    });
+    const user = [...repo.users.values()][0];
+    expect(user.termsAcceptedVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(user.privacyAcceptedVersion).toBe(CURRENT_PRIVACY_VERSION);
+    expect(user.termsAcceptedAt).toBeInstanceOf(Date);
+    expect(user.privacyAcceptedAt).toBeInstanceOf(Date);
   });
 
   it('rate-limits signups per IP', async () => {
@@ -125,13 +166,24 @@ describe('PasswordAuthService.signup', () => {
     await expect(signup(service, { email: 'u12@example.com' }, '198.51.100.9')).resolves.toBeDefined();
   });
 
-  it('validates the DTO shape (whitelisted, normalised)', async () => {
-    const dto = plainToInstance(SignupDto, { username: ' Jane.Doe ', email: ' A@B.CO ', password: PW });
+  it('validates the DTO shape (whitelisted, normalised, no implicit "false" -> true)', async () => {
+    const dto = plainToInstance(
+      SignupDto,
+      { username: ' Jane.Doe ', email: ' A@B.CO ', password: PW, acceptTerms: true },
+      { enableImplicitConversion: true },
+    );
     expect(await validate(dto)).toHaveLength(0);
     expect(dto.username).toBe('jane.doe');
     expect(dto.email).toBe('a@b.co');
-    const bad = plainToInstance(SignupDto, { username: 'x y', password: PW });
+    expect(dto.acceptTerms).toBe(true);
+    const bad = plainToInstance(SignupDto, { username: 'x y', password: PW, acceptTerms: true });
     expect((await validate(bad)).length).toBeGreaterThan(0);
+    const strFalse = plainToInstance(
+      SignupDto,
+      { username: 'jane.doe', password: PW, acceptTerms: 'false' },
+      { enableImplicitConversion: true },
+    );
+    expect((await validate(strFalse)).length).toBeGreaterThan(0);
   });
 });
 
