@@ -245,13 +245,6 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["period lock", "قفل دوره", "قفل بازه", "بازگشایی", "بستن دوره"],
       },
       {
-        href: "/app/accounting/review",
-        label: "مرور حساب‌ها",
-        icon: "BookOpenCheck",
-        module: "accounting",
-        keywords: ["review", "مرور", "بررسی حساب", "مغایرت", "کنترل"],
-      },
-      {
         href: "/app/parties",
         label: "دفتر طرف‌حساب‌ها",
         icon: "Users",
