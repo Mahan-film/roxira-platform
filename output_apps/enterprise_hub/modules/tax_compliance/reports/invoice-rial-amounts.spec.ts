@@ -38,6 +38,7 @@ function createInvoice(overrides: Partial<InvoiceEntity> = {}): InvoiceEntity {
     status: InvoiceStatus.DRAFT,
     issuedAt: null,
     paidAt: null,
+    dueDate: null,
     journalEntryId: null,
     paidJournalEntryId: null,
     reversalJournalEntryId: null,

@@ -9,9 +9,9 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { EntityManager, FindOptionsWhere, ILike } from 'typeorm';
+import { EntityManager, FindOptionsWhere, ILike, LessThan } from 'typeorm';
 import { AccountType } from '../../accounting/enums/accounting.enum';
-import { fromMinor } from '../../accounting/money';
+import { fromDb, fromMinor } from '../../accounting/money';
 import { PeriodLockedException } from '../../accounting/exceptions/ledger.exceptions';
 import { AccountingService } from '../../accounting/services/accounting.service';
 import { CustomerIdentityService, WALK_IN_NAME } from '../../crm/services/customer-identity.service';
@@ -624,6 +624,36 @@ export class InvoicingService {
     );
   }
 
+  static getTehranToday(now: Date = new Date()): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(now);
+  }
+
+  static isInvoiceOverdue(
+    status: InvoiceStatus,
+    dueDate: string | null | undefined,
+    now: Date = new Date(),
+  ): boolean {
+    if (status !== InvoiceStatus.ISSUED || !dueDate) return false;
+    return dueDate < InvoicingService.getTehranToday(now);
+  }
+
+  static computeOutstandingMinor(
+    status: InvoiceStatus,
+    finalPayable: string | number | null | undefined,
+    payments?: Array<{ amount?: string | number }> | null,
+  ): string {
+    if (status === InvoiceStatus.PAID || status === InvoiceStatus.CANCELLED) {
+      return '0';
+    }
+    const payableMinor = fromDb(finalPayable);
+    const paidMinor = (payments ?? []).reduce<bigint>(
+      (sum, p) => sum + fromDb(p?.amount ?? 0),
+      0n,
+    );
+    const remaining = payableMinor - paidMinor;
+    return (remaining > 0n ? remaining : 0n).toString();
+  }
+
   private toResponseDto(entity: InvoiceEntity): InvoiceResponseDto {
     return {
       id: entity.id,
@@ -667,6 +697,13 @@ export class InvoicingService {
       relatedInvoiceId: entity.relatedInvoiceId ?? null,
       warehouseId: entity.warehouseId ?? null,
       branchId: entity.branchId ?? null,
+      dueDate: entity.dueDate ?? null,
+      isOverdue: InvoicingService.isInvoiceOverdue(entity.status, entity.dueDate ?? null),
+      outstandingAmount: InvoicingService.computeOutstandingMinor(
+        entity.status,
+        entity.finalPayable,
+        entity.payments,
+      ),
     };
   }
 
@@ -777,6 +814,7 @@ export class InvoicingService {
         BASE_CURRENCY,
       ),
       status,
+      dueDate: source.dueDate ?? null,
       issuedAt: options.issuedAt ?? null,
       paidAt: null,
       idempotencyKey: options.idempotencyKey ?? null,
@@ -1134,9 +1172,14 @@ export class InvoicingService {
     page: number;
     limit: number;
   }> {
-    const { page, limit, status, taxInvoiceNumber, search, currency, direction, branchId } =
+    const { page, limit, status, taxInvoiceNumber, search, currency, direction, branchId, overdue } =
       query;
     const skip = (page - 1) * limit;
+
+    if (overdue === true && status && status !== InvoiceStatus.ISSUED) {
+      return { data: [], total: 0, page, limit };
+    }
+    const overdueBefore = overdue === true ? InvoicingService.getTehranToday() : undefined;
 
     if (search) {
       const [entities, total] = await this.invoicingRepository.searchAndCount(
@@ -1147,6 +1190,7 @@ export class InvoicingService {
           currency,
           direction,
           branchId,
+          overdueBefore,
           skip,
           take: limit,
         },
@@ -1187,6 +1231,10 @@ export class InvoicingService {
     }
     if (branchId) {
       where.branchId = branchId;
+    }
+    if (overdueBefore) {
+      where.status = InvoiceStatus.ISSUED;
+      where.dueDate = LessThan(overdueBefore);
     }
 
     const [entities, total] = await this.invoicingRepository.findAndCount(
