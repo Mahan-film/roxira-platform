@@ -11,7 +11,7 @@ import {
   QueryInvoiceDto,
   UpdateInvoiceDto,
 } from "@/types/invoicing";
-import { apiRequest } from "@/lib/api/http-client";
+import { apiDownloadWithParams, apiRequest } from "@/lib/api/http-client";
 import { API_PROXY_BASE_PATH, INVOICING_RESOURCE_PATH } from "@/lib/api/config";
 
 // از پروکسی هم‌مبدأ next.config.ts (`rewrites`) عبور می‌کند تا مشکل CORS
@@ -193,4 +193,67 @@ export async function getPurchasesReport(
     },
     signal,
   });
+}
+
+export type SalesReportGroupBy = "item" | "customer" | "salesperson";
+
+export interface SalesReportForeignNet {
+  currency: string;
+  net: number | string;
+}
+
+export interface SalesReportGroup {
+  key: string;
+  quantity: string;
+  net: number | string;
+  vat: number | string;
+  foreign: SalesReportForeignNet[];
+}
+
+export interface SalesReportResponse {
+  groupBy: SalesReportGroupBy;
+  from: string | null;
+  to: string | null;
+  branchId: string | null;
+  groups: SalesReportGroup[];
+}
+
+/** دریافت گزارش فروش به تفکیک کالا، مشتری یا فروشنده — GET /enterprise-hub/invoicing/reports/sales */
+export async function getSalesReport(
+  query: { groupBy: SalesReportGroupBy; from?: string; to?: string; branchId?: string },
+  signal?: AbortSignal,
+): Promise<SalesReportResponse> {
+  return apiRequest<SalesReportResponse>(`${INVOICING_ENDPOINT}/reports/sales`, {
+    method: "GET",
+    searchParams: {
+      groupBy: query.groupBy,
+      from: query.from,
+      to: query.to,
+      branchId: query.branchId,
+    },
+    signal,
+  });
+}
+
+/** دریافت فایل خروجی گزارش فروش — GET /enterprise-hub/invoicing/reports/sales?format=xlsx|pdf */
+export async function downloadSalesReport(query: {
+  groupBy: SalesReportGroupBy;
+  from?: string;
+  to?: string;
+  branchId?: string;
+  format: "xlsx" | "pdf";
+}): Promise<void> {
+  const blob = await apiDownloadWithParams(`${INVOICING_ENDPOINT}/reports/sales`, {
+    groupBy: query.groupBy,
+    from: query.from,
+    to: query.to,
+    branchId: query.branchId,
+    format: query.format,
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `sales-by-${query.groupBy}.${query.format}`;
+  link.click();
+  URL.revokeObjectURL(url);
 }

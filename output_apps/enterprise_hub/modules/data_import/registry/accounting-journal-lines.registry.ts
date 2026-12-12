@@ -166,7 +166,13 @@ export class AccountingJournalLinesRegistry implements EntityImportAdapter {
     if (voucher === undefined || voucher === null) {
       return [];
     }
-    return [`voucher:${String(voucher).trim()}:${String(line ?? '')}`];
+    const trimmedLine = line === undefined || line === null ? '' : String(line).trim();
+    if (trimmedLine === '') {
+      // Without an explicit lineNo column, multiple lines share the same voucherNo (debit + credit);
+      // returning [] avoids dropping lines 2..N of a balanced voucher during filterDuplicates.
+      return [];
+    }
+    return [`voucher:${String(voucher).trim()}:${trimmedLine}`];
   }
 
   async findExistingDuplicateKeys(): Promise<string[]> {

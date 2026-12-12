@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ApiClientError } from "@/lib/api/http-client";
 import { createSalesDelivery } from "@/lib/api/sales-client";
+import { formatSalesCycleError } from "@/lib/sales-cycle-ui";
 import { formatSalesQuantity } from "./sales-format";
 import type { SalesDelivery, SalesOrder } from "@/types/sales";
 
@@ -100,7 +102,11 @@ export function DeliveryCreateDrawer({
       onSuccess(res);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در صدور حواله خروج فروش.");
+      if (err instanceof ApiClientError) {
+        setError(formatSalesCycleError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در صدور حواله خروج فروش.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -153,7 +159,7 @@ export function DeliveryCreateDrawer({
         <div className="flex flex-col gap-2">
           <Label className="text-sm font-semibold">اقلام سفارش جهت تحویل</Label>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr className="border-b border-border">
                   <th className="px-3 py-2 text-center">شناسه کالا</th>

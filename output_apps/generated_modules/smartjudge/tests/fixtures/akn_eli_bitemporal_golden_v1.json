@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "contract": "smartjudge.akn_eli_bitemporal.v1",
+  "purpose": "Shared golden JSON vectors for AKN 3.1 / ELI unit_urn canonicalisation and bi-temporal citation verification between Python and future PyO3 Rust accelerators.",
+  "urn_vectors": [
+    {
+      "id": "akn_slash_to_canonical_urn",
+      "input": "/akn/default-pack/act/1399-03-04/1234/fa@2024-01-01/main#art_5__para_2__point_a",
+      "expected_scheme": "akn",
+      "expected_canonical_urn": "urn:lex:default-pack:act:1399-03-04:1234@2024-01-01!art_5__para_2__point_a",
+      "expected_parts": { "pack": "default-pack", "doc_type": "act", "year_or_date": "1399-03-04", "doc_number": "1234", "article": "5", "paragraph": "2", "point": "a" }
+    },
+    {
+      "id": "eli_slash_to_canonical_urn",
+      "input": "eli/default-pack/act/1399/03/04/1234/art_5/para_2/point_a/fa",
+      "expected_scheme": "eli",
+      "expected_canonical_urn": "urn:lex:default-pack:act:1399-03-04:1234!art_5__para_2__point_a",
+      "expected_parts": { "pack": "default-pack", "doc_type": "act", "year_or_date": "1399-03-04", "doc_number": "1234", "article": "5", "paragraph": "2", "point": "a" }
+    },
+    {
+      "id": "persian_digits_in_urn",
+      "input": "urn:lex:default-pack:act:۱۴۰۳:۴۵!art_۱۲",
+      "expected_scheme": "akn",
+      "expected_canonical_urn": "urn:lex:default-pack:act:1403:45!art_12",
+      "expected_parts": { "pack": "default-pack", "doc_type": "act", "year_or_date": "1403", "doc_number": "45", "article": "12", "paragraph": null, "point": null }
+    }
+  ],
+  "invalid_urns": ["", "   ", "../etc/passwd", "urn:lex:default-pack:act:2024:1!art_1\nbad", "http://not-eli/foo"],
+  "bitemporal_vectors": [
+    {
+      "id": "active_at_2025_half_open_exclusive_end",
+      "effective_from": "2020-01-01",
+      "effective_to": "2026-01-01",
+      "recorded_from": "2025-01-01T00:00:00+00:00",
+      "recorded_to": null,
+      "queries": [
+        { "valid_at": "2025-06-01", "as_of": "2025-01-01T00:00:00+00:00", "expected_effective": true },
+        { "valid_at": "2026-01-01", "as_of": "2026-01-01T00:00:00+00:00", "expected_effective": false }
+      ]
+    }
+  ]
+}
