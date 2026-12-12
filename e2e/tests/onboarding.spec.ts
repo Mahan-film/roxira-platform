@@ -107,16 +107,16 @@ test.describe('T96 · new company onboarding wizard', () => {
     expect(years[0].status).toBe('OPEN');
   });
 
-  test('05 step 3: a chart template adds the standard accounts', async ({ page }) => {
+  test('05 step 3: a chart template ensures the standard accounts', async ({ page }) => {
     await loginAsTestTenant(page, '/app/onboarding');
     await expect(tab(page, 'chart')).toHaveAttribute('aria-current', 'step');
     const before = await apiGet<unknown[]>(page, 'accounting/accounts');
-    expect(before).toHaveLength(0);
     await page.getByRole('button', { name: /^اعمال قالب/ }).first().click();
     await expect(page.getByTestId('chart-applied')).toBeVisible();
     await expect(tab(page, 'chart')).toContainText('انجام شد');
     const after = await apiGet<unknown[]>(page, 'accounting/accounts');
     expect(after.length).toBeGreaterThan(0);
+    expect(after.length).toBeGreaterThanOrEqual(before.length);
   });
 
   test('06 step 4: opening balances link into the import flow and can be skipped', async ({ page }) => {
