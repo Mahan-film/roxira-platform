@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { JalaliDateInput } from "@/components/ui/jalali-date-input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import {
   CASH_ACCOUNT_ROLES,
   createFixedAsset,
@@ -38,6 +39,7 @@ import {
   JALALI_MONTH_NAMES,
   SKIPPED_REASON_LABELS,
   formatDepreciationRunSummary,
+  formatFixedAssetError,
   isValidJalaliPeriod,
 } from "@/lib/fixed-assets-ui";
 
@@ -142,7 +144,11 @@ export default function FixedAssetsPage() {
     try {
       await action();
     } catch (err) {
-      setError(loadErrorMessage(err));
+      if (err instanceof ApiClientError) {
+        setError(formatFixedAssetError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(loadErrorMessage(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -254,15 +260,20 @@ export default function FixedAssetsPage() {
 
   return (
     <EnterpriseRouteGuard>
+      <div className="flex flex-col gap-6" data-testid="fixed-assets-page">
       <PageHeader
         title="دارایی‌های ثابت"
         description="ثبت دارایی، دفتر دارایی ثابت، استهلاک ماهانه، جدول استهلاک و فروش دارایی"
         icon={<Building2 className="size-6 text-primary" />}
       />
       <ErrorNotice title="انجام نشد" message={error} />
-      {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
+      {notice && (
+        <p role="status" data-testid="fixed-assets-notice" className="text-sm text-emerald-600">
+          {notice}
+        </p>
+      )}
       {disposal && (
-        <Card>
+        <Card data-testid="fixed-asset-disposal-result">
           <CardContent className="grid gap-1 text-sm" role="status">
             <p>
               سند فروش <span className="font-bold tabular-nums" dir="ltr">{disposal.journalEntryNumber}</span> در تاریخ{" "}
@@ -279,7 +290,7 @@ export default function FixedAssetsPage() {
         </Card>
       )}
 
-      <Card>
+      <Card data-testid="fixed-assets-register-card">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <CardTitle>دفتر دارایی‌های ثابت</CardTitle>
           <div className="flex flex-wrap gap-2">
@@ -287,6 +298,7 @@ export default function FixedAssetsPage() {
               variant="outline"
               size="sm"
               disabled={busy}
+              data-testid="fixed-assets-export-xlsx"
               onClick={() => exportRegister("xlsx")}
             >
               <FileSpreadsheet className="me-1.5 size-4" />
@@ -296,6 +308,7 @@ export default function FixedAssetsPage() {
               variant="outline"
               size="sm"
               disabled={busy}
+              data-testid="fixed-assets-export-pdf"
               onClick={() => exportRegister("pdf")}
             >
               <Download className="me-1.5 size-4" />
@@ -331,7 +344,7 @@ export default function FixedAssetsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card data-testid="fixed-assets-depreciation-card">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <CalendarClock className="size-5 text-primary" />
@@ -344,6 +357,7 @@ export default function FixedAssetsPage() {
               <Label htmlFor="dep-year">سال شمسی</Label>
               <Input
                 id="dep-year"
+                data-testid="dep-year-input"
                 dir="ltr"
                 inputMode="numeric"
                 className="w-24"
@@ -355,6 +369,7 @@ export default function FixedAssetsPage() {
               <Label htmlFor="dep-month">ماه شمسی</Label>
               <select
                 id="dep-month"
+                data-testid="dep-month-select"
                 className="h-9 rounded-md border border-input bg-background px-3 text-sm"
                 value={runMonth}
                 onChange={(e) => setRunMonth(Number(e.target.value))}
@@ -367,6 +382,7 @@ export default function FixedAssetsPage() {
               </select>
             </div>
             <Button
+              data-testid="dep-run-submit"
               disabled={busy || !isValidJalaliPeriod(runYear, runMonth)}
               onClick={submitDepreciationRun}
             >
@@ -374,7 +390,7 @@ export default function FixedAssetsPage() {
             </Button>
           </div>
           {runResult && (
-            <div className="rounded-md border p-3 text-sm" role="status">
+            <div className="rounded-md border p-3 text-sm" role="status" data-testid="dep-run-result">
               <p>{formatDepreciationRunSummary(runResult)}</p>
               {runResult.skipped.length > 0 && (
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -389,7 +405,7 @@ export default function FixedAssetsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card data-testid="fixed-assets-register-form">
         <CardHeader>
           <CardTitle>ثبت دارایی</CardTitle>
         </CardHeader>
@@ -397,32 +413,33 @@ export default function FixedAssetsPage() {
           <div className="flex flex-wrap items-end gap-3">
             <div className="grid gap-1">
               <Label htmlFor="fa-code">کد</Label>
-              <Input id="fa-code" dir="ltr" className="w-32" value={register.code} onChange={(e) => setRegister({ ...register, code: e.target.value })} />
+              <Input id="fa-code" data-testid="fa-code-input" dir="ltr" className="w-32" value={register.code} onChange={(e) => setRegister({ ...register, code: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-name">نام</Label>
-              <Input id="fa-name" value={register.name} onChange={(e) => setRegister({ ...register, name: e.target.value })} />
+              <Input id="fa-name" data-testid="fa-name-input" value={register.name} onChange={(e) => setRegister({ ...register, name: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-category">دسته</Label>
-              <Input id="fa-category" className="w-40" value={register.category} onChange={(e) => setRegister({ ...register, category: e.target.value })} />
+              <Input id="fa-category" data-testid="fa-category-input" className="w-40" value={register.category} onChange={(e) => setRegister({ ...register, category: e.target.value })} />
             </div>
-            <div className="grid gap-1">
+            <div className="grid gap-1" data-testid="fa-date-field">
               <Label htmlFor="fa-date">تاریخ خرید</Label>
               <JalaliDateInput id="fa-date" value={register.acquisitionDate} onChange={(acquisitionDate) => setRegister({ ...register, acquisitionDate })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-cost">بهای تمام‌شده (ریال)</Label>
-              <Input id="fa-cost" dir="ltr" inputMode="decimal" className="w-40" value={register.cost} onChange={(e) => setRegister({ ...register, cost: e.target.value })} />
+              <Input id="fa-cost" data-testid="fa-cost-input" dir="ltr" inputMode="decimal" className="w-40" value={register.cost} onChange={(e) => setRegister({ ...register, cost: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-salvage">ارزش اسقاط (اختیاری)</Label>
-              <Input id="fa-salvage" dir="ltr" inputMode="decimal" className="w-32" value={register.salvageValue} onChange={(e) => setRegister({ ...register, salvageValue: e.target.value })} />
+              <Input id="fa-salvage" data-testid="fa-salvage-input" dir="ltr" inputMode="decimal" className="w-32" value={register.salvageValue} onChange={(e) => setRegister({ ...register, salvageValue: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-method">روش استهلاک</Label>
               <select
                 id="fa-method"
+                data-testid="fa-method-select"
                 className="h-9 rounded-md border border-input bg-background px-3 text-sm"
                 value={register.method}
                 onChange={(e) => setRegister({ ...register, method: e.target.value as FixedAssetMethod })}
@@ -434,42 +451,42 @@ export default function FixedAssetsPage() {
             {register.method === "STRAIGHT_LINE" ? (
               <div className="grid gap-1">
                 <Label htmlFor="fa-life">عمر مفید (ماه)</Label>
-                <Input id="fa-life" dir="ltr" inputMode="numeric" className="w-24" value={register.lifeMonths} onChange={(e) => setRegister({ ...register, lifeMonths: e.target.value })} />
+                <Input id="fa-life" data-testid="fa-life-input" dir="ltr" inputMode="numeric" className="w-24" value={register.lifeMonths} onChange={(e) => setRegister({ ...register, lifeMonths: e.target.value })} />
               </div>
             ) : (
               <div className="grid gap-1">
                 <Label htmlFor="fa-rate">نرخ سالانه (۰ تا ۱)</Label>
-                <Input id="fa-rate" dir="ltr" inputMode="decimal" className="w-24" value={register.annualRate} onChange={(e) => setRegister({ ...register, annualRate: e.target.value })} />
+                <Input id="fa-rate" data-testid="fa-rate-input" dir="ltr" inputMode="decimal" className="w-24" value={register.annualRate} onChange={(e) => setRegister({ ...register, annualRate: e.target.value })} />
               </div>
             )}
           </div>
           <div className="flex flex-wrap items-end gap-3">
             <div className="grid gap-1">
               <Label htmlFor="fa-asset-account">حساب دارایی</Label>
-              <Input id="fa-asset-account" dir="ltr" className="w-28" value={register.assetAccountCode} onChange={(e) => setRegister({ ...register, assetAccountCode: e.target.value })} />
+              <Input id="fa-asset-account" data-testid="fa-asset-account-input" dir="ltr" className="w-28" value={register.assetAccountCode} onChange={(e) => setRegister({ ...register, assetAccountCode: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-accumulated-account">حساب استهلاک انباشته</Label>
-              <Input id="fa-accumulated-account" dir="ltr" className="w-28" value={register.accumulatedAccountCode} onChange={(e) => setRegister({ ...register, accumulatedAccountCode: e.target.value })} />
+              <Input id="fa-accumulated-account" data-testid="fa-accumulated-account-input" dir="ltr" className="w-28" value={register.accumulatedAccountCode} onChange={(e) => setRegister({ ...register, accumulatedAccountCode: e.target.value })} />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="fa-expense-account">حساب هزینه استهلاک</Label>
-              <Input id="fa-expense-account" dir="ltr" className="w-28" value={register.expenseAccountCode} onChange={(e) => setRegister({ ...register, expenseAccountCode: e.target.value })} />
+              <Input id="fa-expense-account" data-testid="fa-expense-account-input" dir="ltr" className="w-28" value={register.expenseAccountCode} onChange={(e) => setRegister({ ...register, expenseAccountCode: e.target.value })} />
             </div>
-            <Button disabled={busy || !registerValid} onClick={submitRegister}>
+            <Button data-testid="fa-submit-btn" disabled={busy || !registerValid} onClick={submitRegister}>
               ثبت دارایی
             </Button>
           </div>
         </CardContent>
       </Card>
 
-      <Card>
+      <Card data-testid="fixed-assets-list-card">
         <CardHeader>
           <CardTitle>فهرست دارایی‌ها</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
-            <Table>
+            <Table data-testid="fixed-assets-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>کد</TableHead>
@@ -485,7 +502,7 @@ export default function FixedAssetsPage() {
               </TableHeader>
               <TableBody>
                 {assets.map((asset) => (
-                  <TableRow key={asset.id}>
+                  <TableRow key={asset.id} data-testid={`fixed-asset-row-${asset.code}`}>
                     <TableCell dir="ltr">{asset.code}</TableCell>
                     <TableCell>{asset.name}</TableCell>
                     <TableCell>{asset.category}</TableCell>
@@ -500,11 +517,23 @@ export default function FixedAssetsPage() {
                     </TableCell>
                     <TableCell className="text-end">
                       <div className="flex flex-wrap justify-end gap-1">
-                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => openSchedule(asset)}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          data-testid={`fixed-asset-schedule-btn-${asset.code}`}
+                          onClick={() => openSchedule(asset)}
+                        >
                           جدول استهلاک
                         </Button>
                         {asset.status !== "DISPOSED" && (
-                          <Button variant="ghost" size="sm" disabled={busy} onClick={() => openDispose(asset)}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            data-testid={`fixed-asset-dispose-btn-${asset.code}`}
+                            onClick={() => openDispose(asset)}
+                          >
                             فروش دارایی
                           </Button>
                         )}
@@ -513,7 +542,7 @@ export default function FixedAssetsPage() {
                   </TableRow>
                 ))}
                 {assets.length === 0 && (
-                  <TableRow>
+                  <TableRow data-testid="fixed-assets-empty">
                     <TableCell colSpan={9} className="text-sm text-muted-foreground">
                       هنوز دارایی‌ای ثبت نشده است.
                     </TableCell>
@@ -532,7 +561,7 @@ export default function FixedAssetsPage() {
         size="md"
         onClose={() => setDisposeFor(null)}
       >
-        <div className="grid gap-4">
+        <div className="grid gap-4" data-testid="fixed-asset-dispose-drawer">
           {disposeFor && (
             <p className="text-sm text-muted-foreground">
               {disposeFor.name} — بها {formatMoneyRial(disposeFor.cost)}، استهلاک انباشته{" "}
@@ -540,7 +569,7 @@ export default function FixedAssetsPage() {
               {formatMoneyRial(disposeFor.netBookValue)}.
             </p>
           )}
-          <div className="grid gap-1">
+          <div className="grid gap-1" data-testid="dispose-date-field">
             <Label htmlFor="dispose-date">تاریخ فروش</Label>
             <JalaliDateInput id="dispose-date" value={dispose.date} onChange={(date) => setDispose({ ...dispose, date })} />
           </div>
@@ -548,6 +577,7 @@ export default function FixedAssetsPage() {
             <Label htmlFor="dispose-proceeds">عواید فروش (ریال؛ صفر مجاز است)</Label>
             <Input
               id="dispose-proceeds"
+              data-testid="dispose-proceeds-input"
               dir="ltr"
               inputMode="decimal"
               value={dispose.proceeds}
@@ -558,6 +588,7 @@ export default function FixedAssetsPage() {
             <Label htmlFor="dispose-settlement">محل تسویه عواید</Label>
             <select
               id="dispose-settlement"
+              data-testid="dispose-settlement-select"
               className="h-9 rounded-md border border-input bg-background px-3 text-sm"
               value={dispose.role}
               onChange={(e) => setDispose({ ...dispose, role: e.target.value })}
@@ -576,6 +607,7 @@ export default function FixedAssetsPage() {
               <Label htmlFor="dispose-account">کد حساب تسویه</Label>
               <Input
                 id="dispose-account"
+                data-testid="dispose-account-input"
                 dir="ltr"
                 className="w-32"
                 value={dispose.settlementAccountCode}
@@ -585,9 +617,14 @@ export default function FixedAssetsPage() {
           )}
           <div className="grid gap-1">
             <Label htmlFor="dispose-note">یادداشت (اختیاری)</Label>
-            <Input id="dispose-note" value={dispose.note} onChange={(e) => setDispose({ ...dispose, note: e.target.value })} />
+            <Input
+              id="dispose-note"
+              data-testid="dispose-note-input"
+              value={dispose.note}
+              onChange={(e) => setDispose({ ...dispose, note: e.target.value })}
+            />
           </div>
-          <Button disabled={busy || !disposeValid} onClick={submitDispose}>
+          <Button data-testid="dispose-submit-btn" disabled={busy || !disposeValid} onClick={submitDispose}>
             ثبت فروش
           </Button>
         </div>
@@ -609,7 +646,7 @@ export default function FixedAssetsPage() {
       >
         {scheduleLoading && <p className="text-sm text-muted-foreground">در حال بارگذاری...</p>}
         {schedule && (
-          <div className="grid gap-4">
+          <div className="grid gap-4" data-testid="fixed-asset-schedule-drawer">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-muted-foreground">
                 استهلاک انباشته آغاز دوره: {formatMoneyRial(schedule.openingAccumulatedMinor)} | ارزش دفتری پایان دوره:{" "}
@@ -620,6 +657,7 @@ export default function FixedAssetsPage() {
                   variant="outline"
                   size="sm"
                   disabled={busy}
+                  data-testid="schedule-export-xlsx"
                   onClick={() => exportSchedule(schedule.assetCode, "xlsx")}
                 >
                   <FileSpreadsheet className="me-1.5 size-4" />
@@ -629,6 +667,7 @@ export default function FixedAssetsPage() {
                   variant="outline"
                   size="sm"
                   disabled={busy}
+                  data-testid="schedule-export-pdf"
                   onClick={() => exportSchedule(schedule.assetCode, "pdf")}
                 >
                   <Download className="me-1.5 size-4" />
@@ -637,7 +676,7 @@ export default function FixedAssetsPage() {
               </div>
             </div>
             <div className="overflow-x-auto">
-              <Table>
+              <Table data-testid="fixed-asset-schedule-table">
                 <TableHeader>
                   <TableRow>
                     <TableHead>دوره</TableHead>
@@ -670,6 +709,7 @@ export default function FixedAssetsPage() {
           </div>
         )}
       </Drawer>
+      </div>
     </EnterpriseRouteGuard>
   );
 }
