@@ -72,6 +72,7 @@ export function ReceiptDetailDrawer({
           <div className="flex items-center gap-3">
             <Button
               size="sm"
+              data-testid="receipt-landed-cost-btn"
               onClick={() => {
                 onClose();
                 onOpenLandedCost(receipt);
@@ -91,10 +92,10 @@ export function ReceiptDetailDrawer({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="text-right">کد کالا (SKU)</TableHead>
+                  <TableHead className="text-start">کد کالا (SKU)</TableHead>
                   <TableHead className="text-center">مقدار دریافتی</TableHead>
                   <TableHead className="text-center">بهای تمام‌شده واحد</TableHead>
-                  <TableHead className="text-left">ارزش کل سطر</TableHead>
+                  <TableHead className="text-end">ارزش کل سطر</TableHead>
                   <TableHead className="text-center">وزن</TableHead>
                   <TableHead className="text-center">بچ FIFO</TableHead>
                 </TableRow>
@@ -109,7 +110,7 @@ export function ReceiptDetailDrawer({
                     <TableCell className="text-center tabular-nums">
                       {formatMinorMoney(line.unitCost)}
                     </TableCell>
-                    <TableCell className="text-left tabular-nums font-semibold">
+                    <TableCell className="text-end tabular-nums font-semibold">
                       {formatMinorMoney(line.value)}
                     </TableCell>
                     <TableCell className="text-center tabular-nums text-xs text-muted-foreground">

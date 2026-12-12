@@ -93,3 +93,25 @@ export function formatWeight(weightThousandths?: string | number | bigint | null
   const formatted = formatScaledBigInt(weightThousandths, 3);
   return formatted === "—" ? "—" : `${formatted} کیلوگرم`;
 }
+
+/**
+ * Formats PurchaseController / SupplierInvoiceController / LandedCostController errors
+ * (including HTTP 423 locked period and HTTP 409 conflicts) into Persian notices.
+ */
+export function formatPurchasingError(statusCode?: number, detailMessage?: string): string {
+  const detail = detailMessage?.trim();
+  if (statusCode === 423) {
+    return detail && detail.length > 0
+      ? detail
+      : "دوره مالی قفل است یا سال مالی بسته است؛ ثبت یا تغییر سند خرید در این تاریخ مجاز نیست.";
+  }
+  if (statusCode === 409) {
+    return detail && detail.length > 0
+      ? detail
+      : "عملیات با وضعیت فعلی سفارش، رسید یا صورتحساب تداخل دارد.";
+  }
+  if (detail && detail.length > 0) {
+    return detail;
+  }
+  return "ارتباط با سرور برقرار نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.";
+}
