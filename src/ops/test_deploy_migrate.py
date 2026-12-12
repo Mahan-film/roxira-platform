@@ -226,3 +226,36 @@ def test_migration_filter_ignores_test_helpers():
         capture_output=True, text=True, check=True,
     ).stdout
     assert out.split() == ["output_apps/enterprise_hub/migrations/1-A.ts"]
+
+
+def test_migrate_runs_pgbouncer_reconnect_when_running(sandbox: dict, tmp_path: Path) -> None:
+    ssh = Path(sandbox["env"]["PATH"].split(":")[0]) / "ssh"
+    ssh.write_text(
+        """#!/usr/bin/env bash
+cmd="${@: -1}"
+printf '%s\\n' "$cmd" >> "$FAKE_SSH_LOG"
+case "$cmd" in
+  *"rev-parse HEAD"*) cat "$FAKE_BASE_SHA_FILE" ;;
+  *"SELECT name FROM migrations"*) printf '%s' "${FAKE_APPLIED:-}" ;;
+  *"information_schema.columns"*) printf 'contact_messages:NO\\ncrm_leads:NO\\n' ;;
+  *"docker inspect -f '{{.State.Running}}' 'roxira_pgbouncer'"*) echo "true"; exit 0 ;;
+  *"RECONNECT;"*) exit "${FAKE_RECONNECT_RC:-0}" ;;
+  *"docker run --rm"*) exit 0 ;;
+  "test -e"*) exit 1 ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    ssh.chmod(0o755)
+
+    short = _git(sandbox["work"], "rev-parse", "--short=8", "origin/main")
+    ok = _run(sandbox, "migrate", "--yes", stdin=short + "\n")
+    assert ok.returncode == 0, ok.stderr
+    log = sandbox["log"].read_text(encoding="utf-8")
+    assert "RECONNECT;" in log
+    assert "-d pgbouncer" in log
+
+    fail = _run(sandbox, "migrate", "--yes", extra_env={"FAKE_RECONNECT_RC": "1"}, stdin=short + "\n")
+    assert fail.returncode != 0
+    assert "PgBouncer RECONNECT failed" in fail.stderr
