@@ -1377,6 +1377,89 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     expect(after.nextRunDate > '2026-06-21', `template advanced past 2026-06-21, now ${after.nextRunDate}`).toBe(true);
   });
 
+  test('10e2 auto-reversing accruals: posts immediately on due date and reverses on first day of next Jalali month [#1473 S7]', async ({
+    page,
+  }) => {
+    const balancesBefore = await altBalances(page);
+    const accrualAmount = 3_000_000n;
+
+    const template = await altApi<{ id: number; autoReverse: boolean; active: boolean }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers',
+      {
+        name: 'S7 ذخیره تعهدی برگشت‌خودکار',
+        description: 'S7 auto-reversing accrual',
+        lines: pair('5020', '1012', accrualAmount),
+        frequency: 'MONTHLY',
+        nextRunDate: '2026-06-21',
+        autoReverse: true,
+      },
+      201,
+    );
+    expect(template.active).toBe(true);
+    expect(template.autoReverse).toBe(true);
+
+    // Due on 1405-03-31 (2026-06-21): auto-reversing accruals post immediately without staying DRAFT.
+    const runPost = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-21' },
+      200,
+    );
+    expect(runPost).toEqual({ created: 1, reversed: 0, skipped: [] });
+
+    const entryNumber = `RV-${template.id}-2026-06-21`;
+    const postedList = await altApi<{ data: AltEntry[] }>(
+      page,
+      'GET',
+      `accounting/journal-entries?entryNumber=${encodeURIComponent(entryNumber)}`,
+      undefined,
+      200,
+    );
+    const accrual = postedList.data.find((e) => e.entryNumber === entryNumber);
+    expect(accrual, `auto-reversing accrual ${entryNumber}`).toBeDefined();
+    expect(accrual!.status).toBe('POSTED');
+    expect(accrual!.permanentNumber, 'auto-reversing accrual gets a permanent number').not.toBeNull();
+    expect(lineKeys(accrual!.lines)).toEqual(lineKeys(pair('5020', '1012', accrualAmount)));
+
+    const balancesMid = await altBalances(page);
+    expect(balancesMid['5020'], '5020 increased by accrual').toBe((balancesBefore['5020'] ?? 0n) + accrualAmount);
+    expect(balancesMid['1012'], '1012 decreased by accrual').toBe((balancesBefore['1012'] ?? 0n) - accrualAmount);
+
+    // First day of next Jalali month (1405-04-01 = 2026-06-22): automatic reversal runs once and nets to zero.
+    const runReverse = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-22' },
+      200,
+    );
+    expect(runReverse).toEqual({ created: 0, reversed: 1, skipped: [] });
+    expect(await altBalances(page), 'auto-reversal nets the accrual back to pre-accrual balances').toEqual(balancesBefore);
+
+    // Idempotent: re-running run-due on the reversal date creates and reverses nothing.
+    const rerunReverse = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-22' },
+      200,
+    );
+    expect(rerunReverse).toEqual({ created: 0, reversed: 0, skipped: [] });
+
+    // Deactivate template so subsequent steps are unaffected.
+    const deactivated = await altApi<{ active: boolean }>(
+      page,
+      'PUT',
+      `accounting/recurring-vouchers/${template.id}`,
+      { active: false },
+      200,
+    );
+    expect(deactivated.active).toBe(false);
+  });
+
   test('10f fixed assets: register three assets and run monthly depreciation into the ledger [#1473 S8]', async ({ page }) => {
     const base = {
       category: 'FURNITURE',
@@ -2340,5 +2423,115 @@ test.describe('Accountant day · S11 report exports and S12 VAT vs ledger', () =
 
     const again = await page.request.post(url('tax-compliance/sign-invoice'), { headers: auth(), data: { invoiceId: x.saleInvoiceId } });
     expect(again.status(), 'an invoice is signed once').toBe(409);
+  });
+
+  test('38 e-invoice idempotent retry: re-submitting the packet keeps one record, same counter/taxId/hash and leaves the ledger unchanged [#1473 S12, #1651]', async ({
+    page,
+  }) => {
+    interface SignatureItem {
+      id: string;
+      invoiceId: string;
+      taxInvoiceNumber: string;
+      taxId: string;
+      dataHash: string;
+      jwsSignature: string;
+      status: string;
+      referenceNumber: string | null;
+    }
+
+    const tbBefore = await get<{
+      balanced: boolean;
+      rows: Array<{ code: string; endingDebit: string | number; endingCredit: string | number }>;
+      totals: { endingDebit: string | number; endingCredit: string | number };
+    }>(page, `accounting/reports/trial-balance?columns=6&${q()}`);
+    expect(tbBefore.balanced).toBe(true);
+    expect(money(tbBefore.totals.endingDebit)).toBe(HAND.totalDebit);
+
+    const beforeList = await get<{ data: SignatureItem[]; total: number }>(
+      page,
+      `tax-compliance/signatures?invoiceId=${x.saleInvoiceId}`,
+    );
+    expect(beforeList.total, 'step 37 created exactly one signature row').toBe(1);
+    expect(beforeList.data).toHaveLength(1);
+    const sig = beforeList.data[0];
+    expect(sig.status).toBe('SIGNED');
+    expect(sig.referenceNumber).toBeNull();
+    expect(sig.taxInvoiceNumber).toBeTruthy();
+    expect(sig.dataHash).toMatch(/^[a-f0-9]{64}$/i);
+
+    // Re-signing the same invoice is rejected with 409 without creating a second row or changing counters.
+    const resign = await page.request.post(url('tax-compliance/sign-invoice'), {
+      headers: auth(),
+      data: { invoiceId: x.saleInvoiceId },
+    });
+    expect(resign.status(), 'duplicate sign-invoice returns 409').toBe(409);
+
+    // First outbound preparation succeeds (200) and assigns one internal reference number.
+    const prepared = await send<SignatureItem>(
+      page,
+      'POST',
+      `tax-compliance/signatures/${sig.id}/submit`,
+      {},
+      200,
+    );
+    expect(prepared.id).toBe(sig.id);
+    expect(prepared.status).toBe('PREPARED');
+    expect(prepared.referenceNumber).toMatch(/^LOCAL-\d{8}-[A-F0-9]{12}$/);
+    expect(prepared.taxInvoiceNumber).toBe(sig.taxInvoiceNumber);
+    expect(prepared.taxId).toBe(sig.taxId);
+    expect(prepared.dataHash).toBe(sig.dataHash);
+    expect(prepared.jwsSignature).toBe(sig.jwsSignature);
+
+    // Retrying the same submission twice (e.g. after a transport drop) returns 409 and changes nothing.
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const retry = await page.request.post(url(`tax-compliance/signatures/${sig.id}/submit`), {
+        headers: auth(),
+        data: {},
+      });
+      expect(retry.status(), `retry #${attempt} of submit returns 409`).toBe(409);
+    }
+
+    const afterList = await get<{ data: SignatureItem[]; total: number }>(
+      page,
+      `tax-compliance/signatures?invoiceId=${x.saleInvoiceId}`,
+    );
+    expect(afterList.total, 'still exactly one e-invoice signature row').toBe(1);
+    expect(afterList.data).toHaveLength(1);
+    const persisted = afterList.data[0];
+    expect(persisted.id).toBe(sig.id);
+    expect(persisted.status).toBe('PREPARED');
+    expect(persisted.referenceNumber).toBe(prepared.referenceNumber);
+    expect(persisted.taxInvoiceNumber).toBe(sig.taxInvoiceNumber);
+    expect(persisted.taxId).toBe(sig.taxId);
+    expect(persisted.dataHash).toBe(sig.dataHash);
+    expect(persisted.jwsSignature).toBe(sig.jwsSignature);
+
+    const packet = await get<{ taxId: string; signature: { jws: string } }>(
+      page,
+      `tax-compliance/signatures/${sig.id}/packet`,
+    );
+    expect(packet.taxId).toBe(sig.taxId);
+    expect(packet.signature.jws).toBe(sig.jwsSignature);
+
+    const moadianStatus = await get<{ enabled: boolean }>(page, 'tax-compliance/moadian/status');
+    if (!moadianStatus.enabled) {
+      const liveSubmit = await page.request.post(url(`tax-compliance/moadian/invoices/${x.saleInvoiceId}/submit`), {
+        headers: auth(),
+        data: {},
+      });
+      expect(liveSubmit.status(), 'live Moadian submit fails closed (503) when disabled').toBe(503);
+      const submissions = await get<unknown[]>(page, 'tax-compliance/moadian/submissions');
+      expect(submissions, 'no stray outbound queue rows created when disabled').toEqual([]);
+    }
+
+    const tbAfter = await get<{
+      balanced: boolean;
+      rows: Array<{ code: string; endingDebit: string | number; endingCredit: string | number }>;
+      totals: { endingDebit: string | number; endingCredit: string | number };
+    }>(page, `accounting/reports/trial-balance?columns=6&${q()}`);
+    expect(tbAfter.balanced).toBe(true);
+    expect(money(tbAfter.totals.endingDebit)).toBe(money(tbBefore.totals.endingDebit));
+    expect(money(tbAfter.totals.endingCredit)).toBe(money(tbBefore.totals.endingCredit));
+    expect(tbAfter.rows).toHaveLength(tbBefore.rows.length);
   });
 });

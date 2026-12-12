@@ -28,6 +28,7 @@ export function PeriodControls({
         <Label htmlFor="report-year">سال مالی</Label>
         <select
           id="report-year"
+          data-testid="report-fiscal-year"
           className={FIELD_CLASS}
           value={query.fiscalYearId ?? ""}
           onChange={(event) =>

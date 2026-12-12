@@ -23,11 +23,14 @@ export interface DocumentAmounts {
   vat: bigint;
   net: bigint;
   stock: bigint;
+  /** Purchase return FIFO cost variance (net - stock): booked to COGS instead of purchases. */
+  cogsVariance?: bigint;
 }
 
 /** Rows of the issue (or, with `reverse`, the cancel) voucher: exactly the old `documentLines`. */
 export function documentRows(sale: boolean, amounts: DocumentAmounts, reverse: boolean): SignedRows {
   const sign = reverse ? -1n : 1n;
+  const variance = !sale ? (amounts.cogsVariance ?? 0n) : 0n;
   const rows: Record<string, bigint> = sale
     ? {
         receivable: amounts.receivable,
@@ -38,7 +41,8 @@ export function documentRows(sale: boolean, amounts: DocumentAmounts, reverse: b
       }
     : {
         stock: amounts.stock,
-        purchases: amounts.net - amounts.stock,
+        purchases: variance !== 0n ? 0n : amounts.net - amounts.stock,
+        cogs: variance,
         vat: amounts.vat,
         payable: -amounts.receivable,
       };

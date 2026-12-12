@@ -20,6 +20,8 @@ import {
 import { PageHeader } from "@/components/app/app-ui";
 import { useAccess } from "@/components/app/access-provider";
 import { PosReturnPanel } from "@/components/invoicing/pos-return-panel";
+import { BarcodeScanBox } from "@/components/invoicing/barcode-scan-box";
+import { applyScannedStockItem, formatPosSubmitError } from "@/lib/pos-ui-parity";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -442,10 +444,10 @@ export default function PosCounterPage() {
           });
         }
       } else {
-        // 4xx validation or permission error -> show directly without queueing a permanently failing sale
+        // 4xx validation, 423 locked period, or permission error -> show directly without queueing
         setNotice({
           type: "error",
-          message: err instanceof Error ? err.message : "خطا در ثبت فروش؛ ورودی‌ها را بررسی کنید.",
+          message: formatPosSubmitError(err),
         });
       }
     } finally {
@@ -634,6 +636,7 @@ export default function PosCounterPage() {
                   <Label htmlFor="pos-phone">تلفن مشتری (اختیاری)</Label>
                   <Input
                     id="pos-phone"
+                    data-testid="pos-phone-input"
                     dir="ltr"
                     inputMode="tel"
                     maxLength={32}
@@ -646,6 +649,7 @@ export default function PosCounterPage() {
                   <Label htmlFor="pos-name">نام مشتری (اختیاری)</Label>
                   <Input
                     id="pos-name"
+                    data-testid="pos-name-input"
                     maxLength={120}
                     placeholder="مشتری گذری"
                     value={name}
@@ -656,6 +660,7 @@ export default function PosCounterPage() {
                   <Label htmlFor="pos-warehouse">انبار تحویل کالا</Label>
                   <select
                     id="pos-warehouse"
+                    data-testid="pos-warehouse-select"
                     className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
                     value={warehouseId}
                     onChange={(e) => setWarehouseId(e.target.value)}
@@ -670,11 +675,28 @@ export default function PosCounterPage() {
                 </div>
               </div>
 
+              <div data-testid="pos-barcode-scan-wrapper">
+                <BarcodeScanBox
+                  id="pos-barcode-scan"
+                  onItem={(item) =>
+                    setLines((prev) =>
+                      applyScannedStockItem(prev, item, () => nextUid.current++),
+                    )
+                  }
+                />
+              </div>
+
               {/* Items Table */}
               <div className="space-y-2 pt-2">
                 <div className="flex items-center justify-between">
                   <Label className="text-sm font-medium">اقلام فروش</Label>
-                  <Button type="button" variant="outline" size="sm" onClick={addLine}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={addLine}
+                    data-testid="pos-add-line-btn"
+                  >
                     افزودن سطر
                   </Button>
                 </div>
@@ -733,6 +755,7 @@ export default function PosCounterPage() {
                   <Label htmlFor="pos-pay-method">روش پرداخت اصلی</Label>
                   <select
                     id="pos-pay-method"
+                    data-testid="pos-pay-method-select"
                     className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
                     value={method}
                     onChange={(e) => setMethod(e.target.value as PaymentMethod)}
@@ -746,6 +769,7 @@ export default function PosCounterPage() {
                   <Label htmlFor="pos-card-amount">مبلغ کارت‌خوان (در صورت پرداخت ترکیبی)</Label>
                   <Input
                     id="pos-card-amount"
+                    data-testid="pos-card-amount-input"
                     type="number"
                     placeholder="اختیاری"
                     value={cardAmount}
@@ -757,10 +781,16 @@ export default function PosCounterPage() {
               <div className="flex items-center justify-between pt-4 border-t">
                 <div className="text-sm">
                   <span className="text-muted-foreground">مبلغ کل برآوردی (با مالیات): </span>
-                  <span className="font-semibold">{formatMoneyRial(estimatedPayableNumber)}</span>
+                  <span className="font-semibold" data-testid="pos-estimated-total">
+                    {formatMoneyRial(estimatedPayableNumber)}
+                  </span>
                 </div>
 
-                <Button type="submit" disabled={busy || validLines.length === 0 || !canCreate || vatRate === null}>
+                <Button
+                  type="submit"
+                  disabled={busy || validLines.length === 0 || !canCreate || vatRate === null}
+                  data-testid="pos-submit-btn"
+                >
                   <ShoppingBag className="h-4 w-4" />
                   {isOnline ? "ثبت فروش آنلاین" : "ثبت در صف آفلاین"}
                 </Button>

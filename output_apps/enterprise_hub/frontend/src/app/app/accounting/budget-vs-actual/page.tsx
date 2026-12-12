@@ -236,7 +236,7 @@ function BudgetVsActualContent() {
       {report && (
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-sm">
+            <table className="w-full text-start text-sm">
               <thead className="border-b bg-muted/50 text-xs font-semibold text-muted-foreground">
                 <tr>
                   <th className="p-3">کد حساب</th>

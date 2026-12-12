@@ -12,9 +12,11 @@ test("hr-client defines payslip PDF download helpers for PAY-02", () => {
   assert.match(src, /\/payroll-runs\/\$\{runId\}\/payslips-pdf/);
   assert.match(src, /export async function downloadPayslipPdf/);
   assert.match(src, /\/payroll-runs\/\$\{runId\}\/payslips\/\$\{payslipId\}\/pdf/);
+  assert.match(src, /export async function getPayrollReconciliation/);
+  assert.match(src, /\/payroll-runs\/\$\{runId\}\/reconciliation/);
 });
 
-test("payroll page wires PDF download buttons for run and individual payslip", () => {
+test("payroll page wires PDF download buttons, reconciliation card, and data-testid hooks", () => {
   const src = readFileSync(
     resolve(process.cwd(), "src/app/app/hr/payroll/page.tsx"),
     "utf8",
@@ -22,4 +24,11 @@ test("payroll page wires PDF download buttons for run and individual payslip", (
   assert.match(src, /downloadPayrollRunPayslipsPdf\(run\.id\)/);
   assert.match(src, /downloadPayslipPdf\(run\.id,\s*p\.id\)/);
   assert.match(src, /downloadPayslipPdf\(runId,\s*payslip\.id\)/);
+  assert.match(src, /getPayrollReconciliation\(runId,/);
+  assert.match(src, /data-testid="payroll-reconciliation-card"/);
+  assert.match(src, /data-testid="payroll-reconciliation-status"/);
+  assert.match(src, /data-testid="payroll-reconciliation-debit"/);
+  assert.match(src, /data-testid="payroll-reconciliation-credit"/);
+  assert.match(src, /data-testid="payroll-calculate-btn"/);
+  assert.match(src, /data-testid="payroll-post-btn"/);
 });
