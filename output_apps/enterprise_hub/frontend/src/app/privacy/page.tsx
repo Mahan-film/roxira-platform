@@ -8,6 +8,17 @@ export const metadata: Metadata = {
   title: "حریم خصوصی | سامانه هوشمند قاضی هوشمند",
   description:
     "چه داده‌ای جمع می‌کنیم، پیام‌های شما به کدام سرویس‌های هوش مصنوعی و پردازشگرها می‌رود و چه حقوقی دارید. Privacy policy of Ghazi Houshmand and Roxira.",
+  alternates: { canonical: "https://ghazihoushmand.ir/privacy" },
+  openGraph: {
+    title: "حریم خصوصی | سامانه هوشمند قاضی هوشمند",
+    description:
+      "چه داده‌ای جمع می‌کنیم، پیام‌های شما به کدام سرویس‌های هوش مصنوعی و پردازشگرها می‌رود و چه حقوقی دارید. Privacy policy of Ghazi Houshmand and Roxira.",
+    url: "https://ghazihoushmand.ir/privacy",
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
 };
 
 // Keep this page in sync with what the code does (AGENTS.md section 4: free models first, and
