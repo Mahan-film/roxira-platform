@@ -36,6 +36,7 @@ import { InvoiceCreateDrawer } from "@/components/purchasing/invoice-create-draw
 import { InvoiceDetailDrawer } from "@/components/purchasing/invoice-detail-drawer";
 import { LandedCostDrawer } from "@/components/purchasing/landed-cost-drawer";
 import { SettingsPanel } from "@/components/purchasing/settings-panel";
+import { PurchaseRequestsPanel } from "@/components/purchasing/purchase-requests-panel";
 import { formatMinorMoney, formatQuantity } from "@/components/purchasing/purchasing-format";
 
 import type {
@@ -709,6 +710,14 @@ export default function PurchasingCyclePage() {
         onUpdated={(updated) => {
           setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
           setSelectedInvoice(updated);
+        }}
+      />
+
+      <PurchaseRequestsPanel
+        canCreate={canCreate}
+        onConvertedToOrder={(ord) => {
+          setOrders((prev) => [ord, ...prev]);
+          refresh();
         }}
       />
     </div>

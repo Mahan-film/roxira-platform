@@ -159,6 +159,7 @@ export function QuotationDetailDrawer({
               onClick={() => handleStatusChange("SENT")}
               disabled={!!loadingAction}
               className="gap-1.5"
+              data-testid="quotation-send-btn"
             >
               <Send className="size-3.5" />
               {loadingAction === "status-SENT" ? "در حال ارسال..." : "ارسال به مشتری"}
@@ -172,6 +173,7 @@ export function QuotationDetailDrawer({
                 className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
                 onClick={() => handleStatusChange("ACCEPTED")}
                 disabled={!!loadingAction}
+                data-testid="quotation-accept-btn"
               >
                 <CheckCircle2 className="size-3.5" />
                 {loadingAction === "status-ACCEPTED" ? "در حال ثبت..." : "تأیید مشتری"}
@@ -182,6 +184,7 @@ export function QuotationDetailDrawer({
                 onClick={() => handleStatusChange("REJECTED")}
                 disabled={!!loadingAction}
                 className="gap-1.5"
+                data-testid="quotation-reject-btn"
               >
                 <XCircle className="size-3.5" />
                 {loadingAction === "status-REJECTED" ? "در حال ثبت..." : "رد پیش‌فاکتور"}
@@ -194,6 +197,7 @@ export function QuotationDetailDrawer({
               size="sm"
               onClick={() => setShowConvertForm(true)}
               className="gap-1.5"
+              data-testid="quotation-open-convert-btn"
             >
               <ArrowRightLeft className="size-3.5" />
               تبدیل به سفارش فروش
@@ -212,6 +216,7 @@ export function QuotationDetailDrawer({
           <form
             onSubmit={handleConvert}
             className="flex flex-col gap-4 rounded-lg border border-primary/30 bg-primary/5 p-4"
+            data-testid="quotation-convert-form"
           >
             <div className="text-sm font-semibold text-primary">
               تبدیل پیش‌فاکتور به سفارش فروش (Sales Order)
@@ -268,6 +273,7 @@ export function QuotationDetailDrawer({
                 type="submit"
                 size="sm"
                 disabled={loadingAction === "convert"}
+                data-testid="quotation-convert-submit-btn"
               >
                 {loadingAction === "convert" ? "در حال ایجاد سفارش..." : "تأیید و صدور سفارش"}
               </Button>
@@ -279,7 +285,7 @@ export function QuotationDetailDrawer({
         <div className="flex flex-col gap-2">
           <Label className="text-sm font-semibold">اقلام و ردیف‌های پیش‌فاکتور</Label>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr className="border-b border-border">
                   <th className="px-3 py-2 text-center">ردیف</th>

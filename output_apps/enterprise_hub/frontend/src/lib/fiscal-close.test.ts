@@ -1,9 +1,12 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
 
 import {
   buildCloseChecklist,
   canConfirmClose,
+  formatFiscalCloseError,
   mapServerCloseChecklist,
   normalizeName,
   periodLockState,
@@ -132,4 +135,36 @@ test("mapServerCloseChecklist allows closing when only advisory items have non-z
     { code: "UNMATCHED_BANK_LINES", ok: false, count: 3, blocking: false, detail: "" },
   ]);
   assert.equal(canConfirmClose(mapped, "۱۴۰۵", "1405"), true);
+});
+
+test("formatFiscalCloseError maps HTTP 423 and 409 to Persian messages", () => {
+  assert.match(formatFiscalCloseError(423), /دوره مالی قفل/);
+  assert.match(formatFiscalCloseError(409), /تکراری|تداخل/);
+  assert.equal(formatFiscalCloseError(423, "سال بسته است"), "سال بسته است");
+  assert.match(formatFiscalCloseError(500), /ارتباط با سرور/);
+});
+
+test("fiscal-years page and checklist use logical CSS properties and expose S10 data-testid hooks", () => {
+  const pageSrc = readFileSync(
+    resolve(import.meta.dirname, "../app/app/accounting/fiscal-years/page.tsx"),
+    "utf8",
+  );
+  const checklistSrc = readFileSync(
+    resolve(import.meta.dirname, "../components/accounting/fiscal-close-checklist.tsx"),
+    "utf8",
+  );
+  assert.equal(/\b(ml-|mr-|pl-|pr-|text-left|text-right)\b/.test(pageSrc), false);
+  assert.equal(/\b(ml-|mr-|pl-|pr-|text-left|text-right)\b/.test(checklistSrc), false);
+  for (const id of [
+    "fiscal-years-page",
+    "fiscal-year-create-form",
+    "fiscal-year-create-btn",
+    "fiscal-years-table",
+    "fiscal-close-card",
+    "fiscal-close-confirm-btn",
+    "fiscal-reopen-card",
+    "fiscal-reopen-confirm-btn",
+  ]) {
+    assert.ok(pageSrc.includes(id), `missing data-testid ${id}`);
+  }
 });

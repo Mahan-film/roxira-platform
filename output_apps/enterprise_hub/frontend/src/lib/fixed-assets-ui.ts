@@ -67,3 +67,25 @@ export function isValidJalaliPeriod(yearText: string, month: number): boolean {
   const year = Number(yearText);
   return Number.isInteger(year) && year >= 1300 && year <= 1600 && month >= 1 && month <= 12;
 }
+
+/**
+ * Formats FixedAssetController errors (423 locked period / closed year, 409 duplicate code or already disposed)
+ * into user-facing Persian notices.
+ */
+export function formatFixedAssetError(statusCode?: number, detailMessage?: string): string {
+  const detail = detailMessage?.trim();
+  if (statusCode === 423) {
+    return detail && detail.length > 0
+      ? detail
+      : "دوره مالی قفل است یا سال مالی بسته است؛ ثبت استهلاک یا فروش دارایی در این تاریخ مجاز نیست.";
+  }
+  if (statusCode === 409) {
+    return detail && detail.length > 0
+      ? detail
+      : "کد دارایی تکراری است یا این دارایی قبلاً فروش رفته است.";
+  }
+  if (detail && detail.length > 0) {
+    return detail;
+  }
+  return "ارتباط با سرور برقرار نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.";
+}
