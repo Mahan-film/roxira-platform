@@ -39,6 +39,22 @@ function parseOptionalMinor(raw: string | undefined, label: string): bigint {
  * e-invoice input-credit reductions are forbidden in the manual purchase-decrease adjustment row;
  * only pre-cutover, off-system purchase adjustments are permitted.
  */
+function parseIsoDateUtcMs(raw: string, label: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!m) {
+    throw new BadRequestException(`${label} must be a valid YYYY-MM-DD date.`);
+  }
+  const y = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const ms = Date.UTC(y, month - 1, day);
+  const dt = new Date(ms);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    throw new BadRequestException(`${label} is not a valid calendar date.`);
+  }
+  return ms;
+}
+
 export function validateManualPurchaseDecreaseAdjustment(
   input?: ManualPurchaseDecreaseInput,
 ): ValidatedManualPurchaseDecrease {
@@ -61,8 +77,12 @@ export function validateManualPurchaseDecreaseAdjustment(
   if (input.kind !== 'pre_cutover_off_system') {
     throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
   }
-  if (input.cutoverDate && input.documentDate && input.documentDate >= input.cutoverDate) {
-    throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
+  if (input.cutoverDate && input.documentDate) {
+    const docMs = parseIsoDateUtcMs(input.documentDate, 'manualPurchaseDecreaseDocumentDate');
+    const cutoverMs = parseIsoDateUtcMs(input.cutoverDate, 'cutoverDate');
+    if (docMs >= cutoverMs) {
+      throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
+    }
   }
 
   return {

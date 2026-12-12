@@ -55,6 +55,7 @@ export class VatReturnQueryDto extends QuerySeasonalReportDto {
   @IsOptional()
   @Transform(({ obj, key }) => {
     const raw = (obj as Record<string, unknown>)[key];
+    if (raw === undefined || raw === '') return undefined;
     if (raw === 'true' || raw === true) return true;
     if (raw === 'false' || raw === false) return false;
     return raw;

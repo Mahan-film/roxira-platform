@@ -112,6 +112,7 @@ export class VatReturnService {
     let current = await this.season(tenantId, year, 1);
     for (let q = 1; q <= quarter; q++) {
       if (q > 1) current = await this.season(tenantId, year, q);
+      // Single-quarter return: adjust only the target quarter right before computing net/owed.
       if (q === quarter && manualAdj.applied) {
         if (manualAdj.baseMinor > current.purchaseBase || manualAdj.vatMinor > current.purchaseVat) {
           throw new BadRequestException('مبلغ تعدیل دستی کاهش خرید نمی‌تواند از جمع خرید فصل بیشتر باشد.');
