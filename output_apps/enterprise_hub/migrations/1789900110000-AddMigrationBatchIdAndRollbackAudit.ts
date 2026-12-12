@@ -6,8 +6,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * partial/full FIFO consumption during the rollback window, and record
  * `rolled_back_at` / `rollback_actor_id` on `data_import_batches`.
  */
-export class AddMigrationBatchIdAndRollbackAudit1789900105000 implements MigrationInterface {
-  name = 'AddMigrationBatchIdAndRollbackAudit1789900105000';
+export class AddMigrationBatchIdAndRollbackAudit1789900110000 implements MigrationInterface {
+  name = 'AddMigrationBatchIdAndRollbackAudit1789900110000';
 
   private readonly stampedTables = [
     'fin_chart_of_accounts',
@@ -51,28 +51,9 @@ export class AddMigrationBatchIdAndRollbackAudit1789900105000 implements Migrati
     `);
   }
 
-  public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`SET LOCAL lock_timeout = '3s'`);
-
-    await queryRunner.query(`
-      ALTER TABLE "data_import_batches"
-        DROP COLUMN IF EXISTS "rollback_actor_id",
-        DROP COLUMN IF EXISTS "rolled_back_at"
-    `);
-
-    await queryRunner.query(`
-      ALTER TABLE "inventory_fifo_batches"
-        DROP COLUMN IF EXISTS "migration_initial_qty"
-    `);
-
-    for (const table of [...this.stampedTables].reverse()) {
-      await queryRunner.query(
-        `DROP INDEX IF EXISTS "IDX_${table}_tenant_migration_batch"`,
-      );
-      await queryRunner.query(`
-        ALTER TABLE "${table}"
-          DROP COLUMN IF EXISTS "migration_batch_id"
-      `);
-    }
+  public async down(_queryRunner: QueryRunner): Promise<void> {
+    // Non-destructive no-op: dropping migration_batch_id, migration_initial_qty,
+    // rolled_back_at, or rollback_actor_id would erase batch rollback links and audit history.
+    // up() uses ADD COLUMN IF NOT EXISTS / CREATE INDEX IF NOT EXISTS, so re-running is idempotent.
   }
 }

@@ -249,7 +249,12 @@ export class ImportBatchRollbackService {
 
   private async assertNoLockedPeriodOrClosedYear(
     tenantId: string,
-    ids: { journalEntryIds: number[]; invoiceIds: string[]; chequeIds: number[] },
+    ids: {
+      journalEntryIds: number[];
+      invoiceIds: string[];
+      chequeIds: number[];
+      stockDocumentIds: number[];
+    },
     manager: EntityManager,
   ): Promise<void> {
     const dates = new Set<string>();
@@ -270,6 +275,26 @@ export class ImportBatchRollbackService {
            FROM "invoices"
            WHERE "tenant_id" = $1 AND "id" = ANY($2::uuid[])`,
         [tenantId, ids.invoiceIds],
+      )) as Array<{ d: string }>;
+      for (const r of rows) if (r.d) dates.add(r.d);
+    }
+
+    if (ids.chequeIds.length > 0) {
+      const rows = (await manager.query(
+        `SELECT DISTINCT TO_CHAR("due_date"::date, 'YYYY-MM-DD') AS d
+           FROM "fin_cheques"
+           WHERE "tenant_id" = $1 AND "id" = ANY($2::int[]) AND "due_date" IS NOT NULL`,
+        [tenantId, ids.chequeIds],
+      )) as Array<{ d: string }>;
+      for (const r of rows) if (r.d) dates.add(r.d);
+    }
+
+    if (ids.stockDocumentIds.length > 0) {
+      const rows = (await manager.query(
+        `SELECT DISTINCT TO_CHAR("doc_date"::date, 'YYYY-MM-DD') AS d
+           FROM "erp_stock_documents"
+           WHERE "tenant_id" = $1 AND "id" = ANY($2::int[]) AND "doc_date" IS NOT NULL`,
+        [tenantId, ids.stockDocumentIds],
       )) as Array<{ d: string }>;
       for (const r of rows) if (r.d) dates.add(r.d);
     }
@@ -652,7 +677,7 @@ export class ImportBatchRollbackService {
     }
     deleted += await deleteByIntIds('erp_stock_documents', ids.stockDocumentIds);
 
-    // Delete batch FIFO layers first and adjust any non-batch parent stock item quantities if needed.
+    // Delete batch FIFO layers, remove batch-created stock items, then decrement surviving parent stock items.
     const batchFifoRows = (await manager.query(
       `DELETE FROM "inventory_fifo_batches"
          WHERE "tenant_id" = $1 AND ("migration_batch_id" = $2 ${ids.fifoBatchIds.length > 0 ? 'OR "id" = ANY($3::int[])' : ''})
