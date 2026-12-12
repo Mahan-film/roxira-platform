@@ -156,8 +156,8 @@ export function VoucherDetailModal({
                       <TableHead className="min-w-44">نام حساب</TableHead>
                       <TableHead className="w-24">تفصیلی</TableHead>
                       <TableHead className="min-w-48">شرح آرتیکل</TableHead>
-                      <TableHead className="w-32 text-left">بدهکار</TableHead>
-                      <TableHead className="w-32 text-left">بستانکار</TableHead>
+                      <TableHead className="w-32 text-end">بدهکار</TableHead>
+                      <TableHead className="w-32 text-end">بستانکار</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -181,10 +181,10 @@ export function VoucherDetailModal({
                           <TableCell className="text-xs text-muted-foreground">
                             {line.description || "—"}
                           </TableCell>
-                          <TableCell className="text-left font-mono text-xs font-semibold">
+                          <TableCell className="text-end font-mono text-xs font-semibold">
                             {debitBig > zeroBig ? formatMoneyRial(String(debitBig)) : "—"}
                           </TableCell>
-                          <TableCell className="text-left font-mono text-xs font-semibold">
+                          <TableCell className="text-end font-mono text-xs font-semibold">
                             {creditBig > zeroBig ? formatMoneyRial(String(creditBig)) : "—"}
                           </TableCell>
                         </TableRow>

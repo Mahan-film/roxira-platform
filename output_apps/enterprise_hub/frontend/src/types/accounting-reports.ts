@@ -305,3 +305,33 @@ export interface PartyStatementReport {
   ageing: AgeingReport;
 }
 
+export interface AccountingAgeingBucket {
+  fromDay: number;
+  toDay: number | null;
+}
+
+export interface AccountingAgeingRow {
+  accountCode: string;
+  accountName: string;
+  partyCode: string | null;
+  amounts: Money[];
+  open: Money;
+  unapplied: Money;
+  balance: Money;
+  oldestOpenDay: string | null;
+}
+
+export interface AccountingAgeingReport {
+  side: PartyStatementSide;
+  asOf: string;
+  accountCodes: string[];
+  buckets: AccountingAgeingBucket[];
+  rows: AccountingAgeingRow[];
+  totals: {
+    amounts: Money[];
+    open: Money;
+    unapplied: Money;
+    balance: Money;
+  };
+}
+

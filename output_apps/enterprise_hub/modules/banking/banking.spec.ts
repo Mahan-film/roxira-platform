@@ -335,6 +335,26 @@ class FakeAccountingService {
     });
     return { id: journalEntryId, lines: created };
   }
+  async findOneJournalEntry(tenantId: string, id: number) {
+    const entryLines = this.lines.filter((l) => l.tenantId === tenantId && l.journalEntryId === id);
+    if (entryLines.length === 0) {
+      throw new NotFoundException(`entry ${id} not found`);
+    }
+    return {
+      id,
+      entryNumber: entryLines[0].entryNumber,
+      lines: entryLines.map((l) => {
+        const account = this.accounts.find((a) => a.id === l.accountId);
+        return {
+          id: l.id,
+          accountId: l.accountId,
+          accountCode: account?.code ?? '',
+          debit: String(l.debit),
+          credit: String(l.credit),
+        };
+      }),
+    };
+  }
   async removeImportedJournalEntries(tenantId: string, ids: number[]) {
     this.lines = this.lines.filter((l) => !(l.tenantId === tenantId && ids.includes(l.journalEntryId)));
     return { removed: ids.length, refused: [] };
@@ -457,6 +477,19 @@ describe('BankingService', () => {
     const fee = (await service.listStatementLines(TENANT_A, account.id, {}))[0];
     await service.createEntryFromLine(TENANT_A, fee.id, { counterAccountCode: '5030' });
     await expect(service.unmatch(TENANT_A, fee.id)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('posting the same statement line twice replays the existing journal entry with the same id', async () => {
+    const { service, accounting } = setup();
+    const account = await seedAccount(service);
+    await service.importStatementLines(TENANT_A, account.id, [line('2024-10-20', -25_000)]);
+    const fee = (await service.listStatementLines(TENANT_A, account.id, {}))[0];
+    const first = await service.createEntryFromLine(TENANT_A, fee.id, { counterAccountCode: '5030' });
+    const countAfterFirst = accounting.lines.length;
+    const second = await service.createEntryFromLine(TENANT_A, fee.id, { counterAccountCode: '5030' });
+    expect(second.createdJournalEntryId).toBe(first.createdJournalEntryId);
+    expect(second.matchedJournalLineId).toBe(first.matchedJournalLineId);
+    expect(accounting.lines.length).toBe(countAfterFirst);
   });
 
   it('manual match checks amount/direction and one-to-one use of a book line', async () => {

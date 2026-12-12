@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import { cancelSalesOrder, confirmSalesOrder } from "@/lib/api/sales-client";
+import { formatSalesCycleError } from "@/lib/sales-cycle-ui";
 import { formatSalesMoney, formatSalesQuantity } from "./sales-format";
 import { formatJalaliDate } from "@/lib/fa-format";
 import type { SalesOrder } from "@/types/sales";
@@ -55,7 +57,11 @@ export function SalesOrderDetailDrawer({
       const res = await confirmSalesOrder(order.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در تأیید سفارش فروش.");
+      if (err instanceof ApiClientError) {
+        setError(formatSalesCycleError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در تأیید سفارش فروش.");
+      }
     } finally {
       setBusy(false);
     }
@@ -69,7 +75,11 @@ export function SalesOrderDetailDrawer({
       const res = await cancelSalesOrder(order.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در لغو سفارش فروش.");
+      if (err instanceof ApiClientError) {
+        setError(formatSalesCycleError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در لغو سفارش فروش.");
+      }
     } finally {
       setBusy(false);
     }
@@ -134,6 +144,7 @@ export function SalesOrderDetailDrawer({
               onClick={handleConfirm}
               disabled={busy}
               className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+              data-testid="sales-order-confirm-btn"
             >
               <Check className="size-4" />
               تأیید سفارش فروش (رزرو موجودی)
@@ -147,6 +158,7 @@ export function SalesOrderDetailDrawer({
               onClick={handleCancel}
               disabled={busy}
               className="gap-1.5 text-destructive hover:bg-destructive/10"
+              data-testid="sales-order-cancel-btn"
             >
               <X className="size-4" />
               لغو سفارش
@@ -161,6 +173,7 @@ export function SalesOrderDetailDrawer({
                 onCreateDelivery(order);
               }}
               className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+              data-testid="sales-order-deliver-btn"
             >
               <Truck className="size-4" />
               صدور حواله تحویل کالا (کسر انبار)
@@ -176,13 +189,13 @@ export function SalesOrderDetailDrawer({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12 text-center">ردیف</TableHead>
-                  <TableHead className="text-right">کد کالا</TableHead>
-                  <TableHead className="text-right">شرح</TableHead>
+                  <TableHead className="text-start">کد کالا</TableHead>
+                  <TableHead className="text-start">شرح</TableHead>
                   <TableHead className="text-center">مقدار سفارش</TableHead>
                   <TableHead className="text-center">تحویل‌شده</TableHead>
                   <TableHead className="text-center">صورتحساب‌شده</TableHead>
                   <TableHead className="text-center">بهای واحد (ریال)</TableHead>
-                  <TableHead className="text-left">جمع سطر (ریال)</TableHead>
+                  <TableHead className="text-end">جمع سطر (ریال)</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -207,7 +220,7 @@ export function SalesOrderDetailDrawer({
                     <TableCell className="text-center tabular-nums">
                       {formatSalesMoney(line.unitPrice)}
                     </TableCell>
-                    <TableCell className="text-left tabular-nums font-semibold">
+                    <TableCell className="text-end tabular-nums font-semibold">
                       {formatSalesMoney(line.lineTotal)}
                     </TableCell>
                   </TableRow>

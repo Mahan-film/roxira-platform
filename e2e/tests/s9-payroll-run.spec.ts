@@ -122,6 +122,7 @@ test.describe('S9 · payroll run & statutory exports (#1473)', () => {
       journalEntryNumber: string | null;
       totalGross: number;
       totalIncomeTax: number;
+      totalNet: number;
     }>(page, token, `enterprise-hub/hr/payroll-runs/${draftRun.id}/post`, {}, 200);
     expect(postedRun.status).toBe('POSTED');
     expect(postedRun.journalEntryId).not.toBeNull();
@@ -172,5 +173,64 @@ test.describe('S9 · payroll run & statutory exports (#1473)', () => {
     expect(pdfRes.headers()['content-type']).toContain('application/pdf');
     const pdfBytes = await pdfRes.body();
     expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const PERSIAN_DIGIT_CHARS = '۰۱۲۳۴۵۶۷۸۹';
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(pdfBytes), verbosity: 0 }).promise;
+    const items: string[] = [];
+    for (let p = 1; p <= doc.numPages; p += 1) {
+      const content = await (await doc.getPage(p)).getTextContent();
+      for (const item of content.items) {
+        if ('str' in item && item.str !== '') items.push(item.str);
+      }
+    }
+    const pdfMoney = (item: string): bigint | null => {
+      if (!new RegExp(`^[${PERSIAN_DIGIT_CHARS}٬]+$`).test(item)) return null;
+      const ascii = [...item]
+        .filter((c) => c !== '٬')
+        .map((c) => PERSIAN_DIGIT_CHARS.indexOf(c))
+        .join('');
+      return BigInt(ascii);
+    };
+    const norm = (s: string) => s.replace(/[\u200c\s()]/g, '').normalize('NFC');
+    const amountsAfterLabel = (label: string): bigint[] => {
+      const at = items.findIndex((s) => norm(s) === norm(label));
+      expect(at, `payslip PDF contains label "${label}"`).toBeGreaterThanOrEqual(0);
+      const out: bigint[] = [];
+      for (let i = at + 1; i < items.length; i += 1) {
+        if (items[i] === '(' || items[i] === ')') continue;
+        const v = pdfMoney(items[i]);
+        if (v === null) break;
+        out.push(v);
+      }
+      return out;
+    };
+
+    expect(items).toContain('S9-EMP-01');
+    expect(items).toContain('0012345679');
+    expect(amountsAfterLabel('حقوق مبنا')[0]).toBe(900_000_000n);
+    expect(amountsAfterLabel('جمع ناخالص')[0]).toBe(BigInt(Math.round(postedRun.totalGross)));
+    expect(amountsAfterLabel('خالص پرداختی')[0]).toBe(BigInt(Math.round(postedRun.totalNet)));
+    if (postedRun.totalIncomeTax > 0) {
+      expect(amountsAfterLabel('مالیات حقوق')[0]).toBe(BigInt(Math.round(postedRun.totalIncomeTax)));
+    }
+
+    // Cross-tenant isolation: another company gets 404 for this tenant's payslips PDF.
+    const otherRes = await page.request.post('/api/backend/auth/signup', {
+      data: {
+        email: `s9_hr_other_${suffix}@example.com`,
+        username: `s9other_${suffix}`,
+        password,
+        displayName: 'S9 Other Tenant',
+        organizationName: `شرکت رقیب حقوق ${suffix}`,
+      },
+    });
+    expect(otherRes.status()).toBe(201);
+    const otherToken = (JSON.parse(await otherRes.text()) as { accessToken: string }).accessToken;
+    const crossPdf = await page.request.get(
+      `/api/backend/enterprise-hub/hr/payroll-runs/${postedRun.id}/payslips-pdf`,
+      { headers: { Authorization: `Bearer ${otherToken}` } },
+    );
+    expect(crossPdf.status(), 'cross-tenant payslips-pdf must return 404').toBe(404);
   });
 });

@@ -191,6 +191,70 @@ export interface OrderFulfilmentResponse {
   lines: OrderFulfilmentLine[];
 }
 
+export interface BackorderRow {
+  orderId: number;
+  orderNumber: string;
+  partyCode: string;
+  itemId: number;
+  backorder: number;
+}
+
+export interface BackorderListResponse {
+  data: BackorderRow[];
+  total: number;
+}
+
+export interface InvoiceFromDeliveryLineInput {
+  deliveryLineId: number;
+  quantity: number | string;
+}
+
+export interface CreateInvoiceFromDeliveryDto {
+  invoiceDate: string;
+  idempotencyKey?: string;
+  deliveryLines: InvoiceFromDeliveryLineInput[];
+}
+
+export interface InvoiceDeliveryLink {
+  deliveryId: number;
+  deliveryNumber: string;
+  deliveryLineId: number;
+  orderLineId: number;
+  itemId: number;
+  sku: string;
+  invoiceLineNo: number;
+  quantity: number;
+}
+
+export interface InvoiceFromDeliveryResponse {
+  invoiceId: string;
+  taxInvoiceNumber: string;
+  status: string;
+  partyCode: string;
+  invoiceDate: string;
+  totalAmount: number | string;
+  totalTax: number | string;
+  finalPayable: number | string;
+  replayed: boolean;
+  lines: InvoiceDeliveryLink[];
+}
+
+export interface OrderInvoicingLine {
+  orderLineId: number;
+  itemId: number;
+  ordered: number;
+  delivered: number;
+  invoiced: number;
+  remaining: number;
+  status: FulfilmentStatus;
+}
+
+export interface OrderInvoicingResponse {
+  orderId: number;
+  status: FulfilmentStatus;
+  lines: OrderInvoicingLine[];
+}
+
 // -------------------------------------------------------------- price tiers
 
 export interface PriceTier {

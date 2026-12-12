@@ -370,9 +370,10 @@ export function AccountReview() {
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder="فیلتر در ردیف‌ها..."
-                className="h-8 pr-8 text-xs font-medium"
+                data-testid="account-review-search"
+                className="h-8 ps-8 text-xs font-medium"
               />
-              <Search className="absolute right-2.5 top-2 size-3.5 text-muted-foreground" />
+              <Search className="absolute start-2.5 top-2 size-3.5 text-muted-foreground" />
             </div>
 
             {level !== "KOL" && (
@@ -416,7 +417,7 @@ export function AccountReview() {
                   <span className="font-mono font-bold">{ledgerReport.accountCode}</span> —{" "}
                   <span className="font-semibold">{ledgerReport.accountName}</span>
                   {ledgerReport.partyCode && (
-                    <span className="mr-3 text-muted-foreground">
+                    <span className="ms-3 text-muted-foreground">
                       تفصیلی: <span className="font-mono font-bold text-foreground">{ledgerReport.partyCode}</span>
                     </span>
                   )}
@@ -446,10 +447,10 @@ export function AccountReview() {
                       <TableHead className="w-32">شماره سند</TableHead>
                       <TableHead className="w-24">شماره دائم</TableHead>
                       <TableHead className="min-w-56">شرح آرتیکل</TableHead>
-                      <TableHead className="w-32 text-left">بدهکار</TableHead>
-                      <TableHead className="w-32 text-left">بستانکار</TableHead>
+                      <TableHead className="w-32 text-end">بدهکار</TableHead>
+                      <TableHead className="w-32 text-end">بستانکار</TableHead>
                       <TableHead className="w-16 text-center">تشخیص</TableHead>
-                      <TableHead className="w-36 text-left font-bold text-indigo-600 dark:text-indigo-400">
+                      <TableHead className="w-36 text-end font-bold text-indigo-600 dark:text-indigo-400">
                         مانده جاری
                       </TableHead>
                       <TableHead className="w-20 text-center">سند</TableHead>
@@ -485,16 +486,16 @@ export function AccountReview() {
                               {line.permanentNumber ?? "—"}
                             </TableCell>
                             <TableCell className="text-xs">{line.description}</TableCell>
-                            <TableCell className="text-left font-mono text-xs">
+                            <TableCell className="text-end font-mono text-xs">
                               {debitBig > zeroBig ? formatMoneyRial(String(debitBig)) : "—"}
                             </TableCell>
-                            <TableCell className="text-left font-mono text-xs">
+                            <TableCell className="text-end font-mono text-xs">
                               {creditBig > zeroBig ? formatMoneyRial(String(creditBig)) : "—"}
                             </TableCell>
                             <TableCell className="text-center font-semibold text-xs text-muted-foreground">
                               {diag}
                             </TableCell>
-                            <TableCell className="text-left font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                            <TableCell className="text-end font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400">
                               {formatMoneyRial(String(runningDisplay))}
                             </TableCell>
                             <TableCell className="text-center">
@@ -543,16 +544,16 @@ export function AccountReview() {
                     <TableHead className="min-w-48">عنوان حساب</TableHead>
                     {(columns === 6 || columns === 8) && (
                       <>
-                        <TableHead className="w-28 text-left">افتتاحیه بد</TableHead>
-                        <TableHead className="w-28 text-left">افتتاحیه بس</TableHead>
+                        <TableHead className="w-28 text-end">افتتاحیه بد</TableHead>
+                        <TableHead className="w-28 text-end">افتتاحیه بس</TableHead>
                       </>
                     )}
-                    <TableHead className="w-32 text-left">گردش بدهکار</TableHead>
-                    <TableHead className="w-32 text-left">گردش بستانکار</TableHead>
-                    <TableHead className="w-32 text-left font-bold text-indigo-600 dark:text-indigo-400">
+                    <TableHead className="w-32 text-end">گردش بدهکار</TableHead>
+                    <TableHead className="w-32 text-end">گردش بستانکار</TableHead>
+                    <TableHead className="w-32 text-end font-bold text-indigo-600 dark:text-indigo-400">
                       مانده بدهکار
                     </TableHead>
-                    <TableHead className="w-32 text-left font-bold text-indigo-600 dark:text-indigo-400">
+                    <TableHead className="w-32 text-end font-bold text-indigo-600 dark:text-indigo-400">
                       مانده بستانکار
                     </TableHead>
                     <TableHead className="w-36 text-center">عملیات</TableHead>
@@ -579,34 +580,34 @@ export function AccountReview() {
                         </TableCell>
                         {(columns === 6 || columns === 8) && (
                           <>
-                            <TableCell className="text-left font-mono text-xs">
+                            <TableCell className="text-end font-mono text-xs">
                               {BigInt(row.openingDebit || 0) > BigInt(0)
                                 ? formatMoneyRial(String(row.openingDebit))
                                 : "—"}
                             </TableCell>
-                            <TableCell className="text-left font-mono text-xs">
+                            <TableCell className="text-end font-mono text-xs">
                               {BigInt(row.openingCredit || 0) > BigInt(0)
                                 ? formatMoneyRial(String(row.openingCredit))
                                 : "—"}
                             </TableCell>
                           </>
                         )}
-                        <TableCell className="text-left font-mono text-xs">
+                        <TableCell className="text-end font-mono text-xs">
                           {BigInt(row.periodDebit || 0) > BigInt(0)
                             ? formatMoneyRial(String(row.periodDebit))
                             : "—"}
                         </TableCell>
-                        <TableCell className="text-left font-mono text-xs">
+                        <TableCell className="text-end font-mono text-xs">
                           {BigInt(row.periodCredit || 0) > BigInt(0)
                             ? formatMoneyRial(String(row.periodCredit))
                             : "—"}
                         </TableCell>
-                        <TableCell className="text-left font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        <TableCell className="text-end font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                           {BigInt(row.endingDebit || 0) > BigInt(0)
                             ? formatMoneyRial(String(row.endingDebit))
                             : "—"}
                         </TableCell>
-                        <TableCell className="text-left font-mono text-xs font-semibold text-rose-600 dark:text-rose-400">
+                        <TableCell className="text-end font-mono text-xs font-semibold text-rose-600 dark:text-rose-400">
                           {BigInt(row.endingCredit || 0) > BigInt(0)
                             ? formatMoneyRial(String(row.endingCredit))
                             : "—"}

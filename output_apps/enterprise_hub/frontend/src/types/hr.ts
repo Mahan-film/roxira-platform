@@ -306,6 +306,14 @@ export interface PayrollRunSkipped {
   reason: string;
 }
 
+/** GET /enterprise-hub/hr/payroll-runs/:id/reconciliation */
+export interface PayrollReconciliation {
+  ok: boolean;
+  problems: string[];
+  debitTotal: number;
+  creditTotal: number;
+}
+
 /** Statutory payroll rates of a Jalali year (GET payroll-rates/:year); only the fields the UI uses. */
 export interface PayrollRates {
   year: number;
