@@ -8,6 +8,7 @@ import { ErrorNotice, LoadingLine, PageHeader, loadErrorMessage } from "@/compon
 import { EnterpriseRouteGuard } from "@/components/auth/enterprise-route-guard";
 import { ExportButtons, FIELD_CLASS, PeriodControls } from "@/components/accounting/reports/report-controls";
 import {
+  AgeingView,
   BalanceSheetView,
   CashFlowView,
   EquityChangesView,
@@ -23,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { MoneyUnitSwitch } from "@/components/ui/money-unit-switch";
 import { parseReportTab } from "@/lib/reports-hub";
 import {
+  getAgeingReport,
   getBalanceSheet,
   getCashFlow,
   getEquityChanges,
@@ -33,6 +35,7 @@ import {
   listFiscalYears,
 } from "@/lib/api/accounting-reports-client";
 import type {
+  AccountingAgeingReport,
   BalanceSheetReport,
   CashFlowReport,
   EquityChangesReport,
@@ -62,9 +65,9 @@ const TABS = [
 type TabKey = (typeof TABS)[number]["key"];
 
 /** Reports with an Excel/PDF export but no on-screen view yet (their JSON endpoints come later). */
-type ExportOnlyTab = "ageing" | "party-statement" | "chart-of-accounts" | "journal-book" | "general-ledger-book";
+type ExportOnlyTab = "party-statement" | "chart-of-accounts" | "journal-book" | "general-ledger-book";
 const isExportOnly = (tab: TabKey): tab is ExportOnlyTab =>
-  tab === "ageing" || tab === "party-statement" || tab === "chart-of-accounts" || isBook(tab);
+  tab === "party-statement" || tab === "chart-of-accounts" || isBook(tab);
 /** Legal books (#249): page-numbered PDF with totals carried page to page. */
 const isBook = (tab: TabKey) => tab === "journal-book" || tab === "general-ledger-book";
 
@@ -73,6 +76,7 @@ const EDGES_PATTERN = /^\s*\d+(\s*[,،]\s*\d+)*\s*$/;
 type Loaded =
   | { tab: "trial-balance" | "subsidiary"; data: TrialBalanceReport }
   | { tab: "ledger"; data: LedgerReport }
+  | { tab: "ageing"; data: AccountingAgeingReport }
   | { tab: "balance-sheet"; data: BalanceSheetReport }
   | { tab: "income-statement"; data: IncomeStatementReport }
   | { tab: "cash-flow"; data: CashFlowReport }
@@ -147,7 +151,7 @@ function ReportsView() {
   }, [query, tab, columns, level, accountCode, partyCode, ageingSide, ageingTo, ageingEdges]);
 
   useEffect(() => {
-    if (needsAccount || isExportOnly(tab)) return;
+    if (needsAccount || (tab === "ageing" && badEdges) || isExportOnly(tab)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const code = accountCode.trim();
@@ -161,6 +165,20 @@ function ReportsView() {
           return {
             tab,
             data: await getLedgerReport({ ...query, accountCode: code, partyCode: partyCode.trim() || undefined }, signal),
+          };
+        case "ageing":
+          return {
+            tab,
+            data: await getAgeingReport(
+              {
+                side: ageingSide,
+                to: ageingTo || undefined,
+                edges: ageingEdges.replace(/[\s]/g, "").replace(/،/g, ","),
+                accountCode: code || undefined,
+                partyCode: partyCode.trim() || undefined,
+              },
+              signal,
+            ),
           };
         case "balance-sheet":
           return { tab, data: await getBalanceSheet(query, signal) };
@@ -194,7 +212,7 @@ function ReportsView() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [tab, query, columns, level, accountCode, partyCode, needsAccount]);
+  }, [tab, query, columns, level, accountCode, partyCode, needsAccount, badEdges, ageingSide, ageingTo, ageingEdges]);
 
   const showColumns = tab === "trial-balance" || tab === "subsidiary";
 
@@ -312,11 +330,9 @@ function ReportsView() {
 
       <Card className="overflow-x-auto">
         {needsAccount && <p className="px-4 py-6 text-sm text-muted-foreground">کد حساب را وارد کنید.</p>}
-        {tab === "ageing" && (
+        {tab === "ageing" && badEdges && (
           <p className="px-4 py-6 text-sm text-muted-foreground">
-            {badEdges
-              ? "بازه‌ها را به صورت عددهای صعودی با کاما وارد کنید، مثلاً 30,60,90."
-              : "مانده هر طرف حساب به تفکیک سن اقلام باز (از تاریخ سند). بدون تاریخ، امروز در نظر گرفته می‌شود. خروجی را با دکمه‌های Excel یا PDF بگیرید."}
+            بازه‌ها را به صورت عددهای صعودی با کاما وارد کنید، مثلاً 30,60,90.
           </p>
         )}
         {isBook(tab) && (
@@ -341,6 +357,7 @@ function ReportsView() {
         )}
         {loaded?.tab === "trial-balance" || loaded?.tab === "subsidiary" ? <TrialBalanceView report={loaded.data} /> : null}
         {!needsAccount && loaded?.tab === "ledger" && <LedgerView report={loaded.data} />}
+        {!badEdges && loaded?.tab === "ageing" && <AgeingView report={loaded.data} />}
         {loaded?.tab === "balance-sheet" && <BalanceSheetView report={loaded.data} />}
         {loaded?.tab === "income-statement" && <IncomeStatementView report={loaded.data} />}
         {loaded?.tab === "cash-flow" && <CashFlowView report={loaded.data} />}

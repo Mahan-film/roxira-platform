@@ -6,6 +6,8 @@ import { UNIT_SUFFIX, formatJalaliDate, formatReportMoney } from "@/lib/fa-forma
 import { useMoneyUnit } from "@/lib/money-unit";
 import {
   TRIAL_BALANCE_GROUP_LABELS,
+  type AccountingAgeingBucket,
+  type AccountingAgeingReport,
   type BalanceSheetReport,
   type CashFlowReport,
   type EquityChangesReport,
@@ -289,6 +291,91 @@ export function LedgerView({ report }: { report: LedgerReport }) {
           فهرست کوتاه شده است؛ جمع‌ها کامل‌اند. دوره را کوتاه‌تر کنید یا خروجی بگیرید.
         </p>
       )}
+    </>
+  );
+}
+
+export function formatAgeingBucketLabel(bucket: AccountingAgeingBucket): string {
+  return bucket.toDay === null
+    ? `بیش از ${bucket.fromDay - 1} روز`
+    : `${bucket.fromDay} تا ${bucket.toDay} روز`;
+}
+
+export function AgeingView({ report }: { report: AccountingAgeingReport }) {
+  const [unit] = useMoneyUnit();
+  const unappliedLabel = report.side === "receivable" ? "پیش‌دریافت" : "پیش‌پرداخت";
+  return (
+    <>
+      <p className="px-4 pt-3 text-xs text-muted-foreground" data-testid="ageing-report-as-of">
+        در تاریخ {formatJalaliDate(report.asOf)} (سن از تاریخ سند، مبالغ به {UNIT_SUFFIX[unit]})
+      </p>
+      <Table data-testid="ageing-report-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="text-start">حساب</TableHead>
+            <TableHead className="text-start">نام حساب</TableHead>
+            <TableHead className="text-start">تفصیلی</TableHead>
+            <TableHead className="text-start">قدیمی‌ترین قلم باز</TableHead>
+            {report.buckets.map((bucket) => (
+              <TableHead key={`${bucket.fromDay}-${bucket.toDay ?? "open"}`} className="text-end">
+                {formatAgeingBucketLabel(bucket)}
+              </TableHead>
+            ))}
+            <TableHead className="text-end">{unappliedLabel}</TableHead>
+            <TableHead className="text-end">مانده</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {report.rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={report.buckets.length + 6} className="text-center text-muted-foreground" data-testid="ageing-report-empty">
+                مانده بازی برای نمایش وجود ندارد.
+              </TableCell>
+            </TableRow>
+          ) : (
+            <>
+              {report.rows.map((row, index) => (
+                <TableRow key={`${row.accountCode}-${row.partyCode ?? "none"}-${index}`}>
+                  <TableCell className="text-start">{row.accountCode}</TableCell>
+                  <TableCell className="min-w-36 whitespace-normal text-start">{row.accountName}</TableCell>
+                  <TableCell className="text-start">{row.partyCode ?? "بدون تفصیلی"}</TableCell>
+                  <TableCell className="whitespace-nowrap text-start">
+                    {row.oldestOpenDay ? formatJalaliDate(row.oldestOpenDay) : "—"}
+                  </TableCell>
+                  {row.amounts.map((amount, idx) => (
+                    <TableCell key={idx} className="text-end tabular-nums whitespace-nowrap">
+                      <Amount value={amount} unit={unit} />
+                    </TableCell>
+                  ))}
+                  <TableCell className="text-end tabular-nums whitespace-nowrap">
+                    <Amount value={row.unapplied} unit={unit} />
+                  </TableCell>
+                  <TableCell className="text-end tabular-nums whitespace-nowrap font-medium">
+                    <Amount value={row.balance} unit={unit} />
+                  </TableCell>
+                </TableRow>
+              ))}
+              <TableRow className="font-bold" data-testid="ageing-report-totals">
+                <TableCell />
+                <TableCell className="text-start">جمع</TableCell>
+                <TableCell />
+                <TableCell />
+                {report.totals.amounts.map((amount, idx) => (
+                  <TableCell key={idx} className="text-end tabular-nums whitespace-nowrap">
+                    <Amount value={amount} unit={unit} />
+                  </TableCell>
+                ))}
+                <TableCell className="text-end tabular-nums whitespace-nowrap">
+                  <Amount value={report.totals.unapplied} unit={unit} />
+                </TableCell>
+                <TableCell className="text-end tabular-nums whitespace-nowrap">
+                  <Amount value={report.totals.balance} unit={unit} />
+                </TableCell>
+              </TableRow>
+            </>
+          )}
+        </TableBody>
+      </Table>
     </>
   );
 }
