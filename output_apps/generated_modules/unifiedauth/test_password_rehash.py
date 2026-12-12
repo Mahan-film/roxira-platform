@@ -55,6 +55,10 @@ class TestPasswordRehash(unittest.TestCase):
             mod.DB_PATH = db_path
             mod._init_db()
 
+            with sqlite3.connect(mod.DB_PATH) as conn:
+                cols = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            self.assertEqual(cols.get("password_hash", "").upper(), "TEXT")
+
             new_hash = mod.hash_password("StrongPass!123")
             self.assertTrue(new_hash.startswith("pbkdf2_sha256$"))
             self.assertNotEqual(len(new_hash), 64)
@@ -145,7 +149,15 @@ class TestPasswordRehash(unittest.TestCase):
                 c for c in cur.execute.call_args_list if "UPDATE system_users" in c.args[0]
             ]
             self.assertEqual(len(update_calls), 1)
+            self.assertIn("AND password_hash = %s", update_calls[0].args[0])
             self.assertTrue(update_calls[0].args[1][0].startswith("pbkdf2_sha256$"))
+            self.assertEqual(update_calls[0].args[1][2], legacy_hash)
+
+            cur.reset_mock()
+            mod.init_auth_schema()
+            ddl_sql = "\n".join(c.args[0] for c in cur.execute.call_args_list)
+            self.assertIn("password_hash TEXT NOT NULL", ddl_sql)
+            self.assertIn("ALTER COLUMN password_hash TYPE TEXT", ddl_sql)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import hmac
 import hashlib
 import base64
 import json
+import logging
 import os
 import secrets
 import time
@@ -12,6 +13,8 @@ import sys
 import psycopg
 from typing import Dict, Any, Optional
 from src.roxira_config import postgres_dsn
+
+logger = logging.getLogger("roxira.ecosystem_auth")
 
 DB_URL = postgres_dsn(host="127.0.0.1", port=5434)
 JWT_SECRET = os.environ.get("JWT_SECRET", "")
@@ -25,13 +28,17 @@ def init_auth_schema():
                 CREATE TABLE IF NOT EXISTS system_users (
                     id SERIAL PRIMARY KEY,
                     username VARCHAR(64) UNIQUE NOT NULL,
-                    password_hash VARCHAR(128) NOT NULL,
+                    password_hash TEXT NOT NULL,
                     full_name VARCHAR(128) NOT NULL,
                     role VARCHAR(32) NOT NULL, -- ADMIN, CHIEF_ACCOUNTANT, LEGAL_COUNSEL, AUDITOR
                     tenant_id VARCHAR(64) NOT NULL,
                     is_active BOOLEAN DEFAULT TRUE,
                     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                 );
+            """)
+            cur.execute("""
+                ALTER TABLE system_users
+                ALTER COLUMN password_hash TYPE TEXT;
             """)
             conn.commit()
     print("✅ AUTH_SCHEMA_INITIALIZED=PASS")
@@ -65,6 +72,7 @@ class SecurityAuthEngine:
             legacy_hex = hashlib.sha256(password.encode("utf-8")).hexdigest()
             return hmac.compare_digest(legacy_hex, stored)
         except Exception:
+            logger.debug("Malformed stored credential format rejected", exc_info=True)
             return False
 
     @classmethod
@@ -97,8 +105,8 @@ class SecurityAuthEngine:
                     raise PermissionError("حساب کاربری غیرفعال است.")
                 if cls._is_legacy_hash(row[5] or ""):
                     cur.execute(
-                        "UPDATE system_users SET password_hash = %s WHERE id = %s;",
-                        (cls._hash_password(password), row[0]),
+                        "UPDATE system_users SET password_hash = %s WHERE id = %s AND password_hash = %s;",
+                        (cls._hash_password(password), row[0], row[5]),
                     )
                     conn.commit()
 
