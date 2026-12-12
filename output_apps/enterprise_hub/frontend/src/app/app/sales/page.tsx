@@ -34,6 +34,8 @@ import { QuotationCreateDrawer } from "@/components/sales/quotation-create-drawe
 import { QuotationDetailDrawer } from "@/components/sales/quotation-detail-drawer";
 import { DeliveryCreateDrawer } from "@/components/sales/delivery-create-drawer";
 import { DeliveryDetailDrawer } from "@/components/sales/delivery-detail-drawer";
+import { BackordersPanel } from "@/components/sales/backorders-panel";
+import { InvoiceFromDeliveryDrawer } from "@/components/sales/invoice-from-delivery-drawer";
 import { PriceTiersTab } from "@/components/sales/price-tiers-tab";
 import { formatSalesMoney, formatSalesQuantity } from "@/components/sales/sales-format";
 
@@ -115,6 +117,7 @@ export default function SalesCyclePage() {
 
   const [orderForDelivery, setOrderForDelivery] = useState<SalesOrder | null>(null);
   const [selectedDelivery, setSelectedDelivery] = useState<SalesDelivery | null>(null);
+  const [deliveryForInvoice, setDeliveryForInvoice] = useState<SalesDelivery | null>(null);
 
   const refresh = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -637,6 +640,8 @@ export default function SalesCyclePage() {
         </CardContent>
       </Card>
 
+      <BackordersPanel refreshKey={refreshKey} />
+
       {/* Drawers */}
       <SalesOrderCreateDrawer
         open={isCreatingOrder}
@@ -700,6 +705,14 @@ export default function SalesCyclePage() {
         delivery={selectedDelivery}
         open={!!selectedDelivery}
         onClose={() => setSelectedDelivery(null)}
+        onDirectInvoice={(deliv) => setDeliveryForInvoice(deliv)}
+      />
+
+      <InvoiceFromDeliveryDrawer
+        delivery={deliveryForInvoice}
+        open={!!deliveryForInvoice}
+        onClose={() => setDeliveryForInvoice(null)}
+        onCreated={() => refresh()}
       />
     </div>
   );
