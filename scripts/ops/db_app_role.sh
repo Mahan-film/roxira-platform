@@ -47,13 +47,17 @@ secret() {
   sed -n 's/^APP_DB_PASSWORD=//p' "$SECRET_FILE" | head -n1
 }
 
-grants_sql() {  # the password arrives as psql variable :pw, on stdin only
+grants_sql() {  # the password arrives as psql variable :pw, on stdin only (omitted in plan mode)
+  local pw_clause=""
+  if [ "${1:-with_pw}" = "with_pw" ]; then
+    pw_clause=" PASSWORD :'pw'"
+  fi
   cat <<SQL
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL log_statement = 'none';
 SELECT 'CREATE ROLE $ROLE LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$ROLE') \gexec
-ALTER ROLE $ROLE LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION PASSWORD :'pw';
+ALTER ROLE $ROLE LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION${pw_clause};
 GRANT CONNECT ON DATABASE "$DB" TO $ROLE;
 GRANT USAGE ON SCHEMA public TO $ROLE;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO $ROLE;
@@ -64,6 +68,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE $OWNER IN SCHEMA public GRANT USAGE, SELECT ON
 -- The application reads migration history and appends to the audit log, nothing more.
 REVOKE INSERT, UPDATE, DELETE ON migrations FROM $ROLE;
 REVOKE UPDATE, DELETE ON audit_log FROM $ROLE;
+DO \$\$
+BEGIN
+  IF current_setting('server_version_num')::int >= 170000 THEN
+    EXECUTE 'REVOKE MAINTAIN ON ALL TABLES IN SCHEMA public FROM $ROLE';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE $OWNER IN SCHEMA public REVOKE MAINTAIN ON TABLES FROM $ROLE';
+  END IF;
+END
+\$\$;
 SELECT 'tables granted: ' || count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND has_table_privilege('$ROLE', c.oid, 'SELECT');
 SQL
@@ -83,11 +95,12 @@ SELECT c.relname, CASE WHEN a.attname IS NULL THEN 'no-tenant-col' ELSE 'tenant-
 SQL
 }
 
+# PostgreSQL supports transactional CREATE ROLE / ALTER ROLE DDL, so BEGIN ... ROLLBACK leaves pg_roles and grants unchanged.
 cmd_plan() {
   log "dry run: role and grants are applied in a transaction, then rolled back"
-  { printf '\\set pw %s\n' "'$(openssl rand -hex 32)'"; grants_sql; echo 'ROLLBACK;'; } | admin_psql -qtAX
-  local n; n="$(admin_psql -qtAX -c "SELECT count(*) FROM pg_roles WHERE rolname = '$ROLE'")"
-  log "dry run finished; nothing changed (role exists now: $n)"
+  { grants_sql no_pw; echo 'ROLLBACK;'; } | admin_psql -qtAX
+  local n; n="$(admin_psql -qtAX -c "SELECT count(*) FROM pg_roles WHERE rolname = '$ROLE' AND rolcanlogin")"
+  log "dry run finished; nothing changed (login role exists now: $n)"
 }
 
 cmd_apply() {
@@ -131,6 +144,12 @@ cmd_verify() {
   missing="$(admin_psql -qtAX -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT has_table_privilege('$ROLE', c.oid, 'SELECT')")"
   if [ "$missing" = 0 ]; then ok "every table is readable"; else bad "$missing tables without grants: rerun apply"; fi
+  local pg_ver
+  pg_ver="$(admin_psql -qtAX -c "SELECT current_setting('server_version_num')::int")"
+  if [ "$pg_ver" -ge 170000 ]; then
+    expect "no MAINTAIN privilege on tables (PG17)" "0" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND has_table_privilege('$ROLE', c.oid, 'MAINTAIN')"
+  fi
+  expect "all current_setting() RLS policies use NULLIF" "0" "SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND ((coalesce(qual, '') ~* 'current_setting\(' AND coalesce(qual, '') !~* 'nullif\s*\(\s*current_setting\(') OR (coalesce(with_check, '') ~* 'current_setting\(' AND coalesce(with_check, '') !~* 'nullif\s*\(\s*current_setting\('))"
   [ "$CHECK_FAILED" = 0 ] || die "verify failed; do not switch"
   log "verify passed"
 }

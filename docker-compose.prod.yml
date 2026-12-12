@@ -183,6 +183,9 @@ services:
       - DEFAULT_POOL_SIZE=40
       - MAX_DB_CONNECTIONS=60
       - IGNORE_STARTUP_PARAMETERS=extra_float_digits,options
+      # Reset session GUCs (app.tenant_id, app.user_id) on every transaction return under PgBouncer.
+      - SERVER_RESET_QUERY=DISCARD ALL
+      - SERVER_RESET_QUERY_ALWAYS=1
     ports:
       - "127.0.0.1:6432:6432"
     ulimits:
@@ -329,7 +332,7 @@ services:
       # Restricted role once APP_DB_USER/APP_DB_PASSWORD are in .env (docs/ops/APP_DB_ROLE.md).
       - DATABASE_USER=${APP_DB_USER:-enterprise_admin}
       - DATABASE_PASSWORD=${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}
-      - DATABASE_NAME=enterprise_db
+      - DATABASE_NAME=${APP_DB_NAME:-enterprise_db}
       # env_file hands the container all of .env; keep the superuser password out of it.
       - POSTGRES_PASSWORD=
       - REDIS_HOST=redis_prod
