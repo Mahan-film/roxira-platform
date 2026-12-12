@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { fromDb, fromMinor, minorToDecimal } from '../../accounting/money';
 import { PostingRuleError } from '../../posting_rules/domain/posting-error';
 import { StatutoryService } from '../../hr/statutory/statutory.service';
@@ -24,7 +24,8 @@ export const STATEMENT_DOC_TYPE: Record<ContractSide, string> = {
 const minor = (value: string): bigint => fromDb(value);
 
 export function toStatementResponse(s: ProgressStatementEntity, replayed?: boolean): StatementResponseDto {
-  const net = netPayable(minor(s.periodAmount), minor(s.retentionAmount), minor(s.insuranceAmount), minor(s.advanceRecoveryAmount));
+  const vat = minor(s.vatAmount ?? '0');
+  const net = netPayable(minor(s.periodAmount), minor(s.retentionAmount), minor(s.insuranceAmount), minor(s.advanceRecoveryAmount), vat);
   return {
     id: s.id,
     contractId: s.contractId,
@@ -33,6 +34,7 @@ export function toStatementResponse(s: ProgressStatementEntity, replayed?: boole
     cumulativeAmount: fromMinor(minor(s.cumulativeAmount)),
     previousAmount: fromMinor(minor(s.previousAmount)),
     periodAmount: fromMinor(minor(s.periodAmount)),
+    vatAmount: fromMinor(vat),
     retentionAmount: fromMinor(minor(s.retentionAmount)),
     insuranceAmount: fromMinor(minor(s.insuranceAmount)),
     advanceRecoveryAmount: fromMinor(minor(s.advanceRecoveryAmount)),
@@ -49,6 +51,8 @@ export function toStatementResponse(s: ProgressStatementEntity, replayed?: boole
 
 @Injectable()
 export class StatementService {
+  private readonly logger = new Logger(StatementService.name);
+
   constructor(
     private readonly repository: StatementRepository,
     private readonly contracts: ContractRepository,
@@ -109,8 +113,9 @@ export class StatementService {
 
   /**
    * draft -> approved. The deductions are computed here, once, from the statutory figures in force on
-   * the statement date; an unclear figure refuses the approval (never read as 0). They are stored with
-   * the figures they came from, and posting later uses exactly these amounts.
+   * the statement date; an unclear retention or insurance figure refuses the approval (never read as 0),
+   * while a missing/unclear VAT rate skips VAT (0) with a logged warning. They are stored with the
+   * figures they came from, and posting later uses exactly these amounts.
    */
   approve(tenantId: string, id: number): Promise<StatementResponseDto> {
     return this.repository.runInTransaction(tenantId, async (manager) => {
@@ -136,10 +141,13 @@ export class StatementService {
         if (error instanceof UnclearTermError) throw new UnprocessableEntityException(error.message);
         throw error;
       }
+      for (const warning of d.warnings) {
+        this.logger.warn(`statement ${id} (tenant ${tenantId}): ${warning}`);
+      }
       const approved = await this.repository.approveWith(
         tenantId,
         id,
-        { retentionAmount: minorToDecimal(d.retention), insuranceAmount: minorToDecimal(d.insurance), advanceRecoveryAmount: minorToDecimal(d.advance), termsSnapshot: d.used },
+        { vatAmount: minorToDecimal(d.vat), retentionAmount: minorToDecimal(d.retention), insuranceAmount: minorToDecimal(d.insurance), advanceRecoveryAmount: minorToDecimal(d.advance), termsSnapshot: d.used },
         manager,
       );
       if (!approved) throw new ConflictException('وضعیت صورت وضعیت هم‌زمان تغییر کرد.');
@@ -162,6 +170,7 @@ export class StatementService {
       if (s.status !== StatementStatus.APPROVED) throw new ConflictException('صورت وضعیت باید ابتدا تأیید شود.');
       const contract = await this.contracts.findById(tenantId, s.contractId, manager);
       if (!contract) throw new NotFoundException(CONTRACT_NOT_FOUND);
+      const vat = minor(s.vatAmount ?? '0');
       const retention = minor(s.retentionAmount);
       const insurance = minor(s.insuranceAmount);
       const advance = minor(s.advanceRecoveryAmount);
@@ -176,7 +185,7 @@ export class StatementService {
             date: String(s.statementDate),
             description: `صورت وضعیت شماره ${s.number} قرارداد ${contract.code}`,
             partyCode: contract.partyCode,
-            amounts: { gross, retention, insurance, advance, net: netPayable(gross, retention, insurance, advance) },
+            amounts: { gross, vat, retention, insurance, advance, net: netPayable(gross, retention, insurance, advance, vat) },
           },
           manager,
         );
