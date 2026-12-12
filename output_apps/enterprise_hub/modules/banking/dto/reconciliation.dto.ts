@@ -74,6 +74,18 @@ export class CreateEntryFromLineDto {
   @IsString()
   @MaxLength(255)
   description?: string;
+
+  @ApiPropertyOptional({ description: 'کد طرف حساب برای سطر مقابل (اختیاری)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  partyCode?: string;
+
+  @ApiPropertyOptional({ description: 'کلید یکتاسازی برای جلوگیری از ثبت تکراری سند' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  idempotencyKey?: string;
 }
 
 export class SummaryQueryDto {
