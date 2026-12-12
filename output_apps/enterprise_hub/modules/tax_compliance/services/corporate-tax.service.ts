@@ -6,7 +6,14 @@ import { isoDate, jalaliMonthEnd } from '../../hr/services/jalali-period';
 import { isValidStatutoryValue, StatutoryKey } from '../../hr/statutory/statutory-catalogue';
 import { StatutoryRepository } from '../../hr/statutory/statutory.repository';
 import { IRAN, resolveParameters } from '../../hr/statutory/statutory.service';
+import {
+  buildProposal,
+  RoleAccounts,
+  VoucherProposal,
+} from '../../posting_rules/domain/posting-engine';
+import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { CorporateTaxPreviewDto } from '../dto/corporate-tax-preview.dto';
+import { TAX_PROVISION_DOC_TYPE } from '../posting/tax-provision-proposal';
 
 export const CORPORATE_TAX_NOTES: readonly string[] = [
   'پیش‌نمایش است و هیچ سندی در دفتر کل ثبت نمی‌شود.',
@@ -57,6 +64,7 @@ export class CorporateTaxService {
   constructor(
     private readonly statutory: StatutoryRepository,
     @Optional() private readonly packRegistry?: CountryPackRegistry,
+    @Optional() private readonly postingRules?: PostingRulesService,
   ) {}
 
   private async rates(
@@ -94,6 +102,45 @@ export class CorporateTaxService {
     });
   }
 
+  /**
+   * Builds a non-posted tax provision voucher proposal via the posting rules engine (`tax.provision`).
+   * Caller-supplied codes act as overrides; omitted roles fall back to tenant mapping or defaults
+   * (5220 / 2021). Refuses zero or negative provisions with PostingRuleError (`EMPTY_VOUCHER`).
+   */
+  async proposeProvision(
+    tenantId: string,
+    provision: bigint,
+    fiscalYear: number,
+    codes: { expenseAccountCode?: string; payableAccountCode?: string } = {},
+  ): Promise<VoucherProposal> {
+    const overrides: Partial<Record<'income_tax_expense' | 'income_tax_payable', string>> = {};
+    if (codes.expenseAccountCode) {
+      overrides.income_tax_expense = codes.expenseAccountCode;
+    }
+    if (codes.payableAccountCode) {
+      overrides.income_tax_payable = codes.payableAccountCode;
+    }
+    const roleOverrides: RoleAccounts | undefined =
+      Object.keys(overrides).length > 0 ? overrides : undefined;
+
+    if (this.postingRules) {
+      return this.postingRules.propose(tenantId, {
+        docType: TAX_PROVISION_DOC_TYPE,
+        sourceType: 'corporate_tax_preview',
+        sourceId: String(fiscalYear),
+        date: isoDate(jalaliMonthEnd(fiscalYear, 12)),
+        description: 'ذخیره مالیات بر درآمد',
+        amounts: { provision },
+        ...(roleOverrides ? { overrides: roleOverrides } : {}),
+      });
+    }
+    return buildProposal({
+      docType: TAX_PROVISION_DOC_TYPE,
+      amounts: { provision },
+      ...(roleOverrides ? { overrides: roleOverrides } : {}),
+    });
+  }
+
   async preview(
     tenantId: string,
     dto: CorporateTaxPreviewDto,
@@ -116,10 +163,17 @@ export class CorporateTaxService {
 
     const lines =
       provision > 0n
-        ? [
-            { accountCode: dto.expenseAccountCode ?? null, debit: minorToDecimal(provision), credit: '0.00', description: 'هزینه مالیات بر درآمد' },
-            { accountCode: dto.payableAccountCode ?? null, debit: '0.00', credit: minorToDecimal(provision), description: 'مالیات بر درآمد پرداختنی' },
-          ]
+        ? (
+            await this.proposeProvision(tenantId, provision, dto.fiscalYear, {
+              expenseAccountCode: dto.expenseAccountCode,
+              payableAccountCode: dto.payableAccountCode,
+            })
+          ).lines.map((line) => ({
+            accountCode: line.accountCode,
+            debit: minorToDecimal(line.debit),
+            credit: minorToDecimal(line.credit),
+            description: line.description,
+          }))
         : [];
     return {
       status: 'preview',
