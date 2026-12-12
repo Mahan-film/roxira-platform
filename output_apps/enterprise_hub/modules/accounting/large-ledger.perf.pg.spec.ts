@@ -38,6 +38,7 @@ import {
   seedLargeLedger,
   verifyLargeLedger,
 } from '../../scripts/perf/seed-large-ledger';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const PERF_ON = process.env.ROXIRA_PERF === '1';
@@ -157,6 +158,9 @@ describePerf('100k vouchers timing on PostgreSQL', () => {
     accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       currency,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const inventoryRepo = new InventoryRepository(
       ds.getRepository(WarehouseEntity),

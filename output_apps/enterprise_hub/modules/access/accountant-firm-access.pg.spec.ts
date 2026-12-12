@@ -41,6 +41,7 @@ import { SessionCheckRepository } from './repositories/session-check.repository'
 import { AccessService } from './services/access.service';
 import { AccountantFirmService } from './services/accountant-firm.service';
 import { AuditService } from './services/audit.service';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
 const T2 = '22222222-2222-4222-8222-222222222222';
@@ -123,7 +124,7 @@ describePg('T196 Accountant-firm access on PostgreSQL (roxira_app FORCE RLS, rea
     );
 
     const accRepo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(accRepo, currencyStub);
+    accounting = new AccountingService(accRepo, currencyStub, undefined, undefined, noopDimensionService);
     fiscalYears = new FiscalYearRepository(testDb.app);
 
     // Admin is OWNER on all 3 client organisations

@@ -35,6 +35,7 @@ import { AccountingRepository } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
 import { PostingRulesRepository } from '../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../posting_rules/services/posting-rules.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -137,7 +138,7 @@ describePg('Ledger on PostgreSQL', () => {
     await ds.runMigrations();
 
     const repo = new AccountingRepository(new TenantScope(ds));
-    accounting = new AccountingService(repo, currencyStub);
+    accounting = new AccountingService(repo, currencyStub, undefined, undefined, noopDimensionService);
     inventory = new InventoryService(
       new InventoryRepository(
         ds.getRepository(WarehouseEntity),

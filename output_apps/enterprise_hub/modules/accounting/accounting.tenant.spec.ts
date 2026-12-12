@@ -24,6 +24,7 @@ import {
 import { AccountingService } from './services/accounting.service';
 import { VoucherToolsService } from './services/voucher-tools.service';
 import { fromDb, minorToDecimal } from './money';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const requestWith = (user: unknown): AuthenticatedRequest =>
   ({ user }) as unknown as AuthenticatedRequest;
@@ -278,7 +279,7 @@ const buildDto = (entryNumber: string): CreateJournalEntryDto => ({
 const buildService = () => {
   const repository =
     new InMemoryAccountingRepository() as unknown as AccountingRepository;
-  return { repository, service: new AccountingService(repository, currencyService) };
+  return { repository, service: new AccountingService(repository, currencyService, undefined, undefined, noopDimensionService) };
 };
 
 /** A repository whose TenantScope hands the given entity doubles to the query (no database). */

@@ -40,6 +40,7 @@ import { InvoicePaymentLinkService } from './services/invoice-payment-link.servi
 import { InvoicePostingService } from './services/invoice-posting.service';
 import { InvoicingService } from './services/invoicing.service';
 import { PaymentGatewayAdapter } from './services/payment-gateway.adapter';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 describePg('Invoice Online Payment Links on PostgreSQL (NOSUPERUSER NOBYPASSRLS) (T90)', () => {
   let testDb: TestDatabaseContext;
@@ -64,6 +65,9 @@ describePg('Invoice Online Payment Links on PostgreSQL (NOSUPERUSER NOBYPASSRLS)
     const accounting = new AccountingService(
       new AccountingRepository(testDb.scope),
       currencyStub,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const inventory = new InventoryService(
       new InventoryRepository(

@@ -52,6 +52,7 @@ import { SalesInvoiceFromDeliveryService } from '../delivery/services/sales-invo
 import { CreateReturnDto, ReturnResponseDto } from './dto/sales-return.dto';
 import { SalesReturnRepository } from './repositories/sales-return.repository';
 import { SalesReturnService } from './services/sales-return.service';
+import { noopDimensionService } from '../../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -163,6 +164,9 @@ describePg('Sales returns of delivery invoices on PostgreSQL (non-superuser, rea
     const accounting = new AccountingService(
       new AccountingRepository(new TenantScope(app)),
       { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     const stockDocsRepository = new StockDocumentsRepository(app);
     const stockDocuments = new StockDocumentsService(stockDocsRepository, inventory, accounting);
