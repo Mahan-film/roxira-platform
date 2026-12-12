@@ -87,7 +87,7 @@ export function EmployeeTable({
                 <TableHead>سمت / واحد</TableHead>
                 <TableHead>تاریخ استخدام</TableHead>
                 <TableHead>وضعیت</TableHead>
-                <TableHead className="text-right">فیش حقوقی</TableHead>
+                <TableHead className="text-start">فیش حقوقی</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -121,10 +121,11 @@ export function EmployeeTable({
                         {EMPLOYEE_STATUS_LABELS[employee.status]}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-start">
                       <Button
                         variant={isSelected ? "default" : "outline"}
                         size="sm"
+                        data-testid={`employee-payslip-btn-${employee.id}`}
                         onClick={() => onSelect(employee)}
                       >
                         <FileText className="size-3.5" />

@@ -62,8 +62,9 @@ function BankTabContent() {
           onClick={() => openStatementDialog()}
           variant="outline"
           size="sm"
+          data-testid="money-import-statement-btn"
         >
-          <FileUp aria-hidden="true" className="size-4 ml-1.5" />
+          <FileUp aria-hidden="true" className="size-4 ms-1.5" />
           ورود صورتحساب بانکی
         </Button>
       </div>
@@ -101,8 +102,9 @@ function ReconcileTabContent() {
             size="sm"
             variant={mode === "wizard" ? "default" : "outline"}
             onClick={() => setMode("wizard")}
+            data-testid="money-reconcile-wizard-btn"
           >
-            <Sparkles className="size-4 ml-1.5" />
+            <Sparkles className="size-4 ms-1.5" />
             ویزارد مغایرت‌گیری
           </Button>
           <Button
