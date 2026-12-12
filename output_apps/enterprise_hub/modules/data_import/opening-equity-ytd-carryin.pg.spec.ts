@@ -103,6 +103,27 @@ describePg('Opening equity zeroing & mid-year YTD payroll carry-in (roxira_app)'
     });
     expect(result.passed).toBe(true);
     expect(result.openingEquityBalanceMinor).toBe(0n);
+
+    const rialFallbackRecords: NormalisedRecord[] = [
+      { rowNumber: 1, values: { accountCode: '1010', debit: 0, debitRial: '5000000', credit: '', creditRial: '0' } },
+      { rowNumber: 2, values: { accountCode: '3030', debit: '', debitRial: '0', credit: 0, creditRial: '5000000' } },
+    ];
+    expect(() => assertOpeningBalanceEquityZeroed(rialFallbackRecords)).toThrow(ConflictException);
+
+    const unbalancedVoucherRecords: NormalisedRecord[] = [
+      row(1, '1010', '5000000', '0'),
+      row(2, '3030', '5000000', '5000000'),
+    ];
+    expect(() =>
+      verify7StepOpeningBalanceCutover({
+        coaCount: 2,
+        partiesCount: 1,
+        openingStockReady: true,
+        arSubledgerReady: true,
+        apSubledgerReady: true,
+        openingRecords: unbalancedVoucherRecords,
+      }),
+    ).toThrow(ConflictException);
   });
 
   it('merges mid-year prior YTD carry-in with post-cutover payslips and rejects invalid inputs', () => {
@@ -139,6 +160,9 @@ describePg('Opening equity zeroing & mid-year YTD payroll carry-in (roxira_app)'
     expect(() =>
       mergeMidYearYtdCarryIn({ ...priorYtd, taxableIncome: -1 }, []),
     ).toThrow(BadRequestException);
+    expect(() =>
+      mergeMidYearYtdCarryIn({ ...priorYtd, months: -1 }, []),
+    ).toThrow(/months cannot be negative/);
     expect(() =>
       mergeMidYearYtdCarryIn({ ...priorYtd, months: 13 }, []),
     ).toThrow(BadRequestException);

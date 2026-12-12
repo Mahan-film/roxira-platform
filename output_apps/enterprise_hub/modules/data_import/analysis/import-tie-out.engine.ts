@@ -366,7 +366,7 @@ export class ImportTieOutEngine {
         );
       }
     }
-    const passed = discrepancies.length === 0 && blockersFa.length === discrepancies.length;
+    const passed = discrepancies.length === 0 && blockersFa.length === 0;
 
     return {
       passed,
