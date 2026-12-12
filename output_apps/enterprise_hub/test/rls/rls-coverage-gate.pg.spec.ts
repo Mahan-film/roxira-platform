@@ -53,6 +53,11 @@ describePg('RLS coverage gate (scripts/dev/rls_coverage.sh)', () => {
     expect(r.out).toContain('FAIL gate_probe | tenant_id table lacks a policy referencing app.tenant_id');
 
     await ctx.rawQuery(`DROP POLICY gate_probe_open ON gate_probe`);
+    await ctx.rawQuery(`CREATE POLICY gate_probe_unsafe ON gate_probe USING (tenant_id = current_setting('app.tenant_id', true)::uuid)`);
+    r = runGate();
+    expect(r.out).toContain('empty-string-safe nullif(app.tenant_id)');
+
+    await ctx.rawQuery(`DROP POLICY gate_probe_unsafe ON gate_probe`);
     await ctx.owner.transaction(async (m) => enableTenantRls(m.queryRunner!, 'gate_probe'));
     r = runGate();
     expect(r.code).toBe(0);
@@ -60,12 +65,32 @@ describePg('RLS coverage gate (scripts/dev/rls_coverage.sh)', () => {
 
   it('roxira_app reads 0 rows of another tenant from the protected table', async () => {
     await ctx.rawQuery(`GRANT SELECT, INSERT ON gate_probe TO ${APP_USER}`);
+    await ctx.rawQuery(`REVOKE MAINTAIN ON gate_probe FROM ${APP_USER}`);
     await ctx.rawQuery(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ${APP_USER}`);
     await ctx.scope.run(TEST_T1, (m) => m.query(`INSERT INTO gate_probe (tenant_id, note) VALUES ($1, 'a')`, [TEST_T1]));
     const own = await ctx.scope.run(TEST_T1, (m) => m.query(`SELECT * FROM gate_probe`));
     const other = await ctx.scope.run(TEST_T2, (m) => m.query(`SELECT * FROM gate_probe`));
     expect(own).toHaveLength(1);
     expect(other).toHaveLength(0);
+
+    // Empty-string or unset app.tenant_id must fail closed (0 rows, RLS error on write, no ::uuid cast error)
+    await ctx.app.transaction(async (m) => {
+      await m.query(`SET LOCAL "app.tenant_id" = ''`);
+      expect(await m.query(`SELECT * FROM gate_probe`)).toHaveLength(0);
+      await expect(
+        m.query(`INSERT INTO gate_probe (tenant_id, note) VALUES ($1, 'empty')`, [TEST_T1]),
+      ).rejects.toThrow(/row-level security policy/);
+    });
+    await ctx.app.transaction(async (m) => {
+      await m.query(`RESET "app.tenant_id"`);
+      expect(await m.query(`SELECT * FROM gate_probe`)).toHaveLength(0);
+    });
+
+    const [priv] = await ctx.rawQuery<{ maintain: boolean }>(
+      `SELECT has_table_privilege($1, 'gate_probe', 'MAINTAIN') AS maintain`,
+      [APP_USER],
+    );
+    expect(priv?.maintain).toBe(false);
   });
 
   it('fails for an unlisted table without tenant_id', async () => {
