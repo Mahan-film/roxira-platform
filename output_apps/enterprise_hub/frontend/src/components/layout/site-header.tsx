@@ -31,7 +31,7 @@ export function SiteHeader() {
           </span>
           <span className="flex flex-col leading-tight">
             <span className="text-sm font-bold text-white">{t('site-header.864fa78a')}</span>
-            <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+            <span className="font-mono text-[10px] text-slate-400" dir="ltr">
               Roxira
             </span>
           </span>
