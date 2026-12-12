@@ -97,7 +97,7 @@ export function RoxiraFooter() {
       </div>
 
       <div className="border-t border-white/10">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-2 px-4 py-4 text-center text-[11px] text-slate-400 sm:flex-row sm:px-6 sm:text-right">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-2 px-4 py-4 text-center text-[11px] text-slate-400 sm:flex-row sm:px-6 sm:text-start">
           <span>{t('roxira-footer.ff610371')}</span>
           <span className="font-mono" dir="ltr">
             <a href="https://roxira.ir" className="transition-colors hover:text-indigo-300">
