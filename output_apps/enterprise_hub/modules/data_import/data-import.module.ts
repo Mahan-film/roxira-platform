@@ -5,6 +5,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { JWT_DEFAULT_EXPIRES_IN } from '../auth/constants/auth.constants';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AccessModule } from '../access/access.module';
 import { AccountingModule } from '../accounting/accounting.module';
 import { BankingModule } from '../banking/banking.module';
 import { PartiesModule } from '../parties/parties.module';
@@ -45,6 +46,7 @@ import { DataImportRepository } from './repositories/data-import.repository';
 import { DataImportService } from './services/data-import.service';
 import { DailyImportQuotaService } from './services/daily-import-quota.service';
 import { EntityImportService } from './services/entity-import.service';
+import { ImportBatchRollbackService } from './services/import-batch-rollback.service';
 import { OpenRouterMappingService } from './services/openrouter-mapping.service';
 import { OpenRouterVisionService } from './services/openrouter-vision.service';
 import { PackageAnalysisService } from './services/package-analysis.service';
@@ -93,6 +95,7 @@ import { S3ObjectStore, s3SettingsFromEnv } from './bulk/storage/s3-object-store
 @Module({
   imports: [
     ConfigModule,
+    AccessModule,
     CrmModule,
     HrModule,
     InventoryModule,
@@ -197,6 +200,7 @@ import { S3ObjectStore, s3SettingsFromEnv } from './bulk/storage/s3-object-store
     SepidarMappingAdapter,
     HolooMappingAdapter,
     SepidarPersistenceService,
+    ImportBatchRollbackService,
     JwtAuthGuard,
     TenantScope,
     BulkImportRepository,
@@ -219,6 +223,7 @@ import { S3ObjectStore, s3SettingsFromEnv } from './bulk/storage/s3-object-store
   exports: [
     DataImportService,
     EntityImportService,
+    ImportBatchRollbackService,
     SepidarChequesFifoAdapter,
     TenantExportRepository,
     TenantRestoreRepository,

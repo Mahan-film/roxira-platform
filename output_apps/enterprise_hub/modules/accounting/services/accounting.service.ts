@@ -694,6 +694,7 @@ export class AccountingService {
       entryType?: JournalEntryType;
       actorRole?: string | null;
       actorUserId?: string | null;
+      migrationBatchId?: string | null;
     },
   ): Promise<JournalEntryResponseDto> {
     return this.postEntry(tenantId, dto, options ?? {}, manager);
@@ -725,6 +726,7 @@ export class AccountingService {
       entryType?: JournalEntryType;
       idempotencyKey?: string | null;
       idempotencyFingerprint?: string | null;
+      migrationBatchId?: string | null;
     },
     lineInputs: JournalLineInput[],
     manager: EntityManager,
@@ -933,6 +935,7 @@ export class AccountingService {
       entryType?: JournalEntryType;
       actorRole?: string | null;
       actorUserId?: string | null;
+      migrationBatchId?: string | null;
     },
     manager?: EntityManager,
   ): Promise<JournalEntryResponseDto> {
@@ -1064,6 +1067,7 @@ export class AccountingService {
             idempotencyFingerprint,
             tag: tag ?? null,
             firmUserId: firmUserId ?? null,
+            migrationBatchId: options.migrationBatchId ?? null,
           },
           lineInputs,
           manager,
@@ -1388,6 +1392,15 @@ export class AccountingService {
     manager: EntityManager,
   ): Promise<JournalEntryResponseDto> {
     return this.reverseWithin(tenantId, id, options, manager);
+  }
+
+  /** Deletes an unposted draft/temporary entry inside the caller's transaction. */
+  async deleteUnpostedEntry(
+    tenantId: string,
+    entryId: number,
+    manager: EntityManager,
+  ): Promise<void> {
+    await this.accountingRepository.deleteUnpostedEntry(tenantId, entryId, manager);
   }
 
   private async reverseWithin(

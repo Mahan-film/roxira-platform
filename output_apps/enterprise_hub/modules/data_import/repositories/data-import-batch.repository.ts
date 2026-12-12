@@ -367,10 +367,192 @@ export class DataImportBatchRepository {
     });
   }
 
+  /** ثبت بازگردانی کامل دسته به‌همراه زمان و کاربر عامل درون همان تراکنش. */
+  async markRolledBack(
+    tenantId: string,
+    batchId: string,
+    actorUserId: string | null,
+    rolledBackAt: Date,
+    manager?: EntityManager,
+  ): Promise<void> {
+    await this.withBatches(
+      tenantId,
+      async (repo) => {
+        await repo.update(
+          { id: batchId, tenantId },
+          {
+            undone: true,
+            rolledBackAt,
+            rollbackActorId: actorUserId,
+          },
+        );
+      },
+      manager,
+    );
+  }
+
   /** حذف ردیف‌های یک دسته پس از undo. */
-  async removeItems(tenantId: string, batchId: string): Promise<void> {
-    await this.withItems(tenantId, async (repo) => {
-      await repo.delete({ tenantId, batchId });
-    });
+  async removeItems(
+    tenantId: string,
+    batchId: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    await this.withItems(
+      tenantId,
+      async (repo) => {
+        await repo.delete({ tenantId, batchId });
+      },
+      manager,
+    );
+  }
+
+  /**
+   * برچسب‌گذاری ردیف‌های درج‌شده با `migration_batch_id` در جداول ماژول مالک
+   * تا بازگردانی ۲۴ ساعته بتواند بدون وابستگی به نام فایل تمام ردیف‌های مهاجرت را ردیابی کند.
+   */
+  async stampMigrationBatch(
+    tenantId: string,
+    batchId: string,
+    entityKey: string,
+    ownerIds: Array<number | string>,
+    manager?: EntityManager,
+  ): Promise<void> {
+    if (ownerIds.length === 0) {
+      return;
+    }
+    const execute = async (m: EntityManager): Promise<void> => {
+      const numericIds = Array.from(
+        new Set(
+          ownerIds
+            .map((id) => (typeof id === 'number' ? id : Number.parseInt(String(id), 10)))
+            .filter((id) => Number.isInteger(id) && id > 0),
+        ),
+      );
+      const stringIds = Array.from(
+        new Set(ownerIds.map((id) => String(id).trim()).filter(Boolean)),
+      );
+
+      switch (entityKey) {
+        case 'accounting-accounts':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "fin_chart_of_accounts" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'accounting-opening-balances':
+        case 'accounting-journal-lines':
+          // Stamped at INSERT time inside AccountingRepository.persistJournalEntry to respect
+          // the immutable posted-voucher trigger and ledger-write-paths static guard.
+          break;
+        case 'parties':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "erp_parties" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'inventory-items':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "erp_stock_items" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+            await m.query(
+              `UPDATE "inventory_fifo_batches" b
+                 SET "migration_batch_id" = $1,
+                     "migration_initial_qty" = COALESCE(b."migration_initial_qty", b."quantity_remaining")
+               FROM "erp_stock_items" s
+               WHERE b."tenant_id" = $2
+                 AND s."tenant_id" = $2
+                 AND s."id" = ANY($3::int[])
+                 AND b."sku" = s."sku"
+                 AND b."migration_batch_id" IS NULL`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'inventory-fifo-batches':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "inventory_fifo_batches"
+                 SET "migration_batch_id" = $1,
+                     "migration_initial_qty" = COALESCE("migration_initial_qty", "quantity_remaining")
+               WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'inventory-stock-documents':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "erp_stock_documents" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'cheques':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "fin_cheques" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'sales-invoices':
+          if (stringIds.length > 0) {
+            await m.query(
+              `UPDATE "invoices" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::uuid[])`,
+              [batchId, tenantId, stringIds],
+            );
+          }
+          break;
+        case 'crm-leads':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "crm_leads" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'crm-activities':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "crm_activities" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'hr-employees':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "hr_employees" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        case 'bank-statement':
+          if (numericIds.length > 0) {
+            await m.query(
+              `UPDATE "fin_bank_statement_lines" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
+              [batchId, tenantId, numericIds],
+            );
+          }
+          break;
+        default:
+          break;
+      }
+    };
+
+    if (manager) {
+      await execute(manager);
+      return;
+    }
+    const scope = this.tenantScope;
+    if (scope) {
+      await scope.run(tenantId, execute);
+    }
   }
 }

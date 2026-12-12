@@ -103,6 +103,9 @@ export class JournalEntryEntity {
   @Column({ type: 'uuid', name: 'firm_user_id', nullable: true })
   firmUserId: string | null;
 
+  @Column({ type: 'uuid', name: 'migration_batch_id', nullable: true })
+  migrationBatchId?: string | null;
+
   @OneToMany(() => JournalEntryLineEntity, (line) => line.journalEntry, {
     cascade: true,
   })
