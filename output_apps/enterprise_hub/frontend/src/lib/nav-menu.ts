@@ -318,6 +318,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         ],
       },
       {
+        href: "/app/reports/sales",
+        label: "گزارش فروش",
+        icon: "ChartColumn",
+        module: "invoicing",
+        keywords: ["فروش", "گزارش فروش", "مشتری", "فروشنده", "کالا"],
+      },
+      {
         href: "/app/reports/gross-profit",
         label: "سود ناخالص",
         icon: "TrendingUp",
