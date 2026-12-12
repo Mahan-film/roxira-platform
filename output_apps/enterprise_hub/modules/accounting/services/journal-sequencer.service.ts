@@ -114,7 +114,7 @@ export class JournalSequencerService {
   ): Promise<SealEntryResult> {
     return this.scope.within(tenantId, manager, async (m) => {
       await m.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+        `SELECT pg_advisory_xact_lock(hashtext($1))`,
         [`glseq:${tenantId}`],
       );
       await m.query(
