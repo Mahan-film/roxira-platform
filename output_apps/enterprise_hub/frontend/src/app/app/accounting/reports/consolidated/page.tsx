@@ -96,7 +96,7 @@ export default function ConsolidatedReportPage() {
                 onClick={() => fetchReport(asOfDate)}
                 disabled={loading}
               >
-                <RefreshCw className={`size-4 ml-1.5 ${loading ? "animate-spin" : ""}`} />
+                <RefreshCw className={`size-4 ms-1.5 ${loading ? "animate-spin" : ""}`} />
                 محاسبه تراز تجمیعی
               </Button>
             </div>
@@ -186,16 +186,16 @@ export default function ConsolidatedReportPage() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="w-24 text-right">کد حساب</TableHead>
-                        <TableHead className="text-right">عنوان حساب</TableHead>
+                        <TableHead className="w-24 text-start">کد حساب</TableHead>
+                        <TableHead className="text-start">عنوان حساب</TableHead>
                         {report.participatingTenants.map((t) => (
-                          <TableHead key={t.tenantId} className="text-left font-mono text-xs">
+                          <TableHead key={t.tenantId} className="text-end font-mono text-xs">
                             مانده {t.tenantName}
                           </TableHead>
                         ))}
-                        <TableHead className="w-40 text-left font-mono">جمع بدهکار (ریال)</TableHead>
-                        <TableHead className="w-40 text-left font-mono">جمع بستانکار (ریال)</TableHead>
-                        <TableHead className="w-40 text-left font-mono">مانده تجمیعی</TableHead>
+                        <TableHead className="w-40 text-end font-mono">جمع بدهکار (ریال)</TableHead>
+                        <TableHead className="w-40 text-end font-mono">جمع بستانکار (ریال)</TableHead>
+                        <TableHead className="w-40 text-end font-mono">مانده تجمیعی</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -212,7 +212,7 @@ export default function ConsolidatedReportPage() {
                             return (
                               <TableCell
                                 key={t.tenantId}
-                                className={`text-left font-mono text-xs ${
+                                className={`text-end font-mono text-xs ${
                                   isPositive ? "text-blue-600" : isNegative ? "text-amber-600" : "text-muted-foreground"
                                 }`}
                               >
@@ -220,14 +220,14 @@ export default function ConsolidatedReportPage() {
                               </TableCell>
                             );
                           })}
-                          <TableCell className="text-left font-mono">
+                          <TableCell className="text-end font-mono">
                             {formatMoneyRial(row.totalDebit)}
                           </TableCell>
-                          <TableCell className="text-left font-mono">
+                          <TableCell className="text-end font-mono">
                             {formatMoneyRial(row.totalCredit)}
                           </TableCell>
                           <TableCell
-                            className={`text-left font-mono font-semibold ${
+                            className={`text-end font-mono font-semibold ${
                               (typeof row.netBalance === "number" ? row.netBalance > 0 : !String(row.netBalance).startsWith("-") && String(row.netBalance) !== "0" && String(row.netBalance) !== "0.00")
                                 ? "text-blue-700"
                                 : (typeof row.netBalance === "number" ? row.netBalance < 0 : String(row.netBalance).startsWith("-"))
