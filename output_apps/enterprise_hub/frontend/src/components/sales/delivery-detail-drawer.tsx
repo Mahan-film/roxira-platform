@@ -103,7 +103,7 @@ export function DeliveryDetailDrawer({
         <div className="flex flex-col gap-2">
           <Label className="text-sm font-semibold">اقلام تحویل داده‌شده</Label>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr className="border-b border-border">
                   <th className="px-3 py-2 text-center">ردیف</th>
