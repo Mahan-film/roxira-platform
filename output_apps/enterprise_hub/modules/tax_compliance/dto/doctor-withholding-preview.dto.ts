@@ -7,6 +7,8 @@ import {
 const NON_NEGATIVE = /^\d{1,16}(\.\d{1,2})?$/;
 export const DOCTOR_PAYMENT_KINDS = ['FEE', 'SALARY', 'BONUS'] as const;
 export type DoctorPaymentKind = (typeof DOCTOR_PAYMENT_KINDS)[number];
+export const DOCTOR_WITHHOLDING_REGIMES = ['MEDICAL_CENTER', 'MEDICAL_CONTRACT_ART163'] as const;
+export type DoctorWithholdingRegime = (typeof DOCTOR_WITHHOLDING_REGIMES)[number];
 
 export class DoctorPaymentDto {
   @ApiProperty({ example: '2026-06-01', description: 'Payment date (or the date the fee was accrued/offset), YYYY-MM-DD' })
@@ -52,4 +54,13 @@ export class DoctorWithholdingPreviewDto {
   @IsISO8601({ strict: true }, { message: 'تاریخ ایصال باید به صورت YYYY-MM-DD باشد.' })
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'تاریخ ایصال باید به صورت YYYY-MM-DD باشد.' })
   remittedOn?: string;
+
+  @ApiPropertyOptional({
+    enum: DOCTOR_WITHHOLDING_REGIMES,
+    default: 'MEDICAL_CENTER',
+    description: 'MEDICAL_CENTER applies Art. 199 late-remittance penalty estimates; MEDICAL_CONTRACT_ART163 applies flat 10% Art. 163 medical contract withholding without Art. 199 penalty',
+  })
+  @IsOptional()
+  @IsIn(DOCTOR_WITHHOLDING_REGIMES, { message: 'رژیم محاسبه نامعتبر است.' })
+  regime?: DoctorWithholdingRegime;
 }
