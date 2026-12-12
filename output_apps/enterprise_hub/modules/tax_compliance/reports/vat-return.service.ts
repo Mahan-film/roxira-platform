@@ -1,9 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { fromMinor } from '../../accounting/money';
 import { AccountType } from '../../accounting/enums/accounting.enum';
 import { VAT_ACCOUNT, VAT_RECEIVABLE_ACCOUNT } from '../../invoicing/constants/suite-events.constants';
 import { jalaliQuarterRange } from '../utils/jalali-quarter.util';
 import { tehranDay } from './jalali-format.util';
+import {
+  ManualPurchaseDecreaseInput,
+  validateManualPurchaseDecreaseAdjustment,
+} from './r45-purchase-adjustment';
 import { SeasonalReportService } from './seasonal-report.service';
 import { VatLedgerAccount, VatReturnRepository } from './vat-return.repository';
 
@@ -27,6 +31,13 @@ export interface VatReturn {
   creditCarriedForward: Amount;
   /** Returns netted into output/input VAT; correctives are counted but not modelled. */
   adjustments: { returnCount: number; correctiveCount: number };
+  /** R45: manual purchase-decrease adjustment (pre-cutover off-system only). */
+  manualPurchaseDecrease: {
+    applied: boolean;
+    kind: 'pre_cutover_off_system' | null;
+    base: Amount;
+    vat: Amount;
+  };
   ledger: {
     outputAccount: string | null;
     inputAccount: string | null;
@@ -45,6 +56,7 @@ export const VAT_RETURN_NOTES: readonly string[] = [
   'انتقال اعتبار مالیاتی به فصل بعد (به‌جای استرداد) مطابق منبع قانونی تأییدشده نیست و unclear است؛ فقط درون یک سال شمسی محاسبه می‌شود.',
   'مالیات ورودی قابل کسر مشروط به تطبیق کارپوشه است که هنوز انجام نمی‌شود (VAT-02).',
   'برگشت از فروش و برگشت از خرید از مالیات فروش/ورودی کسر می‌شوند؛ صورتحساب‌های اصلاحی (فقط تفاوت با نسخهٔ قبل در دفتر ثبت می‌شود) و ابطال‌هایی که در فصل دیگری ثبت شده‌اند مدل نشده‌اند.',
+  'مطابق قانون R45، کاهش اعتبار مالیاتی صورتحساب‌های الکترونیکی در ردیف تعدیل دستی کاهش خرید ممنوع است و این ردیف فقط به تعدیل‌های پیش از استقرار و خارج از سامانه محدود می‌شود.',
   'تطبیق با دفتر کل: حساب بدهی «مالیات بر ارزش افزوده» و حساب دارایی «اعتبار مالیاتی» با همان قاعدهٔ ثبت صورتحساب انتخاب می‌شوند؛ اختلاف غیرصفر یعنی سندی ثبت‌نشده، سند دستی، اصلاحی یا ابطال فصل دیگر روی این حساب‌ها وجود دارد.',
 ];
 
@@ -85,7 +97,13 @@ export class VatReturnService {
     };
   }
 
-  async vatReturn(tenantId: string, year: number, quarter: number): Promise<VatReturn> {
+  async vatReturn(
+    tenantId: string,
+    year: number,
+    quarter: number,
+    manualPurchaseDecrease?: ManualPurchaseDecreaseInput,
+  ): Promise<VatReturn> {
+    const manualAdj = validateManualPurchaseDecreaseAdjustment(manualPurchaseDecrease);
     const range = jalaliQuarterRange(year, quarter);
 
     // Credit carried inside the year: each season starts with the previous season's credit.
@@ -94,6 +112,17 @@ export class VatReturnService {
     let current = await this.season(tenantId, year, 1);
     for (let q = 1; q <= quarter; q++) {
       if (q > 1) current = await this.season(tenantId, year, q);
+      // Single-quarter return: adjust only the target quarter right before computing net/owed.
+      if (q === quarter && manualAdj.applied) {
+        if (manualAdj.baseMinor > current.purchaseBase || manualAdj.vatMinor > current.purchaseVat) {
+          throw new BadRequestException('مبلغ تعدیل دستی کاهش خرید نمی‌تواند از جمع خرید فصل بیشتر باشد.');
+        }
+        current = {
+          ...current,
+          purchaseBase: current.purchaseBase - manualAdj.baseMinor,
+          purchaseVat: current.purchaseVat - manualAdj.vatMinor,
+        };
+      }
       carriedIn = credit;
       const owed = current.sales.vatMinor - current.purchaseVat - carriedIn;
       credit = owed < 0n ? -owed : 0n;
@@ -131,6 +160,12 @@ export class VatReturnService {
       },
       levies: { amount: 0, status: 'unclear' },
       adjustments: { returnCount: current.returnCount, correctiveCount: current.correctiveCount },
+      manualPurchaseDecrease: {
+        applied: manualAdj.applied,
+        kind: manualAdj.kind,
+        base: fromMinor(manualAdj.baseMinor),
+        vat: fromMinor(manualAdj.vatMinor),
+      },
       netVat: fromMinor(net),
       carriedCreditIn: fromMinor(carriedIn),
       payable: fromMinor(owed > 0n ? owed : 0n),

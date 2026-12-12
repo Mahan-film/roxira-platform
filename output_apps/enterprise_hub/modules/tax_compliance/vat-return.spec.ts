@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { AccountResponseDto } from '../accounting/dto/account-response.dto';
 import { AccountType } from '../accounting/enums/accounting.enum';
 import { parseMinor } from '../accounting/money';
@@ -10,6 +11,7 @@ import { InvoiceStatus } from '../invoicing/enums/invoice-status.enum';
 import { InvoicePostingService } from '../invoicing/services/invoice-posting.service';
 import { fakePostingRules } from '../invoicing/__fixtures__/fake-posting-rules';
 import { buildVoucher } from '../invoice_capture/domain/voucher';
+import { VatReturnQueryDto } from './dto/query-seasonal-report.dto';
 import { vatReturnTable } from './reports/vat-return-export';
 import { SeasonalReportRepository } from './reports/seasonal-report.repository';
 import { SeasonalReportService } from './reports/seasonal-report.service';
@@ -245,5 +247,119 @@ describe('VAT return draft (RET-01)', () => {
     expect(pickVatAccount(accounts, VAT_ACCOUNT)).toBe('2020');
     expect(pickVatAccount([], VAT_RECEIVABLE_ACCOUNT)).toBeNull();
     expect(pickVatAccount([{ code: '1401', name: 'x', accountType: AccountType.ASSET }], VAT_RECEIVABLE_ACCOUNT)).toBe('1401');
+  });
+
+  it('R45: rejects manual purchase-decrease adjustments for e-invoices or post-cutover documents', async () => {
+    const svc = await build();
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'einvoice',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        hasTaxId: true,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'post_cutover',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-03-21',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('R45: allows pre-cutover off-system manual purchase-decrease adjustment and reflects it in export table', async () => {
+    const svc = await build();
+    const report = await svc.vatReturn(TENANT, 1405, 1, {
+      baseAmount: '100',
+      vatAmount: '10',
+      kind: 'pre_cutover_off_system',
+      hasTaxId: false,
+      documentDate: '2026-03-20',
+      cutoverDate: '2026-03-21',
+    });
+    expect(report.manualPurchaseDecrease).toEqual({
+      applied: true,
+      kind: 'pre_cutover_off_system',
+      base: 100,
+      vat: 10,
+    });
+    expect(report.input.vat).toBe(460);
+    const table = vatReturnTable(report);
+    const r45Row = table.rows.find((r) => String(r.cells[0]).includes('R45'));
+    expect(r45Row?.cells[1]).toBe(-10_000n);
+    expect(r45Row?.cells[2]).toBe(-1_000n);
+  });
+
+  it('VatReturnQueryDto parses "false"/"true"/omitted cleanly and rejects invalid boolean through ValidationPipe', async () => {
+    const pipe = new ValidationPipe({ transform: true, whitelist: true });
+    const dtoFalse = (await pipe.transform(
+      {
+        year: '1405',
+        quarter: '1',
+        manualPurchaseDecreaseBase: '100',
+        manualPurchaseDecreaseVat: '10',
+        manualPurchaseDecreaseKind: 'pre_cutover_off_system',
+        manualPurchaseDecreaseHasTaxId: 'false',
+      },
+      { type: 'query', metatype: VatReturnQueryDto },
+    )) as VatReturnQueryDto;
+    expect(dtoFalse.manualPurchaseDecreaseHasTaxId).toBe(false);
+
+    const dtoTrue = (await pipe.transform(
+      { year: '1405', quarter: '1', manualPurchaseDecreaseHasTaxId: 'true' },
+      { type: 'query', metatype: VatReturnQueryDto },
+    )) as VatReturnQueryDto;
+    expect(dtoTrue.manualPurchaseDecreaseHasTaxId).toBe(true);
+
+    const dtoOmitted = (await pipe.transform(
+      { year: '1405', quarter: '1' },
+      { type: 'query', metatype: VatReturnQueryDto },
+    )) as VatReturnQueryDto;
+    expect(dtoOmitted.manualPurchaseDecreaseHasTaxId).toBeUndefined();
+
+    await expect(
+      pipe.transform(
+        { year: '1405', quarter: '1', manualPurchaseDecreaseHasTaxId: 'invalid' },
+        { type: 'query', metatype: VatReturnQueryDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const svc = await build();
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-02-30',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
   });
 });
