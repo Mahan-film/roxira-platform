@@ -32,6 +32,11 @@ import { listWarehouses } from "@/lib/api/inventory-client";
 import { getMyTenant } from "@/lib/api/tenants-client";
 import { formatMoneyRial } from "@/lib/fa-format";
 import {
+  formatPackCapabilitySummary,
+  resolveCountryPackCapabilities,
+} from "@/lib/country-pack-capabilities";
+import type { TenantMe } from "@/types/tenants";
+import {
   bigintToSafeJsonNumber,
   computePosCartTotals,
   normaliseNumericInput,
@@ -133,6 +138,8 @@ export default function PosCounterPage() {
     tenantId: "",
     rate: null,
   });
+  const [tenantMeta, setTenantMeta] = useState<TenantMe | null>(null);
+  const packCaps = resolveCountryPackCapabilities(tenantMeta);
   const vatRate =
     vatRateState.tenantId === tenantId && vatRateState.rate !== null
       ? vatRateState.rate
@@ -236,6 +243,9 @@ export default function PosCounterPage() {
       .catch(() => undefined);
 
     getMyTenant(controller.signal)
+      .then((t) => {
+        if (!controller.signal.aborted) setTenantMeta(t);
+      })
       .catch(() => undefined);
 
     void getQueuedSales(tenantId).then((items) => {
@@ -473,12 +483,18 @@ export default function PosCounterPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" dir={packCaps.direction}>
       <PageHeader
         title="پایانه فروشگاهی و صندوق (POS)"
         description="فروش سریع پشت صندوق با قابلیت کارکرد کامل در زمان قطع اینترنت، ثبت در صف محلی و همگام‌سازی خودکار"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              data-testid="pos-pack-capabilities"
+              className="rounded-full border border-border bg-muted/60 px-3 py-1 text-xs font-medium text-foreground"
+            >
+              {formatPackCapabilitySummary(packCaps)}
+            </div>
             <div
               className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
                 isOnline
