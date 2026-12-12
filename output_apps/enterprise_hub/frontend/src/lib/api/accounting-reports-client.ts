@@ -1,6 +1,7 @@
 import { apiDownloadWithParams, apiRequest } from "@/lib/api/http-client";
 import { ACCOUNTING_RESOURCE_PATH, API_PROXY_BASE_PATH } from "@/lib/api/config";
 import type {
+  AccountingAgeingReport,
   BalanceSheetReport,
   CashFlowReport,
   ChartTemplate,
@@ -64,6 +65,16 @@ export const getPartyStatement = (
   query: ReportQuery & { partyCode: string; side?: PartyStatementSide; accountCode?: string },
   signal?: AbortSignal,
 ) => report<PartyStatementReport>("party-statement", { ...query }, signal);
+export const getAgeingReport = (
+  query: {
+    side?: PartyStatementSide;
+    to?: string;
+    accountCode?: string;
+    partyCode?: string;
+    edges?: string;
+  },
+  signal?: AbortSignal,
+) => report<AccountingAgeingReport>("ageing", { ...query }, signal);
 export const getBalanceSheet = (query: ReportQuery, signal?: AbortSignal) =>
   report<BalanceSheetReport>("balance-sheet", params(query), signal);
 export const getIncomeStatement = (query: ReportQuery, signal?: AbortSignal) =>

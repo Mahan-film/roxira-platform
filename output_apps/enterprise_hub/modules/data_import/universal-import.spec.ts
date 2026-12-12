@@ -378,3 +378,14 @@ describe('header signature', () => {
     expect(headerSignature(['کد', 'نام'])).toBe(headerSignature(['نام', 'كد']));
   });
 });
+
+describe('AccountingJournalLinesRegistry.duplicateKeys', () => {
+  it('keeps unnumbered debit/credit lines of the same voucher distinct and deduplicates numbered lines', () => {
+    const reg = new AccountingJournalLinesRegistry({} as never);
+    expect(reg.duplicateKeys({ rowNumber: 2, values: { voucherNo: 'JV-1' } })).toEqual([]);
+    expect(reg.duplicateKeys({ rowNumber: 3, values: { voucherNo: 'JV-1', lineNo: '' } })).toEqual([]);
+    expect(reg.duplicateKeys({ rowNumber: 4, values: { voucherNo: 'JV-1', lineNo: 1 } })).toEqual([
+      'voucher:JV-1:1',
+    ]);
+  });
+});

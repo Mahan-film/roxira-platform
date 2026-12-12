@@ -66,6 +66,7 @@ export default function VouchersPage() {
 
   return (
     <EnterpriseRouteGuard>
+      <div data-testid="vouchers-page">
       <PageHeader
         title="اسناد حسابداری"
         description="دفتر روزنامه، ثبت، ویرایش و تأیید اسناد حسابداری"
@@ -74,6 +75,7 @@ export default function VouchersPage() {
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
+              data-testid="new-voucher-btn"
               onClick={() => {
                 setEditingEntry(null);
                 setShowVoucher((v) => !v);
@@ -86,6 +88,7 @@ export default function VouchersPage() {
             <Button
               variant={viewMode === "review" ? "default" : "outline"}
               size="sm"
+              data-testid="voucher-review-toggle"
               onClick={() => setViewMode((m) => (m === "review" ? "vouchers" : "review"))}
               className="gap-1.5"
             >
@@ -196,6 +199,7 @@ export default function VouchersPage() {
           )}
         </>
       )}
+      </div>
     </EnterpriseRouteGuard>
   );
 }

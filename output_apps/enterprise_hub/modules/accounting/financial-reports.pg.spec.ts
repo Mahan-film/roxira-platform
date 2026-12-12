@@ -244,11 +244,14 @@ describePg('Financial reports on PostgreSQL', () => {
     expect(moneyJson({ amount: rial('12.50'), count: 3 })).toEqual({ amount: 12.5, count: 3 });
   });
 
-  it('exports each report as XLSX and PDF', async () => {
+  it('exports each report as XLSX and PDF with exact minor-unit values', async () => {
     const out = process.env.ROXIRA_REPORT_OUT;
     const cases = [
-      ['trial-balance', { columns: 10 }],
+      ['trial-balance', { columns: 2 }],
       ['trial-balance', { columns: 4 }],
+      ['trial-balance', { columns: 6 }],
+      ['trial-balance', { columns: 8 }],
+      ['trial-balance', { columns: 10 }],
       ['subsidiary', { accountCode: '1020' }],
       ['ledger', { accountCode: '1012' }],
       ['balance-sheet', {}],
@@ -268,10 +271,21 @@ describePg('Financial reports on PostgreSQL', () => {
         fs.writeFileSync(path.join(out, `${name}.xlsx`), xlsx.body);
       }
     }
-    const workbook = unzipSync((await exporter.export(COMPANY, 'balance-sheet', { fiscalYearId: yearId })).body);
-    const sheet = strFromU8(workbook['xl/worksheets/sheet1.xml']);
-    expect(sheet).toContain('rightToLeft="1"');
-    expect(sheet).toContain('<v>2710000.25</v>');
+    for (const columns of [2, 4, 6, 8] as const) {
+      const tbXlsx = unzipSync((await exporter.export(COMPANY, 'trial-balance', { fiscalYearId: yearId, columns })).body);
+      const tbSheet = strFromU8(tbXlsx['xl/worksheets/sheet1.xml']);
+      expect(tbSheet).toContain('<v>899999.75</v>');
+    }
+    const bsWorkbook = unzipSync((await exporter.export(COMPANY, 'balance-sheet', { fiscalYearId: yearId })).body);
+    const bsSheet = strFromU8(bsWorkbook['xl/worksheets/sheet1.xml']);
+    expect(bsSheet).toContain('rightToLeft="1"');
+    expect(bsSheet).toContain('<v>2710000.25</v>');
+
+    const isWorkbook = unzipSync((await exporter.export(COMPANY, 'income-statement', { fiscalYearId: yearId })).body);
+    expect(strFromU8(isWorkbook['xl/worksheets/sheet1.xml'])).toContain('<v>470000.25</v>');
+
+    const cfWorkbook = unzipSync((await exporter.export(COMPANY, 'cash-flow', { fiscalYearId: yearId })).body);
+    expect(strFromU8(cfWorkbook['xl/worksheets/sheet1.xml'])).toContain('<v>1899999.75</v>');
   }, 60000);
 
   it('prints the legal journal and general ledger books, page-numbered and balanced (#249)', async () => {

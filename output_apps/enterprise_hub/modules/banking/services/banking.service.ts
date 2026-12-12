@@ -3,15 +3,18 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { AccountResponseDto } from '../../accounting/dto/account-response.dto';
+import { JournalEntryLineEntity } from '../../accounting/entities/journal-entry-line.entity';
+import { toMinor } from '../../accounting/money';
 import {
   AccountingService,
   LedgerLineView,
 } from '../../accounting/services/accounting.service';
 import { Currency } from '../../currency/enums/currency.enum';
+import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import {
   DEFAULT_MATCH_WINDOW_DAYS,
   MATCH_AMOUNT_TOLERANCE,
@@ -72,6 +75,38 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+export async function resolvePostedBankLineId(
+  accounting: Pick<AccountingService, 'findOneJournalEntry' | 'listLedgerLines'>,
+  tenantId: string,
+  entryId: number,
+  ledgerAccountId: number,
+  manager?: EntityManager,
+): Promise<number | null> {
+  if (manager && typeof (manager as Partial<EntityManager>).getRepository === 'function') {
+    const row = await manager
+      .getRepository(JournalEntryLineEntity)
+      .findOne({ where: { tenantId, journalEntryId: entryId, accountId: ledgerAccountId } });
+    if (row) {
+      return row.id;
+    }
+  }
+  if (typeof (accounting as Partial<AccountingService>).findOneJournalEntry === 'function') {
+    const entry = await accounting.findOneJournalEntry(tenantId, entryId);
+    const match = entry.lines.find((item) => item.accountId === ledgerAccountId);
+    if (match) {
+      return match.id;
+    }
+  }
+  if (typeof (accounting as Partial<AccountingService>).listLedgerLines === 'function') {
+    const ledgerLines = await accounting.listLedgerLines(tenantId, ledgerAccountId, {});
+    const match = ledgerLines.find((item) => item.journalEntryId === entryId);
+    if (match) {
+      return match.id;
+    }
+  }
+  return null;
+}
+
 /**
  * سرویس حساب‌های بانکی و مغایرت‌گیری بانکی (Bank reconciliation).
  *
@@ -88,6 +123,7 @@ export class BankingService {
   constructor(
     private readonly bankingRepository: BankingRepository,
     private readonly accountingService: AccountingService,
+    @Optional() private readonly postingRules?: PostingRulesService,
   ) {}
 
   // ------------------------------------------------------------------ accounts
@@ -361,6 +397,9 @@ export class BankingService {
   ): Promise<StatementLineResponseDto> {
     const line = await this.requireLine(tenantId, statementLineId);
     if (line.matchedJournalLineId !== null) {
+      if (line.matchMethod === MatchMethod.CREATED && line.createdJournalEntryId !== null) {
+        return this.toLineDto(line);
+      }
       throw new ConflictException('این سطر بانک قبلاً تطبیق خورده است.');
     }
     const account = await this.requireAccount(tenantId, line.bankAccountId);
@@ -381,47 +420,87 @@ export class BankingService {
       throw new BadRequestException('مبلغ سطر بانک برای ساخت سند معتبر نیست.');
     }
     const isDeposit = deposit > 0;
+    const docType = isDeposit ? 'bank.receipt' : 'bank.payment';
     const description = (
       dto.description ?? line.description ?? 'سطر صورتحساب بانک'
     ).slice(0, 255);
+    const fullDescription = line.reference
+      ? `${description} (پیگیری ${line.reference})`
+      : description;
+    const sourceId = dto.idempotencyKey ?? `statement-line:${line.id}`;
+    const entryNumber = dto.idempotencyKey
+      ? `BNK-${line.id}-${dto.idempotencyKey.slice(0, 12)}`
+      : `BNK-${line.id}`;
 
     // Journal entry + match commit together or not at all (no orphan entry on failure).
     await this.bankingRepository.runInTransaction(async (manager) => {
-      const entry = await this.accountingService.createJournalEntry(
-        tenantId,
-        {
-          entryNumber: `BNK-${line.id}-${randomUUID().slice(0, 8)}`,
-          date: line.txnDate,
-          description: line.reference
-            ? `${description} (پیگیری ${line.reference})`
-            : description,
-          lines: [
-            {
-              accountCode: ledger.code,
-              debit: isDeposit ? amount : 0,
-              credit: isDeposit ? 0 : amount,
-              description,
+      let entryId: number;
+      let bankLineId: number | null = null;
+
+      if (this.postingRules) {
+        const posted = await this.postingRules.post(
+          tenantId,
+          {
+            docType,
+            sourceType: 'bank_entry',
+            sourceId,
+            date: String(line.txnDate).slice(0, 10),
+            entryNumber,
+            description: fullDescription,
+            amounts: { amount: toMinor(amount) },
+            overrides: {
+              bank: ledger.code,
+              counter: dto.counterAccountCode,
             },
-            {
-              accountCode: dto.counterAccountCode,
-              debit: isDeposit ? 0 : amount,
-              credit: isDeposit ? amount : 0,
-              description,
-            },
-          ],
-        },
-        manager,
-      );
-      const bankLine = entry.lines.find((item) => item.accountId === ledger.id);
-      if (!bankLine) {
+            ...(dto.partyCode ? { partyCode: dto.partyCode } : {}),
+          },
+          manager,
+        );
+        entryId = posted.entryId;
+        bankLineId = await resolvePostedBankLineId(
+          this.accountingService,
+          tenantId,
+          entryId,
+          ledger.id,
+          manager,
+        );
+      } else {
+        const entry = await this.accountingService.createJournalEntry(
+          tenantId,
+          {
+            entryNumber,
+            date: line.txnDate,
+            description: fullDescription,
+            lines: [
+              {
+                accountCode: ledger.code,
+                debit: isDeposit ? amount : 0,
+                credit: isDeposit ? 0 : amount,
+                description,
+              },
+              {
+                accountCode: dto.counterAccountCode,
+                debit: isDeposit ? 0 : amount,
+                credit: isDeposit ? amount : 0,
+                description,
+              },
+            ],
+          },
+          manager,
+        );
+        entryId = entry.id;
+        bankLineId = entry.lines.find((item) => item.accountId === ledger.id)?.id ?? null;
+      }
+
+      if (!bankLineId) {
         throw new BadRequestException('سطر بانک در سند ساخته‌شده یافت نشد.');
       }
       await this.applyMatch(
         tenantId,
         line.id,
-        bankLine.id,
+        bankLineId,
         MatchMethod.CREATED,
-        entry.id,
+        entryId,
         manager,
       );
     }, tenantId);

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { Label } from "@/components/ui/label";
 import { buildInvoiceFromDeliveryUrl } from "@/lib/sales-cycle-ui";
@@ -11,12 +12,14 @@ interface DeliveryDetailDrawerProps {
   delivery: SalesDelivery | null;
   open: boolean;
   onClose: () => void;
+  onDirectInvoice?: (delivery: SalesDelivery) => void;
 }
 
 export function DeliveryDetailDrawer({
   delivery,
   open,
   onClose,
+  onDirectInvoice,
 }: DeliveryDetailDrawerProps) {
   if (!delivery) return null;
 
@@ -73,6 +76,20 @@ export function DeliveryDetailDrawer({
 
         {/* Actions */}
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {onDirectInvoice && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="create-invoice-from-delivery-direct-btn"
+              onClick={() => {
+                onClose();
+                onDirectInvoice(delivery);
+              }}
+            >
+              صدور مستقیم از حواله
+            </Button>
+          )}
           <Link
             href={buildInvoiceFromDeliveryUrl(delivery)}
             data-testid="create-invoice-from-delivery-btn"
@@ -86,7 +103,7 @@ export function DeliveryDetailDrawer({
         <div className="flex flex-col gap-2">
           <Label className="text-sm font-semibold">اقلام تحویل داده‌شده</Label>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-right text-xs">
+            <table className="w-full text-start text-xs">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr className="border-b border-border">
                   <th className="px-3 py-2 text-center">ردیف</th>

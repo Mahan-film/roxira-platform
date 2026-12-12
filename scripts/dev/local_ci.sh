@@ -3,16 +3,19 @@
 # are not needed. Never runs pytest over src/ outside the quarantine in src/ci_quarantine.py
 # (src/conftest.py applies it; the pytest command below is exactly what CI runs).
 #
-# Usage: scripts/dev/local_ci.sh [--base <git-ref>]   (default base: origin/main)
+# Usage: scripts/dev/local_ci.sh [--base <git-ref>] [--affected]   (default base: origin/main)
 # Env:   LOCAL_CI_SKIP_PYTEST=1 to skip the unit-test step.
+#        LOCAL_CI_AFFECTED=1 (or --affected) for fast <90s pre-push checks on changed files only.
 #        LOCAL_CI_REMOTE=<ssh host> to run on the CI box (scripts/dev/local_ci_remote.sh).
 set -euo pipefail
 
 BASE_REF="origin/main"
+AFFECTED="${LOCAL_CI_AFFECTED:-0}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) BASE_REF="${2:?--base needs a ref}"; shift 2 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    --affected) AFFECTED=1; shift ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -157,11 +160,19 @@ step_provider_keys() {
   echo "no provider-style API keys in tracked files"
 }
 
-# frontend: lint is non-blocking like CI; build is blocking.
+# frontend: lint is non-blocking like CI; build is blocking (in --affected mode, lint changed files + tsc).
 step_frontend() {
   (
     cd output_apps/enterprise_hub/frontend
-    npm ci
+    [ -d node_modules ] || npm ci
+    if [ "$AFFECTED" = "1" ] && ! changed_matches '^output_apps/enterprise_hub/frontend/(package(-lock)?\.json|next\.config\.)'; then
+      mapfile -t fe_files < <(printf '%s\n' "$CHANGED" | sed -n 's|^output_apps/enterprise_hub/frontend/||p' | grep -E '\.(ts|tsx)$' || true)
+      if [ "${#fe_files[@]}" -gt 0 ]; then
+        npx eslint "${fe_files[@]}" || echo "ESLint reported errors (non-blocking, as in CI)"
+      fi
+      npx tsc --noEmit
+      return 0
+    fi
     npm run lint:oxlint || echo "oxlint reported findings (non-blocking, as in CI)"
     npm run lint || echo "ESLint reported errors (non-blocking, as in CI)"
     npm run typecheck:ts7 || echo "TypeScript 7 type-check reported errors (report-only, as in CI)"
@@ -170,7 +181,11 @@ step_frontend() {
 }
 
 if have ruff; then
-  run_step "ruff (report-only)" step_ruff
+  if [ "$AFFECTED" != "1" ]; then
+    run_step "ruff (report-only)" step_ruff
+  else
+    skip_step "ruff (report-only)" "skipped in --affected mode"
+  fi
   run_step "undefined names" step_undefined_names
 else
   skip_step "ruff" "not installed: pip install 'ruff>=0.16.2,<0.17'"
@@ -187,7 +202,11 @@ run_step "agent guards (added lines)" python3 scripts/ci/check_agent_guards.py -
 step_route_audit() {
   python3 scripts/ci/audit_frontend_routes.py --report-only
 }
-run_step "frontend route & orphan-page audit (report-only)" step_route_audit
+if [ "$AFFECTED" != "1" ]; then
+  run_step "frontend route & orphan-page audit (report-only)" step_route_audit
+else
+  skip_step "frontend route & orphan-page audit (report-only)" "skipped in --affected mode"
+fi
 
 # reviewer family: REPORT-ONLY for now (prints the finding, never fails the run).
 step_reviewer_family() {
@@ -233,7 +252,15 @@ fi
 step_backend() {
   (
     cd output_apps/enterprise_hub
-    npm ci --no-audit --no-fund
+    [ -d node_modules ] || npm ci --no-audit --no-fund
+    if [ "$AFFECTED" = "1" ]; then
+      npx tsc --noEmit
+      mapfile -t be_files < <(printf '%s\n' "$CHANGED" | sed -n 's|^output_apps/enterprise_hub/||p' | grep -v '^frontend/' | grep -E '\.ts$' || true)
+      if [ "${#be_files[@]}" -gt 0 ]; then
+        npx jest --findRelatedTests "${be_files[@]}" --passWithNoTests --runInBand
+      fi
+      return 0
+    fi
     npm run lint:oxlint || echo "oxlint reported findings (non-blocking, as in CI)"
     npx tsc --noEmit
     npm run typecheck:ts7 || echo "TypeScript 7 type-check reported errors (report-only, as in CI)"

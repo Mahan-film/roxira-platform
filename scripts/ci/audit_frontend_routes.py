@@ -145,6 +145,7 @@ class FrontendCorpus:
     def __init__(self, src_dir: Path):
         self.src_dir = src_dir
         self.path_to_files: Dict[str, Set[Path]] = {}
+        self.template_patterns: List[Tuple[re.Pattern, Path]] = []
         self.files_by_domain: Dict[str, List[str]] = {}
         self.combined_text: str = ""
         self.combined_text_lower: str = ""
@@ -153,6 +154,7 @@ class FrontendCorpus:
     def _load(self) -> None:
         texts: List[str] = []
         str_pattern = re.compile(r'["\'`](/[a-zA-Z0-9_\-\/\[\]]+)["\'`]')
+        tpl_pattern = re.compile(r'`(/[a-zA-Z0-9_\-\/\$\{\}\.\[\]]+)`')
 
         for p in self.src_dir.rglob("*"):
             if p.suffix in (".ts", ".tsx", ".js", ".jsx") and not p.name.endswith(".d.ts"):
@@ -162,11 +164,24 @@ class FrontendCorpus:
                     for m in str_pattern.finditer(content):
                         path_str = m.group(1).rstrip("/")
                         self.path_to_files.setdefault(path_str, set()).add(p)
+                    for m in tpl_pattern.finditer(content):
+                        raw_tpl = m.group(1).split("?")[0].split("#")[0].rstrip("/")
+                        if "${" not in raw_tpl:
+                            continue
+                        parts = re.split(r"\$\{[^}]+\}", raw_tpl)
+                        regex_str = "^" + "[^/]+".join(re.escape(part) for part in parts) + "$"
+                        self.template_patterns.append((re.compile(regex_str), p))
                 except Exception:
                     pass
 
         self.combined_text = "\n".join(texts)
         self.combined_text_lower = self.combined_text.lower()
+
+    def dynamic_referencing_files(self, route: str) -> Set[Path]:
+        if "[" not in route:
+            return set()
+        concrete = re.sub(r"\[[^\]]+\]", "sample", route)
+        return {p for pat, p in self.template_patterns if pat.match(concrete)}
 
     def route_is_called(self, route: RouteInfo) -> bool:
         clean_url = route.url.lstrip("/")
@@ -207,6 +222,17 @@ def audit_routes(routes: List[RouteInfo], corpus: FrontendCorpus) -> None:
             r.status = "UNCALLED"
 
 
+def is_redirect_shim(page_path: Path) -> bool:
+    try:
+        content = page_path.read_text(encoding="utf-8")
+    except Exception:
+        return False
+    lines = [ln for ln in content.splitlines() if ln.strip()]
+    if len(lines) > 35:
+        return False
+    return bool(re.search(r'\b(?:router\.replace|redirect)\(\s*["\']/app/', content))
+
+
 def audit_pages(src_dir: Path, app_dir: Path, corpus: FrontendCorpus) -> List[PageInfo]:
     if not app_dir.is_dir():
         return []
@@ -230,13 +256,9 @@ def audit_pages(src_dir: Path, app_dir: Path, corpus: FrontendCorpus) -> List[Pa
         category = "app" if is_app else "public"
         in_nav = route in nav_links
 
-        base_route = re.sub(r"/\[[^\]]+\]", "", route)
-        if not base_route:
-            base_route = "/"
-
         # External referencing files (excluding page file itself)
         external_files = (
-            corpus.path_to_files.get(route, set()) | corpus.path_to_files.get(base_route, set())
+            corpus.path_to_files.get(route, set()) | corpus.dynamic_referencing_files(route)
         ) - {page_path}
 
         ref_count = len(external_files)
@@ -244,7 +266,7 @@ def audit_pages(src_dir: Path, app_dir: Path, corpus: FrontendCorpus) -> List[Pa
             ref_count += 1
 
         is_public_entry = any(p.search(route) for p in PUBLIC_ENTRYPOINT_PATTERNS)
-        is_orphan = (ref_count == 0) and not in_nav and not is_public_entry
+        is_orphan = (ref_count == 0) and not in_nav and not is_public_entry and not is_redirect_shim(page_path)
 
         results.append(
             PageInfo(

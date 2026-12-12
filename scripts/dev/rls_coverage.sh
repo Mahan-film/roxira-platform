@@ -42,15 +42,19 @@ with t as (
     exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id'
             and a.attnum > 0 and not a.attisdropped) as has_tenant,
     exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname
-            and (coalesce(p.qual, '') like '%app.tenant_id%' or coalesce(p.with_check, '') like '%app.tenant_id%')) as has_policy
+            and (coalesce(p.qual, '') like '%app.tenant_id%' or coalesce(p.with_check, '') like '%app.tenant_id%')) as has_policy,
+    exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname
+            and ((coalesce(p.qual, '') like '%app.tenant_id%' and lower(p.qual) not like '%nullif%')
+              or (coalesce(p.with_check, '') like '%app.tenant_id%' and lower(p.with_check) not like '%nullif%'))) as unsafe_empty_tenant
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
 )
 select 'FAIL ' || relname, 'tenant_id table lacks ' ||
   concat_ws(', ', case when not rls then 'ENABLE ROW LEVEL SECURITY' end,
                   case when not frc then 'FORCE ROW LEVEL SECURITY' end,
-                  case when not has_policy then 'a policy referencing app.tenant_id' end)
-from t where has_tenant and not (rls and frc and has_policy)
+                  case when not has_policy then 'a policy referencing app.tenant_id' end,
+                  case when unsafe_empty_tenant then 'empty-string-safe nullif(app.tenant_id)' end)
+from t where has_tenant and (not (rls and frc and has_policy) or unsafe_empty_tenant)
   and not exists (select 1 from rls_allow a where a.t = relname)
 union all
 select 'FAIL ' || relname, 'no tenant_id column and not in scripts/dev/rls_allowlist.txt'

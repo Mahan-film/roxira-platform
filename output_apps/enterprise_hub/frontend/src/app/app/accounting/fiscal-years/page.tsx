@@ -21,7 +21,9 @@ import {
   listFiscalYears,
   reopenFiscalYear,
 } from "@/lib/api/accounting-reports-client";
+import { ApiClientError } from "@/lib/api/http-client";
 import { formatJalaliDate } from "@/lib/fa-format";
+import { formatFiscalCloseError } from "@/lib/fiscal-close";
 import type { ChartTemplate, FiscalYear } from "@/types/accounting-reports";
 
 const EMPTY_YEAR = { name: "", startDate: "", endDate: "" };
@@ -41,6 +43,7 @@ function YearFields({
         <Label htmlFor={`${idPrefix}-name`}>نام سال</Label>
         <Input
           id={`${idPrefix}-name`}
+          data-testid={`${idPrefix}-name-input`}
           className="w-28"
           value={value.name}
           onChange={(event) => onChange({ ...value, name: event.target.value })}
@@ -107,7 +110,11 @@ export default function FiscalYearsPage() {
       await reload();
       setNotice(message);
     } catch (err) {
-      setError(loadErrorMessage(err));
+      if (err instanceof ApiClientError) {
+        setError(formatFiscalCloseError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(loadErrorMessage(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -117,15 +124,20 @@ export default function FiscalYearsPage() {
 
   return (
     <EnterpriseRouteGuard>
+      <div className="flex flex-col gap-6" data-testid="fiscal-years-page">
       <PageHeader
         title="سال مالی و سرفصل"
         description="قالب سرفصل استاندارد، تعریف سال مالی و بستن حساب‌ها"
         icon={<CalendarRange className="size-6 text-indigo-500" />}
       />
       <ErrorNotice title="انجام نشد" message={error} />
-      {notice && <p role="status" className="text-sm text-emerald-600">{notice}</p>}
+      {notice && (
+        <p role="status" data-testid="fiscal-years-notice" className="text-sm text-emerald-600">
+          {notice}
+        </p>
+      )}
 
-      <Card>
+      <Card data-testid="chart-templates-card">
         <CardHeader>
           <CardTitle>قالب سرفصل حساب‌ها</CardTitle>
         </CardHeader>
@@ -140,6 +152,7 @@ export default function FiscalYearsPage() {
                 variant="outline"
                 size="sm"
                 disabled={busy}
+                data-testid={`chart-template-apply-${template.key}`}
                 onClick={() =>
                   run(async () => {
                     const result = await applyChartTemplate(template.key);
@@ -159,9 +172,10 @@ export default function FiscalYearsPage() {
           <CardTitle>سال‌های مالی</CardTitle>
         </CardHeader>
         <CardContent className="grid gap-4">
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-end gap-3" data-testid="fiscal-year-create-form">
             <YearFields idPrefix="year" value={draft} onChange={setDraft} />
             <Button
+              data-testid="fiscal-year-create-btn"
               disabled={busy || !draft.name.trim() || !draft.startDate || !draft.endDate}
               onClick={() =>
                 run(async () => {
@@ -174,7 +188,7 @@ export default function FiscalYearsPage() {
               تعریف سال
             </Button>
           </div>
-          <Table>
+          <Table data-testid="fiscal-years-table">
             <TableHeader>
               <TableRow>
                 <TableHead>سال</TableHead>
@@ -186,16 +200,19 @@ export default function FiscalYearsPage() {
             </TableHeader>
             <TableBody>
               {years.map((year) => (
-                <TableRow key={year.id}>
+                <TableRow key={year.id} data-testid={`fiscal-year-row-${year.id}`}>
                   <TableCell>{year.name}</TableCell>
                   <TableCell>{formatJalaliDate(year.startDate)}</TableCell>
                   <TableCell>{formatJalaliDate(year.endDate)}</TableCell>
                   <TableCell>
-                    <Badge variant={year.status === "OPEN" ? "secondary" : "outline"}>
+                    <Badge
+                      variant={year.status === "OPEN" ? "secondary" : "outline"}
+                      data-testid={`fiscal-year-status-${year.id}`}
+                    >
                       {year.status === "OPEN" ? "باز" : "بسته"}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-left">
+                  <TableCell className="text-end">
                     <Button
                       variant="ghost"
                       size="sm"
@@ -209,7 +226,7 @@ export default function FiscalYearsPage() {
                 </TableRow>
               ))}
               {years.length === 0 && (
-                <TableRow>
+                <TableRow data-testid="fiscal-years-empty">
                   <TableCell colSpan={5} className="text-sm text-muted-foreground">
                     هنوز سال مالی تعریف نشده است.
                   </TableCell>
@@ -265,7 +282,7 @@ export default function FiscalYearsPage() {
       )}
 
       {reopening && (
-        <Card>
+        <Card data-testid="fiscal-reopen-card">
           <CardHeader>
             <CardTitle>بازگشایی سال مالی {reopening.name}</CardTitle>
           </CardHeader>
@@ -273,10 +290,16 @@ export default function FiscalYearsPage() {
             <p className="text-sm text-muted-foreground">اسناد بستن با سند برگشت خنثی می‌شوند و قفل سال برداشته می‌شود.</p>
             <div className="grid max-w-md gap-1">
               <Label htmlFor="reopen-reason">دلیل بازگشایی</Label>
-              <Input id="reopen-reason" value={reason} onChange={(event) => setReason(event.target.value)} />
+              <Input
+                id="reopen-reason"
+                data-testid="fiscal-reopen-reason-input"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+              />
             </div>
             <div className="flex gap-2">
               <Button
+                data-testid="fiscal-reopen-confirm-btn"
                 disabled={busy || reason.trim().length < 3}
                 onClick={() =>
                   run(async () => {
@@ -289,13 +312,19 @@ export default function FiscalYearsPage() {
               >
                 تأیید و بازگشایی
               </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => setReopening(null)}>
+              <Button
+                variant="ghost"
+                data-testid="fiscal-reopen-cancel-btn"
+                disabled={busy}
+                onClick={() => setReopening(null)}
+              >
                 انصراف
               </Button>
             </div>
           </CardContent>
         </Card>
       )}
+      </div>
     </EnterpriseRouteGuard>
   );
 }
