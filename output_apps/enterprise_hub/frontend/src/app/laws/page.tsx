@@ -16,6 +16,16 @@ export const metadata: Metadata = {
   description:
     "فهرست قوانین معتبر جمهوری اسلامی ایران به‌همراه متن کامل مواد قانونی، وضعیت اعتبار و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
   alternates: { canonical: buildLegalUrl("/laws") },
+  openGraph: {
+    title: "فهرست قوانین | قاضی هوشمند",
+    description:
+      "فهرست قوانین معتبر جمهوری اسلامی ایران به‌همراه متن کامل مواد قانونی، وضعیت اعتبار و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
+    url: buildLegalUrl("/laws"),
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
   robots: { index: true, follow: true },
 };
 
