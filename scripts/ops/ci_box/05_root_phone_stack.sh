@@ -162,15 +162,18 @@ T=$(mktemp); from_main healthcheck.sh > "$T"; install -m 755 -o root -g root "$T
 T=$(mktemp); from_main livekit_keys.sh > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/livekit_keys.sh; rm -f "$T"
 T=$(mktemp); from_main check_sip_registration.py > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/check_sip_registration.py; rm -f "$T"
 T=$(mktemp); from_main pjsip_nat_config.py > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/pjsip_nat_config.py; rm -f "$T"
+T=$(mktemp); git -c safe.directory="$REPO" -C "$REPO" show "origin/main:scripts/ops/ci_box/check_phone_costs.py" > "$T"; install -m 755 -o root -g root "$T" /usr/local/lib/phone-stack/check_phone_costs.py; rm -f "$T"
 printf 'COMPOSE=%q\nSTACK=%q\nAGENT_ENV=%q\nAGENT_USER=%q\nPJSIP=%q\n' "$COMPOSE" "$STACK" "$AGENT/.env" "$U" "${PJSIP:-}" > /usr/local/lib/phone-stack/phone-stack.conf
 chmod 644 /usr/local/lib/phone-stack/phone-stack.conf
-# Model registry for the agent (MODELS_YAML in voice-ai-agent.service); the agent copy has no repo tree.
+# Model registry and pricing config for the agent (the agent copy has no repo tree).
 git -c safe.directory="$REPO" -C "$REPO" show origin/main:config/models.yaml > /usr/local/lib/phone-stack/models.yaml
 chown root:root /usr/local/lib/phone-stack/models.yaml; chmod 644 /usr/local/lib/phone-stack/models.yaml
+git -c safe.directory="$REPO" -C "$REPO" show origin/main:config/phone_pricing.json > /usr/local/lib/phone-stack/phone_pricing.json 2>/dev/null || true
+[ -f /usr/local/lib/phone-stack/phone_pricing.json ] && { chown root:root /usr/local/lib/phone-stack/phone_pricing.json; chmod 644 /usr/local/lib/phone-stack/phone_pricing.json; }
 TMP_BIN=$(mktemp)
 cat > "$TMP_BIN" <<'WRAPPER'
 #!/bin/bash
-# phone-stack up|down|status|keys|sip-check|nat-check|nat-tune|logs [lines]  (root-owned; run with sudo)
+# phone-stack up|down|status|costs|keys|sip-check|nat-check|nat-tune|logs [lines]  (root-owned; run with sudo)
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 . /usr/local/lib/phone-stack/phone-stack.conf
@@ -229,12 +232,17 @@ case "${1:-status}" in
       echo "no pjsip.conf configured in phone-stack.conf"
     fi
     ;;
+  costs)
+    PRICING=/usr/local/lib/phone-stack/phone_pricing.json
+    STATE=/srv/data/phone/state/phone_usage_state.json
+    python3 /usr/local/lib/phone-stack/check_phone_costs.py --pricing-file "$PRICING" --state-file "$STATE" "${@:2}"
+    ;;
   logs)
     n=${2:-100}; [[ "$n" =~ ^[0-9]{1,4}$ ]] || n=100
     echo "== containers"; "${DC[@]}" logs --no-color --tail "$n" 2>&1 | scrub
     echo "== units"; journalctl -u voice-ai-tts -u voice-ai-agent -n "$n" -o cat --no-pager 2>&1 | scrub
     ;;
-  *) echo "usage: phone-stack up|down|status|keys|sip-check|nat-check|nat-tune|logs [lines]" >&2; exit 2 ;;
+  *) echo "usage: phone-stack up|down|status|costs|keys|sip-check|nat-check|nat-tune|logs [lines]" >&2; exit 2 ;;
 esac
 WRAPPER
 install -m 0755 -o root -g root "$TMP_BIN" /usr/local/bin/phone-stack
