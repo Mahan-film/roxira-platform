@@ -7,6 +7,7 @@ import { useAccess } from "@/components/app/access-provider";
 import { FinanceAssistantPanel } from "@/components/app/finance-assistant-panel";
 import { FINANCE_ASSISTANT_HREF } from "@/lib/nav-menu";
 import { useAssistantEnabled } from "@/lib/use-assistant-enabled";
+import { cn } from "@/lib/utils";
 
 /**
  * Floating button that opens the finance assistant as a bottom sheet (phone) or a corner panel (desktop).
@@ -34,9 +35,12 @@ export function FinanceAssistantFab({ pathname }: { pathname: string }) {
         <div
           role="dialog"
           aria-label="Finance assistant"
+          aria-hidden={!open}
           data-testid="finance-assistant-drawer"
-          hidden={!open}
-          className="fixed inset-x-0 bottom-0 z-50 flex h-[85dvh] flex-col rounded-t-2xl border border-border bg-background shadow-2xl sm:inset-x-auto sm:bottom-20 sm:end-4 sm:h-[34rem] sm:w-[26rem] sm:rounded-2xl"
+          className={cn(
+            "fixed inset-x-0 bottom-0 z-50 h-[85dvh] flex-col rounded-t-2xl border border-border bg-background shadow-2xl sm:inset-x-auto sm:bottom-20 sm:end-4 sm:h-[34rem] sm:w-[26rem] sm:rounded-2xl",
+            open ? "flex" : "hidden",
+          )}
         >
           <FinanceAssistantPanel variant="drawer" onClose={() => toggle(false)} />
         </div>

@@ -12,8 +12,16 @@ import { useAssistantEnabled } from "@/lib/use-assistant-enabled";
 export default function FinanceAssistantPage() {
   const enabled = useAssistantEnabled();
   const { can, loading: accessLoading } = useAccess();
-  // Same gate as the sidebar item and the floating button; render nothing while access loads (no flash).
-  if (accessLoading) return null;
+  // Same gate as the sidebar item and the floating button; render a placeholder skeleton while loading.
+  if (accessLoading) {
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Loading finance assistant"
+        className="min-h-[60vh] animate-pulse rounded-xl border border-border bg-muted/30"
+      />
+    );
+  }
   if (!can("accounting", "read") || !can("assistant", "read")) {
     return (
       <p

@@ -22,10 +22,15 @@ import type {
 } from "@/types/finance-assistant";
 
 interface FinanceEntry {
+  id: string;
   role: "user" | "assistant";
   content: string;
   tables?: FinanceTable[];
   meta?: FinanceMeta[];
+}
+
+function nextEntryId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `entry-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /** Earlier turns sent with each question (the backend keeps at most 10). */
@@ -110,6 +115,7 @@ export function FinanceAssistantPanel({
   onClose?: () => void;
 }) {
   const [context, setContext] = useState<FinanceContext | null>(null);
+  const [contextFailed, setContextFailed] = useState(false);
   const [entries, setEntries] = useState<FinanceEntry[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
@@ -127,8 +133,15 @@ export function FinanceAssistantPanel({
   useEffect(() => {
     const controller = new AbortController();
     fetchFinanceContext(controller.signal)
-      .then(setContext)
-      .catch(() => undefined); // keep the default pack look; the chat call reports real errors
+      .then((loaded) => {
+        setContext(loaded);
+        setContextFailed(false);
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted) return;
+        setContextFailed(true);
+        setError(loadErrorMessage(caught));
+      });
     return () => controller.abort();
   }, []);
 
@@ -140,9 +153,9 @@ export function FinanceAssistantPanel({
 
   const send = async (text: string) => {
     const message = text.trim();
-    if (!message || busy) return;
+    if (!message || busy || contextFailed) return;
     const history = entries.slice(-HISTORY_LIMIT).map(({ role, content }) => ({ role, content }));
-    setEntries((current) => [...current, { role: "user", content: message }]);
+    setEntries((current) => [...current, { id: nextEntryId(), role: "user", content: message }]);
     setInput("");
     setError(null);
     setPending(true);
@@ -166,7 +179,7 @@ export function FinanceAssistantPanel({
       );
       setEntries((current) => [
         ...current,
-        { role: "assistant", content: response.answer, tables: response.tables, meta: response.meta },
+        { id: nextEntryId(), role: "assistant", content: response.answer, tables: response.tables, meta: response.meta },
       ]);
     } catch (caught) {
       if (controller.signal.aborted) return;
@@ -248,8 +261,9 @@ export function FinanceAssistantPanel({
                 key={suggestion}
                 type="button"
                 data-testid="finance-suggestion"
+                disabled={contextFailed || busy}
                 onClick={() => void send(suggestion)}
-                className="rounded-xl border border-border px-3 py-2 text-xs transition-colors hover:bg-muted"
+                className="rounded-xl border border-border px-3 py-2 text-xs transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {suggestion}
               </button>
@@ -257,9 +271,9 @@ export function FinanceAssistantPanel({
           </div>
         )}
 
-        {entries.map((entry, index) => (
+        {entries.map((entry) => (
           <div
-            key={index}
+            key={entry.id}
             data-testid={entry.role === "user" ? "finance-user-message" : "finance-answer"}
             className={cn(
               "max-w-[92%] min-w-0 whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-7",
@@ -270,10 +284,10 @@ export function FinanceAssistantPanel({
           >
             {entry.content}
             {entry.meta?.map((meta, metaIndex) => (
-              <MetaLine key={`${meta.tool}-${metaIndex}`} meta={meta} labels={ui} />
+              <MetaLine key={`${entry.id}-meta-${metaIndex}`} meta={meta} labels={ui} />
             ))}
             {entry.tables?.map((table, tableIndex) => (
-              <ResultTable key={`${table.tool}-${tableIndex}`} table={table} locale={locale} />
+              <ResultTable key={`${entry.id}-table-${tableIndex}`} table={table} locale={locale} />
             ))}
           </div>
         ))}
@@ -301,6 +315,7 @@ export function FinanceAssistantPanel({
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={onKeyDown}
+          disabled={contextFailed}
           placeholder={ui.placeholder}
           aria-label={ui.title}
           data-testid="finance-input"
@@ -314,13 +329,13 @@ export function FinanceAssistantPanel({
           aria-label={recorder.recording ? ui.micStop : ui.micStart}
           aria-pressed={recorder.recording}
           data-testid="finance-mic"
-          disabled={(busy && !recorder.recording) || context?.voiceAvailable === false}
+          disabled={contextFailed || (busy && !recorder.recording) || context?.voiceAvailable === false}
           title={context?.voiceAvailable === false ? ui.micUnsupported : undefined}
           onClick={() => (recorder.recording ? recorder.stop() : void recorder.start())}
         >
           {recorder.recording ? <Square className="size-4" aria-hidden="true" /> : <Mic className="size-4" aria-hidden="true" />}
         </Button>
-        <Button type="submit" disabled={busy || recorder.recording || !input.trim()} aria-label={ui.send} data-testid="finance-send">
+        <Button type="submit" disabled={contextFailed || busy || recorder.recording || !input.trim()} aria-label={ui.send} data-testid="finance-send">
           <SendHorizontal className={cn("size-4", direction === "rtl" && "rotate-180")} aria-hidden="true" />
         </Button>
       </form>

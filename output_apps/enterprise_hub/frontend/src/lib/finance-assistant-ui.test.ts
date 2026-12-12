@@ -62,9 +62,13 @@ test("small, padded and malformed strings", () => {
   assert.equal(formatFinanceCell("n/a", "money", "EUR", "en-US"), "n/a");
 });
 
-test("null and text cells", () => {
+test("null, text, and invalid numeric money cells", () => {
   assert.equal(formatFinanceCell(null, "money", "EUR", "de-DE"), "—");
   assert.equal(formatFinanceCell("Alpha GmbH", "text", "EUR", "de-DE"), "Alpha GmbH");
+  assert.throws(
+    () => formatFinanceCell(1234.5 as never, "money", "EUR", "en-US"),
+    TypeError,
+  );
 });
 
 test("recorder mime picks the first supported container, or null", () => {

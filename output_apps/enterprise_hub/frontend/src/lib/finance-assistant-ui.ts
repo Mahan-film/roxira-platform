@@ -186,6 +186,9 @@ export function formatFinanceCell(
   locale: string,
 ): string {
   if (value === null || value === undefined || value === "") return "—";
+  if (kind === "money" && typeof value === "number") {
+    throw new TypeError("Finance money cell must be an exact decimal string, not a number");
+  }
   try {
     if (typeof value === "string") {
       if (kind === "text") return value;
@@ -195,10 +198,6 @@ export function formatFinanceCell(
     }
     if (kind === "int") return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);
     if (kind === "rate") return new Intl.NumberFormat(locale, { maximumFractionDigits: 6 }).format(value);
-    if (kind === "money") {
-      // Legacy numeric money cells (older backend): small values only, Intl is exact enough here.
-      return new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 2 }).format(value);
-    }
   } catch {
     return String(value);
   }
