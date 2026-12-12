@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Banknote,
@@ -61,8 +62,9 @@ function BankTabContent() {
           onClick={() => openStatementDialog()}
           variant="outline"
           size="sm"
+          data-testid="money-import-statement-btn"
         >
-          <FileUp aria-hidden="true" className="size-4 ml-1.5" />
+          <FileUp aria-hidden="true" className="size-4 ms-1.5" />
           ورود صورتحساب بانکی
         </Button>
       </div>
@@ -100,8 +102,9 @@ function ReconcileTabContent() {
             size="sm"
             variant={mode === "wizard" ? "default" : "outline"}
             onClick={() => setMode("wizard")}
+            data-testid="money-reconcile-wizard-btn"
           >
-            <Sparkles className="size-4 ml-1.5" />
+            <Sparkles className="size-4 ms-1.5" />
             ویزارد مغایرت‌گیری
           </Button>
           <Button
@@ -122,6 +125,14 @@ function ReconcileTabContent() {
 function DamagesTabContent() {
   return (
     <div className="space-y-8">
+      <div className="flex justify-end">
+        <Link
+          href="/app/damages"
+          className="text-xs text-primary hover:underline inline-flex items-center gap-1"
+        >
+          مشاهده در صفحه تمام‌صفحه اختصاصی محاسبات خسارت تأخیر تأدیه
+        </Link>
+      </div>
       <DamageCalculatorSection />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">سوابق محاسبات</h2>

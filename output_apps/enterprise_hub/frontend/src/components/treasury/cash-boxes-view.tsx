@@ -208,30 +208,32 @@ export function CashBoxesView() {
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setCreateDialogOpen(true)}>
-            <Plus className="size-4 ml-1.5" />
+          <Button size="sm" data-testid="cash-box-create-btn" onClick={() => setCreateDialogOpen(true)}>
+            <Plus className="size-4 ms-1.5" />
             صندوق جدید
           </Button>
           <Button
             variant="outline"
             size="sm"
+            data-testid="cash-box-transfer-btn"
             onClick={() => setTransferDialogOpen(true)}
             disabled={cashBoxes.length === 0 || bankAccounts.length === 0}
           >
-            <ArrowLeftRight className="size-4 ml-1.5" />
+            <ArrowLeftRight className="size-4 ms-1.5" />
             انتقال نقد و بانک
           </Button>
           <Button
             variant="outline"
             size="sm"
+            data-testid="cash-box-pos-btn"
             onClick={() => setPosDialogOpen(true)}
             disabled={bankAccounts.length === 0}
           >
-            <CreditCard className="size-4 ml-1.5" />
+            <CreditCard className="size-4 ms-1.5" />
             تسویه کارت‌خوان (POS)
           </Button>
-          <Button variant="ghost" size="sm" onClick={loadData}>
-            <RefreshCw className="size-4 ml-1.5" />
+          <Button variant="ghost" size="sm" data-testid="cash-box-refresh-btn" onClick={loadData}>
+            <RefreshCw className="size-4 ms-1.5" />
             تازه‌سازی
           </Button>
         </div>
@@ -268,11 +270,11 @@ export function CashBoxesView() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-24 text-right">کد صندوق</TableHead>
-                    <TableHead className="text-right">عنوان صندوق</TableHead>
+                    <TableHead className="w-24 text-start">کد صندوق</TableHead>
+                    <TableHead className="text-start">عنوان صندوق</TableHead>
                     <TableHead className="w-32 text-center">وضعیت</TableHead>
-                    <TableHead className="w-44 text-left font-mono">موجودی اولیه (ریال)</TableHead>
-                    <TableHead className="w-44 text-left font-mono">موجودی فعلی (ریال)</TableHead>
+                    <TableHead className="w-44 text-end font-mono">موجودی اولیه (ریال)</TableHead>
+                    <TableHead className="w-44 text-end font-mono">موجودی فعلی (ریال)</TableHead>
                     <TableHead className="w-36 text-center">تاریخ ایجاد</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -286,10 +288,10 @@ export function CashBoxesView() {
                           {box.status === "ACTIVE" || box.active ? "فعال" : "غیرفعال"}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-left font-mono">
+                      <TableCell className="text-end font-mono">
                         {formatMoneyRial(box.openingBalance)}
                       </TableCell>
-                      <TableCell className="text-left font-mono font-bold text-foreground">
+                      <TableCell className="text-end font-mono font-bold text-foreground">
                         {formatMoneyRial(box.currentBalance ?? 0)}
                       </TableCell>
                       <TableCell className="text-center text-xs text-muted-foreground">

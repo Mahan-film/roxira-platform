@@ -11,8 +11,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { JalaliDateInput } from "@/components/ui/jalali-date-input";
 import { Label } from "@/components/ui/label";
+import { ApiClientError } from "@/lib/api/http-client";
 import { createSalesReturn, type SalesReturn } from "@/lib/api/sales-returns-client";
-import { formatNumber } from "@/lib/fa-format";
+import { formatMoneyRial, formatNumber } from "@/lib/fa-format";
+import { formatSalesCycleError } from "@/lib/sales-cycle-ui";
 import { buildReturnBody, emptyReturnLine, validateReturnForm, type ReturnLineInput } from "@/lib/sales-returns-ui";
 
 export default function SalesReturnsPage() {
@@ -45,7 +47,11 @@ export default function SalesReturnsPage() {
       setIdempotencyKey(crypto.randomUUID());
       setLines([emptyReturnLine()]);
     } catch (err) {
-      setFormError(loadErrorMessage(err));
+      if (err instanceof ApiClientError) {
+        setFormError(formatSalesCycleError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setFormError(loadErrorMessage(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -134,7 +140,7 @@ export default function SalesReturnsPage() {
                 شمارهٔ صورتحساب برگشتی: <span dir="ltr">{result.taxInvoiceNumber}</span>
               </p>
               <p>وضعیت: {result.status}</p>
-              <p>مبلغ برگشتی: {formatNumber(result.finalPayable)}</p>
+              <p>مبلغ برگشتی: {formatMoneyRial(result.finalPayable)}</p>
               <p>تعداد خطوط: {formatNumber(result.items.length)}</p>
             </CardContent>
           </Card>

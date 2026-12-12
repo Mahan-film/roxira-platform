@@ -377,17 +377,17 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
               <Button size="sm" variant="ghost" onClick={selectAllEligible} className="text-xs">
                 {eligibleCheques.length > 0 && selectedIds.size === eligibleCheques.length ? (
                   <>
-                    <Square className="size-4 ml-1" /> عدم انتخاب همه
+                    <Square className="size-4 ms-1" /> عدم انتخاب همه
                   </>
                 ) : (
                   <>
-                    <CheckSquare className="size-4 ml-1" /> انتخاب همه چک‌های باز ({eligibleCheques.length})
+                    <CheckSquare className="size-4 ms-1" /> انتخاب همه چک‌های باز ({eligibleCheques.length})
                   </>
                 )}
               </Button>
             ) : (
-              <Button size="sm" onClick={addManualRow} className="text-xs">
-                <Plus className="size-4 ml-1" /> افزودن چک
+              <Button size="sm" onClick={addManualRow} data-testid="cheque-calc-add-btn" className="text-xs">
+                <Plus className="size-4 ms-1" /> افزودن چک
               </Button>
             )}
           </div>
@@ -406,7 +406,7 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
                     <TableHead>طرف حساب / شرح</TableHead>
                     <TableHead>وضعیت</TableHead>
                     <TableHead>شناسه صیاد</TableHead>
-                    <TableHead className="text-left">مانده قابل محاسبه</TableHead>
+                    <TableHead className="text-end">مانده قابل محاسبه</TableHead>
                     <TableHead>سررسید</TableHead>
                     <TableHead className="text-center">فاصله (روز)</TableHead>
                   </TableRow>
@@ -441,7 +441,7 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
                         <TableCell className="font-mono text-xs" dir="ltr">
                           {c.sayadNumber || "-"}
                         </TableCell>
-                        <TableCell className="text-left font-mono" dir="ltr">
+                        <TableCell className="text-end font-mono" dir="ltr">
                           {displayAmount}
                         </TableCell>
                         <TableCell>
@@ -541,12 +541,12 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
                 <TableRow>
                   <TableHead className="w-12 text-center">#</TableHead>
                   <TableHead>شرح / چک</TableHead>
-                  <TableHead className="text-left">مبلغ اسمی</TableHead>
+                  <TableHead className="text-end">مبلغ اسمی</TableHead>
                   <TableHead>سررسید</TableHead>
                   <TableHead className="text-center">فاصله تا مبنا</TableHead>
                   <TableHead className="text-center">سهم وزنی</TableHead>
-                  <TableHead className="text-left">کارمزد تنزیل</TableHead>
-                  <TableHead className="text-left">خالص دریافتی</TableHead>
+                  <TableHead className="text-end">کارمزد تنزیل</TableHead>
+                  <TableHead className="text-end">خالص دریافتی</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -561,7 +561,7 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="text-left font-mono" dir="ltr">
+                    <TableCell className="text-end font-mono" dir="ltr">
                       {item.amountFormatted}
                     </TableCell>
                     <TableCell>
@@ -574,10 +574,10 @@ export function ChequeCalculator({ direction: initialDirection = "received" }: C
                     <TableCell className="text-center font-mono font-medium">
                       {formatNumber(item.weightPercent)}٪
                     </TableCell>
-                    <TableCell className="text-left font-mono text-amber-600 dark:text-amber-400" dir="ltr">
+                    <TableCell className="text-end font-mono text-amber-600 dark:text-amber-400" dir="ltr">
                       {item.discountFormatted}
                     </TableCell>
-                    <TableCell className="text-left font-mono font-semibold text-emerald-600 dark:text-emerald-400" dir="ltr">
+                    <TableCell className="text-end font-mono font-semibold text-emerald-600 dark:text-emerald-400" dir="ltr">
                       {item.netPresentValueFormatted}
                     </TableCell>
                   </TableRow>

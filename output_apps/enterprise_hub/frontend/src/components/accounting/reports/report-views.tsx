@@ -6,6 +6,8 @@ import { UNIT_SUFFIX, formatJalaliDate, formatReportMoney } from "@/lib/fa-forma
 import { useMoneyUnit } from "@/lib/money-unit";
 import {
   TRIAL_BALANCE_GROUP_LABELS,
+  type AccountingAgeingBucket,
+  type AccountingAgeingReport,
   type BalanceSheetReport,
   type CashFlowReport,
   type EquityChangesReport,
@@ -24,7 +26,7 @@ function Amount({ value, unit }: { value: number | string | null | undefined; un
   return <>{formatReportMoney(value, unit)}</>;
 }
 
-const AMOUNT = "text-left tabular-nums whitespace-nowrap";
+const AMOUNT = "text-end tabular-nums whitespace-nowrap";
 
 function Row({ title, amount, strong, unit }: { title: string; amount?: Money; strong?: boolean; unit: MoneyUnit }) {
   return (
@@ -54,7 +56,7 @@ function StatementTable({ children, unit }: { children: React.ReactNode; unit: M
       <TableHeader>
         <TableRow>
           <TableHead>شرح</TableHead>
-          <TableHead className="text-left">مبلغ ({UNIT_SUFFIX[unit]})</TableHead>
+          <TableHead className="text-end">مبلغ ({UNIT_SUFFIX[unit]})</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>{children}</TableBody>
@@ -72,7 +74,7 @@ export function ReportNotes({
 }) {
   const failed = checks?.filter((check) => !check.ok) ?? [];
   return (
-    <div className="grid gap-1 px-4 py-3 text-xs text-muted-foreground">
+    <div className="grid gap-1 px-4 py-3 text-xs text-muted-foreground" data-testid="report-reconciliation-notes">
       {checks && failed.length === 0 && <p>با تراز آزمایشی می‌خواند.</p>}
       {failed.map((check) => (
         <p key={check.key} role="alert" className="font-medium text-destructive">
@@ -93,7 +95,7 @@ export function ReportNotes({
 export function BalanceSheetView({ report }: { report: BalanceSheetReport }) {
   const [unit] = useMoneyUnit();
   return (
-    <>
+    <div data-testid="report-view-balance-sheet">
       <StatementTable unit={unit}>
         <Section section={report.currentAssets} total="جمع دارایی‌های جاری" unit={unit} />
         <Section section={report.nonCurrentAssets} total="جمع دارایی‌های غیرجاری" unit={unit} />
@@ -105,7 +107,7 @@ export function BalanceSheetView({ report }: { report: BalanceSheetReport }) {
         <Row title="جمع بدهی‌ها و حقوق مالکانه" amount={report.totalLiabilitiesAndEquity} strong unit={unit} />
       </StatementTable>
       <ReportNotes checks={report.checks} inferred={report.inferredAccounts} />
-    </>
+    </div>
   );
 }
 
@@ -114,7 +116,7 @@ export function IncomeStatementView({ report }: { report: IncomeStatementReport 
   const lines = (section: StatementSection) =>
     section.lines.map((line) => <Row key={line.line} title={line.title} amount={line.amount} unit={unit} />);
   return (
-    <>
+    <div data-testid="report-view-income-statement">
       <StatementTable unit={unit}>
         {lines(report.revenue)}
         {lines(report.costOfSales)}
@@ -129,14 +131,14 @@ export function IncomeStatementView({ report }: { report: IncomeStatementReport 
         <Row title="سود (زیان) خالص" amount={report.netProfit} strong unit={unit} />
       </StatementTable>
       <ReportNotes inferred={report.inferredAccounts} />
-    </>
+    </div>
   );
 }
 
 export function CashFlowView({ report }: { report: CashFlowReport }) {
   const [unit] = useMoneyUnit();
   return (
-    <>
+    <div data-testid="report-view-cash-flow">
       <StatementTable unit={unit}>
         <Row title="سود (زیان) خالص" amount={report.netProfit} unit={unit} />
         <Section section={report.operating} unit={unit} />
@@ -148,20 +150,20 @@ export function CashFlowView({ report }: { report: CashFlowReport }) {
         <Row title="موجودی نقد پایان دوره" amount={report.closingCash} strong unit={unit} />
       </StatementTable>
       <ReportNotes checks={report.checks} inferred={report.inferredAccounts} />
-    </>
+    </div>
   );
 }
 
 export function EquityChangesView({ report }: { report: EquityChangesReport }) {
   const [unit] = useMoneyUnit();
   return (
-    <>
+    <div data-testid="report-view-equity-changes">
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>شرح</TableHead>
             {["سرمایه", "اندوخته قانونی", "سایر اندوخته‌ها", "سود انباشته", "جمع کل"].map((title) => (
-              <TableHead key={title} className="text-left">
+              <TableHead key={title} className="text-end">
                 {title}
               </TableHead>
             ))}
@@ -183,7 +185,7 @@ export function EquityChangesView({ report }: { report: EquityChangesReport }) {
         </TableBody>
       </Table>
       <ReportNotes checks={report.checks} inferred={report.inferredAccounts} />
-    </>
+    </div>
   );
 }
 
@@ -192,7 +194,7 @@ export function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
   const amounts = (row: TrialBalanceAmounts) =>
     report.groups.flatMap((group) => [row[`${group}Debit`], row[`${group}Credit`]]);
   return (
-    <>
+    <div data-testid="report-view-trial-balance">
       <Table>
         <TableHeader>
           <TableRow>
@@ -200,7 +202,7 @@ export function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
             <TableHead>نام حساب</TableHead>
             {report.groups.flatMap((group) =>
               ["بدهکار", "بستانکار"].map((side) => (
-                <TableHead key={`${group}-${side}`} className="text-left">
+                <TableHead key={`${group}-${side}`} className="text-end">
                   {TRIAL_BALANCE_GROUP_LABELS[group]} {side}
                 </TableHead>
               )),
@@ -235,14 +237,14 @@ export function TrialBalanceView({ report }: { report: TrialBalanceReport }) {
           جمع بدهکار و بستانکار برابر نیست.
         </p>
       )}
-    </>
+    </div>
   );
 }
 
 export function LedgerView({ report }: { report: LedgerReport }) {
   const [unit] = useMoneyUnit();
   return (
-    <>
+    <div data-testid="report-view-ledger">
       <p className="px-4 pt-3 text-sm font-medium">
         {report.accountCode} {report.accountName}
       </p>
@@ -254,9 +256,9 @@ export function LedgerView({ report }: { report: LedgerReport }) {
             <TableHead>حساب</TableHead>
             <TableHead>تفصیلی</TableHead>
             <TableHead>شرح</TableHead>
-            <TableHead className="text-left">بدهکار</TableHead>
-            <TableHead className="text-left">بستانکار</TableHead>
-            <TableHead className="text-left">مانده</TableHead>
+            <TableHead className="text-end">بدهکار</TableHead>
+            <TableHead className="text-end">بستانکار</TableHead>
+            <TableHead className="text-end">مانده</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -289,6 +291,91 @@ export function LedgerView({ report }: { report: LedgerReport }) {
           فهرست کوتاه شده است؛ جمع‌ها کامل‌اند. دوره را کوتاه‌تر کنید یا خروجی بگیرید.
         </p>
       )}
+    </div>
+  );
+}
+
+export function formatAgeingBucketLabel(bucket: AccountingAgeingBucket): string {
+  return bucket.toDay === null
+    ? `بیش از ${bucket.fromDay - 1} روز`
+    : `${bucket.fromDay} تا ${bucket.toDay} روز`;
+}
+
+export function AgeingView({ report }: { report: AccountingAgeingReport }) {
+  const [unit] = useMoneyUnit();
+  const unappliedLabel = report.side === "receivable" ? "پیش‌دریافت" : "پیش‌پرداخت";
+  return (
+    <>
+      <p className="px-4 pt-3 text-xs text-muted-foreground" data-testid="ageing-report-as-of">
+        در تاریخ {formatJalaliDate(report.asOf)} (سن از تاریخ سند، مبالغ به {UNIT_SUFFIX[unit]})
+      </p>
+      <Table data-testid="ageing-report-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="text-start">حساب</TableHead>
+            <TableHead className="text-start">نام حساب</TableHead>
+            <TableHead className="text-start">تفصیلی</TableHead>
+            <TableHead className="text-start">قدیمی‌ترین قلم باز</TableHead>
+            {report.buckets.map((bucket) => (
+              <TableHead key={`${bucket.fromDay}-${bucket.toDay ?? "open"}`} className="text-end">
+                {formatAgeingBucketLabel(bucket)}
+              </TableHead>
+            ))}
+            <TableHead className="text-end">{unappliedLabel}</TableHead>
+            <TableHead className="text-end">مانده</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {report.rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={report.buckets.length + 6} className="text-center text-muted-foreground" data-testid="ageing-report-empty">
+                مانده بازی برای نمایش وجود ندارد.
+              </TableCell>
+            </TableRow>
+          ) : (
+            <>
+              {report.rows.map((row, index) => (
+                <TableRow key={`${row.accountCode}-${row.partyCode ?? "none"}-${index}`}>
+                  <TableCell className="text-start">{row.accountCode}</TableCell>
+                  <TableCell className="min-w-36 whitespace-normal text-start">{row.accountName}</TableCell>
+                  <TableCell className="text-start">{row.partyCode ?? "بدون تفصیلی"}</TableCell>
+                  <TableCell className="whitespace-nowrap text-start">
+                    {row.oldestOpenDay ? formatJalaliDate(row.oldestOpenDay) : "—"}
+                  </TableCell>
+                  {row.amounts.map((amount, idx) => (
+                    <TableCell key={idx} className="text-end tabular-nums whitespace-nowrap">
+                      <Amount value={amount} unit={unit} />
+                    </TableCell>
+                  ))}
+                  <TableCell className="text-end tabular-nums whitespace-nowrap">
+                    <Amount value={row.unapplied} unit={unit} />
+                  </TableCell>
+                  <TableCell className="text-end tabular-nums whitespace-nowrap font-medium">
+                    <Amount value={row.balance} unit={unit} />
+                  </TableCell>
+                </TableRow>
+              ))}
+              <TableRow className="font-bold" data-testid="ageing-report-totals">
+                <TableCell />
+                <TableCell className="text-start">جمع</TableCell>
+                <TableCell />
+                <TableCell />
+                {report.totals.amounts.map((amount, idx) => (
+                  <TableCell key={idx} className="text-end tabular-nums whitespace-nowrap">
+                    <Amount value={amount} unit={unit} />
+                  </TableCell>
+                ))}
+                <TableCell className="text-end tabular-nums whitespace-nowrap">
+                  <Amount value={report.totals.unapplied} unit={unit} />
+                </TableCell>
+                <TableCell className="text-end tabular-nums whitespace-nowrap">
+                  <Amount value={report.totals.balance} unit={unit} />
+                </TableCell>
+              </TableRow>
+            </>
+          )}
+        </TableBody>
+      </Table>
     </>
   );
 }

@@ -5,6 +5,7 @@ import { ModuleAccess, RequireAction } from '../../access/decorators';
 import { AuthenticatedRequest } from '../../auth/guards/jwt-auth.guard';
 import { requireTenantId } from '../../tenants/tenant-context';
 import {
+  AgeingQueryDto,
   CostCentreTrialBalanceQueryDto,
   EXPORTABLE_REPORTS,
   ExportableReport,
@@ -70,6 +71,13 @@ export class ReportsController {
   @ApiResponse({ status: HttpStatus.OK })
   async partyStatement(@Req() request: AuthenticatedRequest, @Query() query: PartyStatementQueryDto) {
     return moneyJson(await this.reports.partyStatement(requireTenantId(request), query));
+  }
+
+  @Get('ageing')
+  @ApiOperation({ summary: 'گزارش سنی حساب‌های دریافتنی یا پرداختنی' })
+  @ApiResponse({ status: HttpStatus.OK })
+  async ageing(@Req() request: AuthenticatedRequest, @Query() query: AgeingQueryDto) {
+    return moneyJson(await this.reports.ageing(requireTenantId(request), query));
   }
 
   @Get('balance-sheet')

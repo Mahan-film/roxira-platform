@@ -160,6 +160,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         module: "banking",
         keywords: ["treasury", "تسویه", "خزانه‌داری", "صورت‌حساب بانکی", "پیامک بانک", "پرداخت فاکتور"],
       },
+      {
+        href: "/app/damages",
+        label: "خسارت تاخیر تادیه",
+        icon: "Scale",
+        module: "banking",
+        keywords: ["خسارت", "تاخیر تادیه", "شاخص بانک مرکزی", "ماده ۵۲۲"],
+      },
     ],
   },
   {
@@ -280,6 +287,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["dimension", "مرکز هزینه", "پروژه", "تفصیلی شناور"],
       },
       {
+        href: "/app/accounting/review",
+        label: "مرور حساب‌ها",
+        icon: "ListTree",
+        module: "accounting",
+        keywords: ["مرور حساب", "تراز آزمایشی", "کل", "معین", "تفصیلی", "گردش"],
+      },
+      {
         href: "/app/contracting",
         label: "پروژه‌ها و قراردادها",
         icon: "Briefcase",
@@ -309,10 +323,10 @@ export const MENU_GROUPS: MenuGroup[] = [
       },
       {
         href: "/app/tax/kartable",
-        label: "تطبیق کارپوشه مودیان",
-        icon: "FileSpreadsheet",
+        label: "مغایرت کارپوشه مودیان",
+        icon: "FileCheck",
         module: "tax",
-        keywords: ["kartable", "کارپوشه", "تطبیق", "سامانه مودیان", "مغایرت صورتحساب"],
+        keywords: ["kartable", "کارپوشه", "تطبیق", "مغایرت", "مودیان", "سامانه مودیان"],
       },
     ],
   },
@@ -337,6 +351,13 @@ export const MENU_GROUPS: MenuGroup[] = [
           "بودجه",
           "پژوهش حقوقی",
         ],
+      },
+      {
+        href: "/app/reports/sales",
+        label: "گزارش فروش",
+        icon: "ChartColumn",
+        module: "invoicing",
+        keywords: ["فروش", "گزارش فروش", "مشتری", "فروشنده", "کالا"],
       },
       {
         href: "/app/reports/gross-profit",

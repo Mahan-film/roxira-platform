@@ -158,6 +158,7 @@ export function PriceTiersTab() {
           size="sm"
           onClick={() => setShowAddForm(!showAddForm)}
           className="gap-1.5"
+          data-testid="price-tiers-add-btn"
         >
           <Plus className="size-3.5" />
           افزودن سطح قیمت
@@ -269,8 +270,8 @@ export function PriceTiersTab() {
       )}
 
       {/* Table */}
-      <div className="overflow-x-auto rounded-lg border border-border">
-        <table className="w-full text-right text-xs">
+      <div className="overflow-x-auto rounded-lg border border-border" data-testid="price-tiers-tab">
+        <table className="w-full text-start text-xs" data-testid="price-tiers-table">
           <thead className="bg-muted/40 text-muted-foreground">
             <tr className="border-b border-border">
               <th className="px-3 py-2">شناسه کالا / SKU</th>
