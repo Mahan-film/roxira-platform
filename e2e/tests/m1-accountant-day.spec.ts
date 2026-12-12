@@ -1377,6 +1377,89 @@ test.describe('Accountant day · go-live gate on the local stack', () => {
     expect(after.nextRunDate > '2026-06-21', `template advanced past 2026-06-21, now ${after.nextRunDate}`).toBe(true);
   });
 
+  test('10e2 auto-reversing accruals: posts immediately on due date and reverses on first day of next Jalali month [#1473 S7]', async ({
+    page,
+  }) => {
+    const balancesBefore = await altBalances(page);
+    const accrualAmount = 3_000_000n;
+
+    const template = await altApi<{ id: number; autoReverse: boolean; active: boolean }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers',
+      {
+        name: 'S7 ذخیره تعهدی برگشت‌خودکار',
+        description: 'S7 auto-reversing accrual',
+        lines: pair('5020', '1012', accrualAmount),
+        frequency: 'MONTHLY',
+        nextRunDate: '2026-06-21',
+        autoReverse: true,
+      },
+      201,
+    );
+    expect(template.active).toBe(true);
+    expect(template.autoReverse).toBe(true);
+
+    // Due on 1405-03-31 (2026-06-21): auto-reversing accruals post immediately without staying DRAFT.
+    const runPost = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-21' },
+      200,
+    );
+    expect(runPost).toEqual({ created: 1, reversed: 0, skipped: [] });
+
+    const entryNumber = `RV-${template.id}-2026-06-21`;
+    const postedList = await altApi<{ data: AltEntry[] }>(
+      page,
+      'GET',
+      `accounting/journal-entries?entryNumber=${encodeURIComponent(entryNumber)}`,
+      undefined,
+      200,
+    );
+    const accrual = postedList.data.find((e) => e.entryNumber === entryNumber);
+    expect(accrual, `auto-reversing accrual ${entryNumber}`).toBeDefined();
+    expect(accrual!.status).toBe('POSTED');
+    expect(accrual!.permanentNumber, 'auto-reversing accrual gets a permanent number').not.toBeNull();
+    expect(lineKeys(accrual!.lines)).toEqual(lineKeys(pair('5020', '1012', accrualAmount)));
+
+    const balancesMid = await altBalances(page);
+    expect(balancesMid['5020'], '5020 increased by accrual').toBe((balancesBefore['5020'] ?? 0n) + accrualAmount);
+    expect(balancesMid['1012'], '1012 decreased by accrual').toBe((balancesBefore['1012'] ?? 0n) - accrualAmount);
+
+    // First day of next Jalali month (1405-04-01 = 2026-06-22): automatic reversal runs once and nets to zero.
+    const runReverse = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-22' },
+      200,
+    );
+    expect(runReverse).toEqual({ created: 0, reversed: 1, skipped: [] });
+    expect(await altBalances(page), 'auto-reversal nets the accrual back to pre-accrual balances').toEqual(balancesBefore);
+
+    // Idempotent: re-running run-due on the reversal date creates and reverses nothing.
+    const rerunReverse = await altApi<{ created: number; reversed: number; skipped: unknown[] }>(
+      page,
+      'POST',
+      'accounting/recurring-vouchers/run-due',
+      { date: '2026-06-22' },
+      200,
+    );
+    expect(rerunReverse).toEqual({ created: 0, reversed: 0, skipped: [] });
+
+    // Deactivate template so subsequent steps are unaffected.
+    const deactivated = await altApi<{ active: boolean }>(
+      page,
+      'PUT',
+      `accounting/recurring-vouchers/${template.id}`,
+      { active: false },
+      200,
+    );
+    expect(deactivated.active).toBe(false);
+  });
+
   test('10f fixed assets: register three assets and run monthly depreciation into the ledger [#1473 S8]', async ({ page }) => {
     const base = {
       category: 'FURNITURE',
