@@ -222,6 +222,7 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
       cutoverDate: '2026-03-21',
     });
     expect(allowed.input.vat).toBe(220);
+    expect(allowed.input.taxableBase).toBe(2200);
     expect(allowed.manualPurchaseDecrease).toEqual({
       applied: true,
       kind: 'pre_cutover_off_system',

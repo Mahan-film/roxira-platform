@@ -317,9 +317,9 @@ describe('VAT return draft (RET-01)', () => {
     expect(r45Row?.cells[2]).toBe(-1_000n);
   });
 
-  it('VatReturnQueryDto parses "false" string to boolean false through ValidationPipe', async () => {
+  it('VatReturnQueryDto parses "false"/"true"/omitted cleanly and rejects invalid boolean through ValidationPipe', async () => {
     const pipe = new ValidationPipe({ transform: true, whitelist: true });
-    const dto = (await pipe.transform(
+    const dtoFalse = (await pipe.transform(
       {
         year: '1405',
         quarter: '1',
@@ -330,6 +330,36 @@ describe('VAT return draft (RET-01)', () => {
       },
       { type: 'query', metatype: VatReturnQueryDto },
     )) as VatReturnQueryDto;
-    expect(dto.manualPurchaseDecreaseHasTaxId).toBe(false);
+    expect(dtoFalse.manualPurchaseDecreaseHasTaxId).toBe(false);
+
+    const dtoTrue = (await pipe.transform(
+      { year: '1405', quarter: '1', manualPurchaseDecreaseHasTaxId: 'true' },
+      { type: 'query', metatype: VatReturnQueryDto },
+    )) as VatReturnQueryDto;
+    expect(dtoTrue.manualPurchaseDecreaseHasTaxId).toBe(true);
+
+    const dtoOmitted = (await pipe.transform(
+      { year: '1405', quarter: '1' },
+      { type: 'query', metatype: VatReturnQueryDto },
+    )) as VatReturnQueryDto;
+    expect(dtoOmitted.manualPurchaseDecreaseHasTaxId).toBeUndefined();
+
+    await expect(
+      pipe.transform(
+        { year: '1405', quarter: '1', manualPurchaseDecreaseHasTaxId: 'invalid' },
+        { type: 'query', metatype: VatReturnQueryDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const svc = await build();
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-02-30',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
   });
 });
