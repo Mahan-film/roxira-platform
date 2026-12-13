@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import os
 import pathlib
 import subprocess
@@ -14,6 +15,7 @@ def _load_contract():
     spec = importlib.util.spec_from_file_location("cutover_contract_test", CONTRACT_PATH)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
