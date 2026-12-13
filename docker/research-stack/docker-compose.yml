@@ -1,7 +1,7 @@
 services:
   # Unused searxng container removed (#1561 / #1578).
   valkey:
-    image: docker.io/valkey/valkey:8-alpine
+    image: docker.io/valkey/valkey:9.2.1-alpine
     # Run as non-root directly: with cap_drop ALL the image entrypoint cannot drop privileges itself.
     user: "999:999"
     command: valkey-server --save "" --appendonly no

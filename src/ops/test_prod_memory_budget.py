@@ -93,3 +93,14 @@ def test_all_compose_files_pass_policy():
             f for f in compose_policy.check(doc) if f != "docker-socket-proxy: Docker socket mounts are prohibited"
         ]
         assert findings == [], f"policy findings in {rel}: {findings}"
+
+
+def test_all_prod_services_declare_mem_limit_and_postgres_floor():
+    import yaml
+    data = yaml.safe_load(open("docker-compose.prod.yml", encoding="utf-8"))
+    svcs = data.get("services") or {}
+    missing = [k for k, v in svcs.items() if "mem_limit" not in v]
+    assert not missing, missing
+    assert "postgres_prod" in svcs
+    assert _mem_mb(svcs["postgres_prod"]["mem_limit"]) >= 512
+    assert sum(_mem_mb(v["mem_limit"]) for v in svcs.values()) <= 6656

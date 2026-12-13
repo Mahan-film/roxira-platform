@@ -18,3 +18,4 @@ def test_research_stack_compose_configuration() -> None:
     assert compose["services"]["crawl4ai"]["pids_limit"] == 256
     assert compose["services"]["crawl4ai"]["shm_size"] == "1gb"
     assert compose["services"]["crawl4ai"]["image"] == "unclecode/crawl4ai:0.9.4"
+    assert "valkey/valkey:9.2.1" in str(compose["services"]["valkey"]["image"])
