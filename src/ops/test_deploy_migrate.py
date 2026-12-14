@@ -238,8 +238,8 @@ case "$cmd" in
   *"rev-parse HEAD"*) cat "$FAKE_BASE_SHA_FILE" ;;
   *"SELECT name FROM migrations"*) printf '%s' "${FAKE_APPLIED:-}" ;;
   *"information_schema.columns"*) printf 'contact_messages:NO\\ncrm_leads:NO\\n' ;;
+  *"docker restart 'roxira_pgbouncer'"*) exit "${FAKE_RECONNECT_RC:-0}" ;;
   *"docker inspect -f '{{.State.Running}}' 'roxira_pgbouncer'"*) echo "true"; exit 0 ;;
-  *"RECONNECT;"*) exit "${FAKE_RECONNECT_RC:-0}" ;;
   *"docker run --rm"*) exit 0 ;;
   "test -e"*) exit 1 ;;
 esac
@@ -253,9 +253,9 @@ exit 0
     ok = _run(sandbox, "migrate", "--yes", stdin=short + "\n")
     assert ok.returncode == 0, ok.stderr
     log = sandbox["log"].read_text(encoding="utf-8")
-    assert "RECONNECT;" in log
-    assert "-d pgbouncer" in log
+    assert "docker restart 'roxira_pgbouncer'" in log
+    assert "-d pgbouncer" not in log
 
     fail = _run(sandbox, "migrate", "--yes", extra_env={"FAKE_RECONNECT_RC": "1"}, stdin=short + "\n")
     assert fail.returncode != 0
-    assert "PgBouncer RECONNECT failed" in fail.stderr
+    assert "PgBouncer restart failed" in fail.stderr
