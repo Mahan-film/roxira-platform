@@ -399,7 +399,24 @@ def _registry_vision_default() -> str:
 VISION_OCR_MODEL = os.environ.get(
     "VISION_OCR_MODEL", os.environ.get("OPENROUTER_VISION_MODEL", _registry_vision_default())
 )
+KEYPOOL_VISION_MODEL = os.environ.get("KEYPOOL_VISION_MODEL", "zai-vision")
 VISION_OCR_MAX_PAGES = int(os.environ.get("VISION_OCR_MAX_PAGES", "5"))
+
+
+def _is_private_only(private_only: Optional[bool] = None) -> bool:
+    if private_only is not None:
+        return bool(private_only)
+    raw = os.environ.get("SMARTJUDGE_OCR_PRIVATE_ONLY", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _keypool_chat_endpoint(base_url: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
 
 _VISION_PROMPT = (
     "این تصویر یک سند حقوقی فارسی (دادنامه، قرارداد، چک یا اظهارنامه) است. "
@@ -408,37 +425,42 @@ _VISION_PROMPT = (
 )
 
 
-async def _vision_ocr_image(image_bytes: bytes, mime: str = "image/png") -> str:
-    """OCR تک‌تصویر با مدل بینایی OpenRouter (بدون وابستگی محلی سنگین)."""
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not api_key:
-        return ""
-    base_url = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
-    encoded = base64.b64encode(image_bytes).decode("ascii")
-    payload = {
-        "model": VISION_OCR_MODEL,
+async def _post_vision_chat(
+    endpoint: str,
+    api_key: str,
+    model: str,
+    encoded_image: str,
+    mime: str,
+    *,
+    extra_payload: Optional[dict] = None,
+    label: str = "Vision OCR",
+) -> str:
+    payload: dict = {
+        "model": model,
         "messages": [
             {
                 "role": "user",
                 "content": [
                     {"type": "text", "text": _VISION_PROMPT},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded_image}"}},
                 ],
             }
         ],
         "temperature": 0.0,
     }
+    if extra_payload:
+        payload.update(extra_payload)
     try:
         import httpx  # type: ignore
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
-                f"{base_url.rstrip('/')}/chat/completions",
+                endpoint,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=payload,
             )
             if response.status_code >= 400:
-                logger.warning("Vision OCR HTTP %s", response.status_code)
+                logger.warning("%s HTTP %s", label, response.status_code)
                 return ""
             body = response.json()
             choices = body.get("choices") or []
@@ -451,8 +473,67 @@ async def _vision_ocr_image(image_bytes: bytes, mime: str = "image/png") -> str:
                 )
             return str(content or "").strip()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Vision OCR request failed: %s", exc)
+        logger.warning("%s request failed: %s", label, exc)
         return ""
+
+
+async def _vision_ocr_image_with_provider(
+    image_bytes: bytes,
+    mime: str = "image/png",
+    *,
+    private_only: Optional[bool] = None,
+) -> tuple[str, str]:
+    """OCR تک‌تصویر: ابتدا KeyPool (`zai-vision`، مگر در حالت `private_only`)، سپس fallback به OpenRouter."""
+    encoded = base64.b64encode(image_bytes).decode("ascii")
+    use_private_only = _is_private_only(private_only)
+
+    # 1) Free-first KeyPool vision group (bypassed completely when private_only=True)
+    if not use_private_only:
+        kp_base = os.environ.get("KEYPOOL_BASE_URL", "").strip()
+        kp_key = os.environ.get("KEYPOOL_API_KEY", "").strip()
+        if kp_base and kp_key:
+            kp_model = os.environ.get("KEYPOOL_VISION_MODEL", KEYPOOL_VISION_MODEL).strip() or "zai-vision"
+            kp_text = await _post_vision_chat(
+                _keypool_chat_endpoint(kp_base),
+                kp_key,
+                kp_model,
+                encoded,
+                mime,
+                label=f"KeyPool Vision OCR ({kp_model})",
+            )
+            if kp_text:
+                return kp_text, f"keypool-vision ({kp_model})"
+
+    # 2) ZDR/private OpenRouter vision fallback (or direct path when private_only=True)
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        return "", ""
+    base_url = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    or_model = os.environ.get("VISION_OCR_MODEL", VISION_OCR_MODEL).strip() or VISION_OCR_MODEL
+    extra = {"provider": {"data_collection": "deny"}} if use_private_only else None
+    text = await _post_vision_chat(
+        f"{base_url.rstrip('/')}/chat/completions",
+        api_key,
+        or_model,
+        encoded,
+        mime,
+        extra_payload=extra,
+        label="OpenRouter Vision OCR",
+    )
+    return (text, f"openrouter-vision ({or_model})") if text else ("", "")
+
+
+async def _vision_ocr_image(
+    image_bytes: bytes,
+    mime: str = "image/png",
+    *,
+    private_only: Optional[bool] = None,
+) -> str:
+    """OCR تک‌تصویر با تنزل تدریجی KeyPool (zai-vision) -> OpenRouter و احترام به قفل private_only."""
+    text, _provider = await _vision_ocr_image_with_provider(
+        image_bytes, mime=mime, private_only=private_only
+    )
+    return text
 
 
 def _render_pdf_pages(data: bytes, max_pages: int) -> tuple[List[bytes], List[str]]:
@@ -465,32 +546,53 @@ def _render_pdf_pages(data: bytes, max_pages: int) -> tuple[List[bytes], List[st
         return [], [f"رندر صفحات برای OCR ناموفق بود ({type(exc).__name__})."]
 
 
-async def _vision_ocr_document(data: bytes, fmt: str) -> tuple[str, List[str]]:
-    """OCR کل سند (تصویر تک‌صفحه یا PDF اسکن‌شده) با مدل بینایی."""
+async def _vision_ocr_document_with_provider(
+    data: bytes,
+    fmt: str,
+    *,
+    private_only: Optional[bool] = None,
+) -> tuple[str, List[str], str]:
+    """OCR کل سند (تصویر تک‌صفحه یا PDF اسکن‌شده) با گزارش ارائه‌دهندهٔ واقعی."""
     warnings: List[str] = []
     if fmt == "IMAGE":
-        text = await _vision_ocr_image(data)
+        text, provider = await _vision_ocr_image_with_provider(data, private_only=private_only)
         if not text:
-            warnings.append("OCR بینایی پاسخی برنگرداند (کلید OpenRouter یا مدل بینایی را بررسی کنید).")
-        return text, warnings
+            warnings.append("OCR بینایی پاسخی برنگرداند (کلید KeyPool/OpenRouter یا مدل بینایی را بررسی کنید).")
+        return text, warnings, provider
 
     pages, render_warnings = _render_pdf_pages(data, VISION_OCR_MAX_PAGES)
     warnings.extend(render_warnings)
     if not pages:
-        return "", warnings
+        return "", warnings, ""
 
     parts: List[str] = []
+    used_providers: List[str] = []
     for index, page_png in enumerate(pages, start=1):
-        page_text = await _vision_ocr_image(page_png)
+        page_text, provider = await _vision_ocr_image_with_provider(page_png, private_only=private_only)
         if page_text:
             parts.append(f"## صفحه {index}\n\n{page_text}")
+            if provider and provider not in used_providers:
+                used_providers.append(provider)
     if len(pages) < VISION_OCR_MAX_PAGES:
         warnings.append(f"OCR بینایی روی حداکثر {len(pages)} صفحهٔ نخست اجرا شد.")
     else:
         warnings.append(f"OCR بینایی روی {VISION_OCR_MAX_PAGES} صفحهٔ نخست اجرا شد.")
     if not parts:
         warnings.append("OCR بینایی هیچ متنی استخراج نکرد.")
-    return "\n\n".join(parts), warnings
+    return "\n\n".join(parts), warnings, " + ".join(used_providers)
+
+
+async def _vision_ocr_document(
+    data: bytes,
+    fmt: str,
+    *,
+    private_only: Optional[bool] = None,
+) -> tuple[str, List[str]]:
+    """OCR کل سند (تصویر تک‌صفحه یا PDF اسکن‌شده) با مدل بینایی."""
+    text, warnings, _provider = await _vision_ocr_document_with_provider(
+        data, fmt, private_only=private_only
+    )
+    return text, warnings
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -526,7 +628,12 @@ def _truncate_markdown(markdown: str, filename: str, warnings: List[str]) -> str
     return markdown
 
 
-async def process_document(data: bytes, filename: str) -> ParsedDocument:
+async def process_document(
+    data: bytes,
+    filename: str,
+    *,
+    private_only: Optional[bool] = None,
+) -> ParsedDocument:
     """
     پردازش یک سند با تنزل تدریجی لایه‌ها (Docling → بومی → OCR بینایی).
 
@@ -579,12 +686,14 @@ async def process_document(data: bytes, filename: str) -> ParsedDocument:
 
     # ── لایهٔ ۳: OCR بینایی از راه دور ──
     if not markdown.strip() and (fmt == "IMAGE" or ext in PDF_EXTS):
-        vision_md, vision_warnings = await _vision_ocr_document(data, fmt)
+        vision_md, vision_warnings, vision_provider = await _vision_ocr_document_with_provider(
+            data, fmt, private_only=private_only
+        )
         warnings.extend(vision_warnings)
         if vision_md.strip():
             markdown = vision_md
             ocr_used = True
-            method = f"openrouter-vision ({VISION_OCR_MODEL})"
+            method = vision_provider or f"openrouter-vision ({VISION_OCR_MODEL})"
 
     if not markdown.strip():
         warnings.append("هیچ متنی از این سند استخراج نشد؛ لطفاً کیفیت تصویر یا فرمت فایل را بررسی کنید.")
@@ -607,6 +716,7 @@ async def convert_documents(
     files: Sequence[tuple[str, bytes]],
     *,
     max_files: int = MAX_FILES_PER_REQUEST,
+    private_only: Optional[bool] = None,
 ) -> List[ParsedDocument]:
     """
     پردازش دسته‌ایِ پیوست‌های multipart.
@@ -628,7 +738,7 @@ async def convert_documents(
 
     async def _guarded(name: str, data: bytes) -> ParsedDocument:
         async with semaphore:
-            return await process_document(data, name)
+            return await process_document(data, name, private_only=private_only)
 
     results = await asyncio.gather(
         *(_guarded(name, data) for name, data in payloads), return_exceptions=True
@@ -678,7 +788,21 @@ def provider_health() -> dict:
         "docling_import_error": DOCLING_IMPORT_ERROR,
         "docling_init_error": _converter_init_error,
         "vision_ocr_model": VISION_OCR_MODEL,
-        "vision_ocr_ready": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
+        "keypool_vision_model": os.environ.get("KEYPOOL_VISION_MODEL", KEYPOOL_VISION_MODEL),
+        "keypool_vision_ready": bool(
+            os.environ.get("KEYPOOL_BASE_URL", "").strip()
+            and os.environ.get("KEYPOOL_API_KEY", "").strip()
+            and not _is_private_only()
+        ),
+        "ocr_private_only": _is_private_only(),
+        "vision_ocr_ready": bool(
+            os.environ.get("OPENROUTER_API_KEY", "").strip()
+            or (
+                os.environ.get("KEYPOOL_BASE_URL", "").strip()
+                and os.environ.get("KEYPOOL_API_KEY", "").strip()
+                and not _is_private_only()
+            )
+        ),
         "supported_extensions": sorted(SUPPORTED_EXTENSIONS),
         "limits": {
             "max_file_bytes": MAX_FILE_BYTES,
