@@ -54,10 +54,13 @@ def test_unused_twenty_litellm_and_searxng_containers_removed():
     modern = yaml.safe_load((ROOT / "docker-compose.modern-stack.yml").read_text(encoding="utf-8"))
     assert modern.get("services") == {}
 
+    # keypool is intentionally retained on main for the Dec 16 cutover (#1782/#1785);
+    # verify it stays bounded by mem_limit rather than removed.
     keypool = yaml.safe_load(
         (ROOT / "scripts/infra/key_pool/docker-compose.keypool.yml").read_text(encoding="utf-8")
     )
-    assert keypool.get("services") == {}
+    kp_services = keypool.get("services") or {}
+    assert "keypool" in kp_services and kp_services["keypool"].get("mem_limit")
 
     research = yaml.safe_load(
         (ROOT / "docker/research-stack/docker-compose.yml").read_text(encoding="utf-8")
