@@ -160,22 +160,48 @@ step_provider_keys() {
   echo "no provider-style API keys in tracked files"
 }
 
-# frontend: lint is non-blocking like CI; build is blocking (in --affected mode, lint changed files + tsc).
+LOCAL_CI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# Helper: hydrate node_modules from lockfile-hashed golden cache (fixes Turbopack symlink errors).
+hydrate_deps() {
+  local app_dir="$1"
+  if [ -x "$LOCAL_CI_ROOT/scripts/dev/hydrate_worktree_deps.sh" ]; then
+    bash "$LOCAL_CI_ROOT/scripts/dev/hydrate_worktree_deps.sh" "$app_dir"
+  elif [ ! -d "$app_dir/node_modules" ]; then
+    (cd "$app_dir" && npm ci --no-audit --no-fund)
+  fi
+}
+
+# Helper: run non-blocking oxlint and print only its concise summary lines.
+run_oxlint_summary() {
+  local out
+  if out="$(npm run -s lint:oxlint 2>&1)"; then
+    printf '%s\n' "$out" | tail -n 3
+  else
+    printf '%s\n' "$out" | grep -E '^(Found |Finished in )' || printf '%s\n' "$out" | tail -n 5
+    echo "oxlint reported findings (non-blocking, as in CI)"
+  fi
+}
+
+# frontend: eslint --quiet (errors block, warnings muted); oxlint/TS7 summarized; build blocking.
 step_frontend() {
   (
+    hydrate_deps "$LOCAL_CI_ROOT/output_apps/enterprise_hub/frontend"
     cd output_apps/enterprise_hub/frontend
-    [ -d node_modules ] || npm ci
     if [ "$AFFECTED" = "1" ] && ! changed_matches '^output_apps/enterprise_hub/frontend/(package(-lock)?\.json|next\.config\.)'; then
       mapfile -t fe_files < <(printf '%s\n' "$CHANGED" | sed -n 's|^output_apps/enterprise_hub/frontend/||p' | grep -E '\.(ts|tsx)$' || true)
       if [ "${#fe_files[@]}" -gt 0 ]; then
-        npx eslint "${fe_files[@]}" || echo "ESLint reported errors (non-blocking, as in CI)"
+        npx eslint --quiet "${fe_files[@]}"
       fi
       npx tsc --noEmit
       return 0
     fi
-    npm run lint:oxlint || echo "oxlint reported findings (non-blocking, as in CI)"
-    npm run lint || echo "ESLint reported errors (non-blocking, as in CI)"
-    npm run typecheck:ts7 || echo "TypeScript 7 type-check reported errors (report-only, as in CI)"
+    run_oxlint_summary
+    npm run lint -- --quiet
+    ts7_out="$(npm run -s typecheck:ts7 2>&1)" || {
+      ts7_cnt="$(printf '%s\n' "$ts7_out" | grep -c 'error TS' || true)"
+      echo "TypeScript 7 type-check reported ${ts7_cnt} error(s) (report-only, as in CI)"
+    }
     NEXT_TELEMETRY_DISABLED=1 npm run build
   )
 }
@@ -251,8 +277,8 @@ fi
 # Jest and the Postgres specs stay in CI.
 step_backend() {
   (
+    hydrate_deps "$LOCAL_CI_ROOT/output_apps/enterprise_hub"
     cd output_apps/enterprise_hub
-    [ -d node_modules ] || npm ci --no-audit --no-fund
     if [ "$AFFECTED" = "1" ]; then
       npx tsc --noEmit
       mapfile -t be_files < <(printf '%s\n' "$CHANGED" | sed -n 's|^output_apps/enterprise_hub/||p' | grep -v '^frontend/' | grep -E '\.ts$' || true)
@@ -261,7 +287,7 @@ step_backend() {
       fi
       return 0
     fi
-    npm run lint:oxlint || echo "oxlint reported findings (non-blocking, as in CI)"
+    run_oxlint_summary
     npx tsc --noEmit
     npm run typecheck:ts7 || echo "TypeScript 7 type-check reported errors (report-only, as in CI)"
   )
@@ -301,13 +327,11 @@ fi
 # fresh DB migrations: build the hub DB from zero on a throwaway Postgres 17 container
 # (scripts/dev/fresh_db_migrate.sh). Only when migrations or the data source changed.
 step_fresh_db() {
-  if [ ! -d output_apps/enterprise_hub/node_modules ]; then
-    (cd output_apps/enterprise_hub && npm ci --ignore-scripts --no-audit --no-fund) || return 1
-  fi
+  hydrate_deps "$LOCAL_CI_ROOT/output_apps/enterprise_hub" || return 1
   bash scripts/dev/fresh_db_migrate.sh
 }
 
-if changed_matches '^output_apps/enterprise_hub/(migrations/|data-source\.ts$)|^scripts/dev/(fresh_db_migrate|rls_coverage)\.sh$|^scripts/dev/rls_allowlist\.txt$'; then
+if changed_matches '^output_apps/enterprise_hub/(migrations/|data-source\.ts$)|^scripts/dev/(fresh_db_migrate|rls_coverage)\.sh$|^scripts/dev/revert_all_migrations\.cjs$|^scripts/dev/rls_allowlist\.txt$'; then
   if ! have docker || ! docker info >/dev/null 2>&1; then
     skip_step "fresh DB migrations" "docker not available (start docker, then run scripts/dev/fresh_db_migrate.sh)"
   elif ! have npm; then
