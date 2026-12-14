@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FormData, Response } from 'undici';
 import { SentenceSplitter, noSourceAnswer } from './brain.js';
-import { cfg, validateConfig } from './config.js';
+import { cfg, collectUniqueKeys, validateConfig } from './config.js';
 import { LEGAL_VOCAB, repairLegalTerms } from './legal-terms.js';
 import { speakDates, speakable } from './speak.js';
-import { clean, geminiNote, isPromptEcho, transcribe, transcribeDetailed, weightedLogprob } from './stt.js';
+import { assemblyaiCooldowns, clean, geminiNote, groqCooldowns, isPromptEcho, transcribe, transcribeDetailed, weightedLogprob } from './stt.js';
 import { looksIncomplete, sameWord, stripEcho } from './turn.js';
 
 // tests never reach a real provider: keys from the local key pool are dropped; tests set their own
 cfg.geminiKeys = [];
+cfg.assemblyaiKeys = [];
 cfg.judgeGatewayKey = '';
 cfg.judgeToken = '';
 
@@ -362,5 +363,152 @@ test('hybrid STT always returns text and provider: Gemini all failing, and Whisp
   } finally {
     cfg.sttProvider = prev.p; cfg.groqKeys = prev.g; cfg.geminiKeys = prev.m; cfg.sttMode = prev.mode;
     cfg.geminiSttModels = prev.models;
+  }
+});
+
+const clearSttCooldowns = () => {
+  (groqCooldowns as unknown as { until: Map<string, number> }).until.clear();
+  (assemblyaiCooldowns as unknown as { until: Map<string, number> }).until.clear();
+};
+
+test('collectUniqueKeys deduplicates comma list and individual slots while preserving order', () => {
+  assert.deepEqual(
+    collectUniqueKeys(' k1 , k2, ,k1 ', ['k2', 'k3', '', ' k4 ']),
+    ['k1', 'k2', 'k3', 'k4'],
+  );
+  assert.deepEqual(collectUniqueKeys('', ['', '  ']), []);
+});
+
+test('STT falls back to AssemblyAI Sync EU when Groq fails in whisper mode', async () => {
+  const prev = {
+    p: cfg.sttProvider, g: cfg.groqKeys, m: cfg.geminiKeys, a: cfg.assemblyaiKeys,
+    mode: cfg.sttMode, url: cfg.assemblyaiUrl, model: cfg.assemblyaiModel,
+  };
+  cfg.sttProvider = 'groq';
+  cfg.groqKeys = ['g1'];
+  cfg.geminiKeys = [];
+  cfg.assemblyaiKeys = ['aai-key-1'];
+  cfg.sttMode = 'whisper';
+  const calls: { url: string; auth: string; aaiModel?: string; hasAudio?: boolean }[] = [];
+  try {
+    clearSttCooldowns();
+    const res = await transcribeDetailed(new Int16Array(1600), new AbortController().signal, (async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const form = init?.body instanceof FormData ? init.body : null;
+      calls.push({
+        url: String(url),
+        auth: headers.Authorization ?? '',
+        aaiModel: headers['X-AAI-Model'],
+        hasAudio: form ? form.get('audio') instanceof Blob : false,
+      });
+      if (String(url).includes('groq')) return new Response('rate limit', { status: 429 });
+      return new Response(JSON.stringify({ text: 'مهلت تجدیدنظر چند روز است؟', confidence: 0.77 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof import('./http.js').fetchProxied);
+    assert.equal(res.text, 'مهلت تجدیدنظر چند روز است؟');
+    assert.equal(res.logprob, null);
+    assert.equal(res.provider, `assemblyai:${cfg.assemblyaiModel}`);
+    const aaiCall = calls.find((c) => c.url === cfg.assemblyaiUrl);
+    assert.ok(aaiCall, 'AssemblyAI endpoint was called');
+    assert.equal(aaiCall.auth, 'aai-key-1');
+    assert.equal(aaiCall.aaiModel, cfg.assemblyaiModel);
+    assert.equal(aaiCall.hasAudio, true);
+  } finally {
+    cfg.sttProvider = prev.p; cfg.groqKeys = prev.g; cfg.geminiKeys = prev.m; cfg.assemblyaiKeys = prev.a;
+    cfg.sttMode = prev.mode; cfg.assemblyaiUrl = prev.url; cfg.assemblyaiModel = prev.model;
+    clearSttCooldowns();
+  }
+});
+
+test('AssemblyAI confidence below floor returns empty transcript and blocks Gemini noise hallucination', async () => {
+  const prev = {
+    p: cfg.sttProvider, g: cfg.groqKeys, m: cfg.geminiKeys, a: cfg.assemblyaiKeys,
+    mode: cfg.sttMode, minConf: cfg.assemblyaiMinConfidence,
+  };
+  cfg.sttProvider = 'groq';
+  cfg.groqKeys = ['g1'];
+  cfg.geminiKeys = ['m1'];
+  cfg.assemblyaiKeys = ['aai-1'];
+  cfg.sttMode = 'hybrid';
+  cfg.assemblyaiMinConfidence = 0.45;
+  try {
+    clearSttCooldowns();
+    const res = await transcribeDetailed(new Int16Array(1600), new AbortController().signal, (async (url) => {
+      if (String(url).includes('groq')) return new Response('quota', { status: 429 });
+      if (String(url).includes('assemblyai')) {
+        return new Response(JSON.stringify({ text: 'نویز نامفهوم', confidence: 0.28 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'سوال ساختگی روی نویز' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof import('./http.js').fetchProxied);
+    assert.equal(res.text, '');
+    assert.equal(res.logprob, null);
+    assert.equal(res.provider, `assemblyai:${cfg.assemblyaiModel}`);
+  } finally {
+    cfg.sttProvider = prev.p; cfg.groqKeys = prev.g; cfg.geminiKeys = prev.m; cfg.assemblyaiKeys = prev.a;
+    cfg.sttMode = prev.mode; cfg.assemblyaiMinConfidence = prev.minConf;
+    clearSttCooldowns();
+  }
+});
+
+test('hybrid failover: AssemblyAI gates Gemini when Groq fails; double failover falls back to Gemini', async () => {
+  const prev = {
+    p: cfg.sttProvider, g: cfg.groqKeys, m: cfg.geminiKeys, a: cfg.assemblyaiKeys,
+    mode: cfg.sttMode, models: cfg.geminiSttModels,
+  };
+  cfg.sttProvider = 'groq';
+  cfg.groqKeys = ['g1'];
+  cfg.geminiKeys = ['m1'];
+  cfg.assemblyaiKeys = ['aai-1'];
+  cfg.sttMode = 'hybrid';
+  cfg.geminiSttModels = ['pref-model'];
+  const sig = new AbortController().signal;
+  try {
+    // 1) Groq down, AssemblyAI confident, Gemini succeeds -> gemini:<model>+assemblyai-gate
+    clearSttCooldowns();
+    const gated = await transcribeDetailed(new Int16Array(1600), sig, (async (url) => {
+      if (String(url).includes('groq')) return new Response('quota', { status: 429 });
+      if (String(url).includes('assemblyai')) {
+        return new Response(JSON.stringify({ text: 'آخرین آرای وحدت رویه', confidence: 0.76 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'آخرین آرای وحدت رویه چیست؟' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof import('./http.js').fetchProxied);
+    assert.equal(gated.text, 'آخرین آرای وحدت رویه چیست؟');
+    assert.equal(gated.logprob, null);
+    assert.equal(gated.provider, 'gemini:pref-model+assemblyai-gate');
+
+    // 2) Groq down, AssemblyAI confident, Gemini fails -> AssemblyAI own text + note
+    clearSttCooldowns();
+    const aaiWins = await transcribeDetailed(new Int16Array(1600), sig, (async (url) => {
+      if (String(url).includes('groq')) return new Response('quota', { status: 429 });
+      if (String(url).includes('assemblyai')) {
+        return new Response(JSON.stringify({ text: 'حکم چک بلامحل چیست؟', confidence: 0.81 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 429 });
+    }) as typeof import('./http.js').fetchProxied);
+    assert.equal(aaiWins.text, 'حکم چک بلامحل چیست؟');
+    assert.equal(aaiWins.logprob, null);
+    assert.equal(aaiWins.provider, `assemblyai:${cfg.assemblyaiModel}`);
+    assert.equal(aaiWins.note, 'pref-model lost: 429');
+
+    // 3) Both Groq and AssemblyAI fail -> gemini-fallback
+    clearSttCooldowns();
+    const gemFallback = await transcribeDetailed(new Int16Array(1600), sig, (async (url) => {
+      if (String(url).includes('groq')) return new Response('quota', { status: 429 });
+      if (String(url).includes('assemblyai')) return new Response('down', { status: 503 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'پاسخ از جمینای' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof import('./http.js').fetchProxied);
+    assert.equal(gemFallback.text, 'پاسخ از جمینای');
+    assert.equal(gemFallback.logprob, null);
+    assert.ok(gemFallback.provider.startsWith('gemini-fallback:pref-model'));
+  } finally {
+    cfg.sttProvider = prev.p; cfg.groqKeys = prev.g; cfg.geminiKeys = prev.m; cfg.assemblyaiKeys = prev.a;
+    cfg.sttMode = prev.mode; cfg.geminiSttModels = prev.models;
+    clearSttCooldowns();
   }
 });

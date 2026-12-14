@@ -578,7 +578,7 @@ Request early access and we will contact you.`}</code>
               llms.txt
             </a>
           </div>
-          <span className="font-mono text-[10px] text-slate-500">
+          <span className="font-mono text-[10px] text-slate-400">
             © {new Date().getFullYear()} Roxira
           </span>
         </div>
@@ -620,8 +620,9 @@ Request early access and we will contact you.`}</code>
                   create an account, an API key or an invoice. We will contact you.
                 </p>
                 <div>
-                  <label className="block text-slate-400 mb-1 text-xs">What are you interested in?</label>
+                  <label htmlFor="en-lead-plan" className="block text-slate-400 mb-1 text-xs">What are you interested in?</label>
                   <select
+                    id="en-lead-plan"
                     value={leadPlan}
                     onChange={(e) => setLeadPlan(e.target.value as LeadPlan)}
                     disabled={leadLoading}
@@ -633,8 +634,9 @@ Request early access and we will contact you.`}</code>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1 text-xs">Your name</label>
+                  <label htmlFor="en-lead-name" className="block text-slate-400 mb-1 text-xs">Your name</label>
                   <input
+                    id="en-lead-name"
                     type="text"
                     required
                     placeholder="Full name"
@@ -645,8 +647,9 @@ Request early access and we will contact you.`}</code>
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1 text-xs">Company / legal entity</label>
+                  <label htmlFor="en-lead-company" className="block text-slate-400 mb-1 text-xs">Company / legal entity</label>
                   <input
+                    id="en-lead-company"
                     type="text"
                     required
                     placeholder="e.g. Acme FinTech Corp"
@@ -657,8 +660,9 @@ Request early access and we will contact you.`}</code>
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1 text-xs">Corporate email</label>
+                  <label htmlFor="en-lead-email" className="block text-slate-400 mb-1 text-xs">Corporate email</label>
                   <input
+                    id="en-lead-email"
                     type="email"
                     required
                     placeholder="name@company.com"
@@ -669,8 +673,9 @@ Request early access and we will contact you.`}</code>
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1 text-xs">Phone (with country code)</label>
+                  <label htmlFor="en-lead-phone" className="block text-slate-400 mb-1 text-xs">Phone (with country code)</label>
                   <input
+                    id="en-lead-phone"
                     type="tel"
                     required
                     placeholder="+971 ..."

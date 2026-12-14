@@ -25,7 +25,13 @@ import {
   listPurchaseOrders,
   listSupplierInvoices,
 } from "@/lib/api/purchasing-client";
+import { getMyTenant } from "@/lib/api/tenants-client";
 import { formatJalaliDate } from "@/lib/fa-format";
+import {
+  formatPackUiBadge,
+  resolvePackUiCapabilities,
+  type TenantPackProfile,
+} from "@/lib/pack-capabilities-guard";
 import { cn } from "@/lib/utils";
 
 import { PurchasingStats } from "@/components/purchasing/purchasing-stats";
@@ -106,6 +112,8 @@ export default function PurchasingCyclePage() {
   const canApprove = can("inventory", "approve");
   const canPost = can("inventory", "post");
   const canAdmin = can("inventory", "admin");
+  const [tenantPack, setTenantPack] = useState<TenantPackProfile | null>(null);
+  const packCaps = useMemo(() => resolvePackUiCapabilities(tenantPack), [tenantPack]);
 
   useEffect(() => {
     if (!canRead) return;
@@ -117,11 +125,13 @@ export default function PurchasingCyclePage() {
       listPurchaseOrders(undefined, controller.signal),
       listGoodsReceipts(undefined, controller.signal),
       listSupplierInvoices(controller.signal),
+      getMyTenant(controller.signal).catch(() => null),
     ])
-      .then(([ordersData, receiptsData, invoicesData]) => {
+      .then(([ordersData, receiptsData, invoicesData, tenantRes]) => {
         setOrders(ordersData);
         setReceipts(receiptsData);
         setInvoices(invoicesData);
+        if (tenantRes) setTenantPack(tenantRes as TenantPackProfile);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
@@ -203,13 +213,24 @@ export default function PurchasingCyclePage() {
   }
 
   return (
-    <div className="flex flex-col gap-6" data-testid="purchasing-cycle-page">
+    <div
+      className="flex flex-col gap-6"
+      dir={packCaps.direction}
+      data-testid="purchasing-cycle-page"
+    >
       <PageHeader
         title="چرخه خرید و تدارکات"
         description="سفارش‌های خرید، رسید انبار، تطبیق ۳-طرفه صورتحساب و تخصیص هزینه‌های سربار خرید"
         icon={<ShoppingBag className="size-6 text-indigo-600" />}
         actions={
           <div className="flex flex-wrap items-center gap-2.5">
+            <Badge
+              variant="outline"
+              className="text-xs font-normal text-foreground"
+              data-testid="purchasing-pack-capabilities"
+            >
+              {formatPackUiBadge(packCaps)}
+            </Badge>
             <Button
               variant="outline"
               size="sm"

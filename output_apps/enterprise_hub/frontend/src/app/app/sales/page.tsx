@@ -25,7 +25,13 @@ import {
   listSalesOrders,
   listSalesQuotations,
 } from "@/lib/api/sales-client";
+import { getMyTenant } from "@/lib/api/tenants-client";
 import { formatJalaliDate } from "@/lib/fa-format";
+import {
+  formatPackUiBadge,
+  resolvePackUiCapabilities,
+  type TenantPackProfile,
+} from "@/lib/pack-capabilities-guard";
 import { formatSalesCycleError } from "@/lib/sales-cycle-ui";
 import { cn } from "@/lib/utils";
 
@@ -97,6 +103,7 @@ export default function SalesCyclePage() {
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [quotations, setQuotations] = useState<SalesQuotation[]>([]);
   const [deliveries, setDeliveries] = useState<SalesDelivery[]>([]);
+  const [tenantPack, setTenantPack] = useState<TenantPackProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -138,11 +145,13 @@ export default function SalesCyclePage() {
       listSalesOrders(undefined, controller.signal),
       listSalesQuotations(undefined, controller.signal),
       listSalesDeliveries(undefined, controller.signal),
+      getMyTenant(controller.signal).catch(() => null),
     ])
-      .then(([ordersRes, quotesRes, delivRes]) => {
+      .then(([ordersRes, quotesRes, delivRes, tenantRes]) => {
         setOrders(ordersRes.data || []);
         setQuotations(quotesRes.data || []);
         setDeliveries(delivRes.data || []);
+        if (tenantRes) setTenantPack(tenantRes as TenantPackProfile);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
@@ -206,6 +215,8 @@ export default function SalesCyclePage() {
     );
   }, [deliveries, search]);
 
+  const packCaps = useMemo(() => resolvePackUiCapabilities(tenantPack), [tenantPack]);
+
   if (accessLoading) {
     return <LoadingLine />;
   }
@@ -222,13 +233,24 @@ export default function SalesCyclePage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 p-4 sm:p-6 lg:p-8" data-testid="sales-cycle-page">
+    <div
+      className="flex flex-col gap-6 p-4 sm:p-6 lg:p-8"
+      dir={packCaps.direction}
+      data-testid="sales-cycle-page"
+    >
       {/* Top Header */}
       <PageHeader
         title="چرخه فروش"
         description="پیش‌فاکتورها، سفارشات فروش، حواله‌های خروج کالا و سطوح قیمت"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              variant="outline"
+              className="text-xs font-normal text-foreground"
+              data-testid="sales-pack-capabilities"
+            >
+              {formatPackUiBadge(packCaps)}
+            </Badge>
             <Button
               variant="outline"
               size="sm"

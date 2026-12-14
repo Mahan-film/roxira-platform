@@ -31,6 +31,7 @@ export const metadata: Metadata = {
     siteName: "روکسیرا",
     locale: "fa_IR",
     type: "website",
+    images: [{ url: "https://roxira.ir/icons/roxira-512.png", width: 512, height: 512, alt: "روکسیرا" }],
   },
 };
 

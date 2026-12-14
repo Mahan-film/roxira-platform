@@ -162,10 +162,14 @@ function routeRequest(request: NextRequest, requestHeaders: Headers): NextRespon
     if (hasPrefix(pathname, "/admin")) {
       return NextResponse.next({ request: { headers: requestHeaders } });
     }
-    // The Persian suite (`/app/*`) is Iran-only; international users get the English
-    // account panel at `/en/app` instead of a dead end.
+    // Unified /app/* dual-domain shell: preserve 308 compatibility for legacy /en/app/* bookmarks.
+    if (hasPrefix(pathname, "/en/app")) {
+      const targetPath = pathname.replace(/^\/en/, "") || "/app";
+      return NextResponse.redirect(new URL(targetPath + request.nextUrl.search, request.nextUrl), 308);
+    }
+    // Serve /app/* directly on roxira.net (RootLayout sets lang="en" dir="ltr").
     if (hasPrefix(pathname, "/app")) {
-      return NextResponse.redirect(new URL("/en/app", request.nextUrl));
+      return NextResponse.next();
     }
     // مسیرهای داخلی سازمانی در پورتال بین‌المللی به ریشه بازگردانده می‌شوند تا هیچ نشت دامنه‌ای به دامنه .ir رخ ندهد
     if (ROXIRA_ONLY_PATHS.some((path) => hasPrefix(pathname, path))) {
