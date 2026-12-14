@@ -661,11 +661,11 @@ cmd_migrate() {
 
 pgbouncer_reconnect() {  # flush PgBouncer server connections + prepared-statement cache after DDL migrations
   if rsh "docker inspect -f '{{.State.Running}}' '$PGBOUNCER_CONTAINER' 2>/dev/null | grep -qx true"; then
-    log "reconnecting PgBouncer pool ($PGBOUNCER_CONTAINER) to clear prepared-statement cache"
-    rsh "docker exec '$PGBOUNCER_CONTAINER' sh -ceu 'PGPASSWORD=\"\${DB_PASSWORD:?missing DB_PASSWORD}\" psql -h 127.0.0.1 -p 6432 -U \"\$DB_USER\" -d pgbouncer -v ON_ERROR_STOP=1 -c \"RECONNECT;\"'" \
-      || die "PgBouncer RECONNECT failed; backend prepared-statement cache may be stale"
+    log "restarting PgBouncer pool ($PGBOUNCER_CONTAINER) to clear prepared-statement cache"
+    rsh "docker restart '$PGBOUNCER_CONTAINER' >/dev/null && docker inspect -f '{{.State.Running}}' '$PGBOUNCER_CONTAINER' 2>/dev/null | grep -qx true" \
+      || die "PgBouncer restart failed; backend prepared-statement cache may be stale"
   else
-    log "PgBouncer container $PGBOUNCER_CONTAINER not running; skipping RECONNECT"
+    log "PgBouncer container $PGBOUNCER_CONTAINER not running; skipping PgBouncer pool refresh"
   fi
 }
 
