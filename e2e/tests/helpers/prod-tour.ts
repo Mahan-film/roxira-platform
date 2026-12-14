@@ -50,6 +50,7 @@ export async function signUpThroughUi(page: Page, creds = freshCredentials()): P
   await page.locator('#pw-email').fill(creds.email);
   await page.locator('#pw-password').fill(creds.password);
   await page.locator('#pw-org').fill(creds.organization);
+  await page.locator('#pw-accept-terms').check();
   await page.getByRole('button', { name: 'ساخت حساب' }).click();
   await page.waitForURL(/\/app/, { timeout: 30_000 });
   const raw = await page.evaluate((k) => window.localStorage.getItem(k), SESSION_KEY);

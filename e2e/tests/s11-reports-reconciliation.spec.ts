@@ -47,6 +47,7 @@ test.describe('S11 · multi-column trial balance, cash flow & cost-centre report
         password,
         displayName: 'S11 Reports Tester',
         organizationName: `شرکت تست گزارش‌های مالی ${suffix}`,
+        acceptTerms: true,
       },
     });
     const signupText = await signupRes.text();

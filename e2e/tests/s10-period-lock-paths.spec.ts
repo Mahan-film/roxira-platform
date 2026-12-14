@@ -39,6 +39,7 @@ test.describe('S10 · locked-period 423 refusal across petty cash, cheques, and 
         password,
         displayName: 'S10 Lock Tester',
         organizationName: `شرکت تست قفل دوره ${suffix}`,
+        acceptTerms: true,
       },
     });
     const signupText = await signupRes.text();
