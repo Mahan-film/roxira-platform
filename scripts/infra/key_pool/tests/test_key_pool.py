@@ -43,7 +43,7 @@ def test_render_shape_and_no_secret_values():
     paid2 = [m for m in cfg["model_list"] if m["model_name"] == "agent-free-paid__r2"]
     assert paid2 and all(m["litellm_params"]["model"] == "openrouter/deepseek/deepseek-v4.1-flash" for m in paid2)
     fb = {k: v for f in cfg["router_settings"]["fallbacks"] for k, v in f.items()}
-    assert fb["agent-strong-free"] == ["gemini-best"]  # Gemini ladder before paid DeepSeek (owner 2026-10-16)
+    assert fb["agent-strong-free"] == ["gemini-best", "agent-free-paid"]  # Gemini ladder then paid DeepSeek
     assert fb["agent-light-free"] == ["agent-strong-free", "agent-free-paid"]
     assert fb["agent-free"] == ["agent-free-paid"]
     assert cfg["router_settings"]["routing_strategy"] == "simple-shuffle"
@@ -204,7 +204,10 @@ def test_product_free_falls_back_to_private_and_paid_has_prices():
     fb = {k: v for d in cfg["router_settings"].get("fallbacks", []) for k, v in d.items()}
     assert fb["product-free"] == ["private"]
     paid = [m for m in cfg["model_list"] if m["model_name"] == "private"]
-    assert paid and all(m["litellm_params"].get("input_cost_per_token", 0) > 0 for m in paid)
+    or_paid = [m for m in paid if m["model_info"]["id"].split(":")[1] == "openrouter-private"]
+    zai_paid = [m for m in paid if m["model_info"]["id"].split(":")[1] == "zai-private"]
+    assert or_paid and all(m["litellm_params"].get("input_cost_per_token", 0) > 0 for m in or_paid)
+    assert zai_paid and all(m["litellm_params"].get("input_cost_per_token") == 0 for m in zai_paid)
 
 
 def test_free_tier_deployments_cost_zero():
@@ -341,8 +344,10 @@ def test_summarize_cheap_then_free_ladder_and_cheap_agent_order():
 # ---- every key of every provider (owner decision 2026-10-22) ----
 
 SLOT_PROVIDERS = ["groq", "sambanova", "mistral", "gemini", "nvidia-nim", "cloudflare-ai",
-                  "deepseek", "chutes", "together", "fireworks", "openrouter-private"]
-NEW_PROVIDERS = {"nvidia-nim", "cloudflare-ai", "deepseek", "chutes", "together", "fireworks"}
+                  "deepseek", "chutes", "together", "fireworks", "openrouter-private",
+                  "zai", "zai-private", "runcrate", "cerebras"]
+NEW_PROVIDERS = {"nvidia-nim", "cloudflare-ai", "deepseek", "chutes", "together", "fireworks",
+                 "zai", "zai-private", "runcrate", "cerebras"}
 
 
 def _fb(cfg):
@@ -354,7 +359,7 @@ def test_every_provider_has_four_key_slots():
     for name in SLOT_PROVIDERS:
         keys = p["providers"][name]["keys"]
         base = keys[0]
-        assert keys == [base, f"{base}_2", f"{base}_3", f"{base}_4"], name
+        assert len(keys) >= 4 and keys == [base] + [f"{base}_{i}" for i in range(2, len(keys) + 1)], name
     names = kc.all_key_names(p)
     assert "CF_ACCOUNT_ID" in names and "DEEPSEEK_API_KEY_4" in names and "OPENROUTER_API_KEY_AGENTS_4" in names
 
@@ -438,10 +443,16 @@ def test_private_group_stays_product_keys_only_and_refuses_new_free_or_may_log()
     p = pool()
     every = set(kc.all_key_names(p))
     deps = kc.group_deployments(p, "private", every)
-    assert {d.key_env for d in deps} == {"OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY_3",
-                                         "OPENROUTER_API_KEY_4"}
-    assert all(d.provider == "openrouter-private" and d.extra_body["provider"]["data_collection"] == "deny" for d in deps)
-    for bad in ("deepseek", "nvidia-nim", "cloudflare-ai", "chutes", "together", "fireworks"):
+    assert {d.key_env for d in deps} == {
+        "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY_3", "OPENROUTER_API_KEY_4",
+        "ZAI_API_KEY", "ZAI_API_KEY_2", "ZAI_API_KEY_3", "ZAI_API_KEY_4", "ZAI_API_KEY_5", "ZAI_API_KEY_6",
+    }
+    assert {d.provider for d in deps} == {"openrouter-private", "zai-private"}
+    for d in deps:
+        assert d.data_policy == "no_train" and d.tier == "paid"
+        if d.provider == "openrouter-private":
+            assert d.extra_body["provider"]["data_collection"] == "deny"
+    for bad in ("deepseek", "nvidia-nim", "cloudflare-ai", "chutes", "together", "fireworks", "zai", "runcrate", "cerebras"):
         q = pool()
         q["groups"]["private"]["providers"] = ["openrouter-private", bad]
         with pytest.raises(kc.PoolError):
@@ -550,6 +561,8 @@ def test_unverified_providers_stay_out_of_customer_facing_groups():
             assert m["litellm_params"]["model"].split("/")[0] not in bad, (name, m["litellm_params"]["model"])
             assert "llm.chutes.ai" not in str(m["litellm_params"].get("api_base"))
             assert "cloudflare" not in str(m["litellm_params"].get("api_base"))
+            assert "api.runcrate.ai" not in str(m["litellm_params"].get("api_base"))
+            assert "api.cerebras.ai" not in str(m["litellm_params"].get("api_base"))
     assert any(m["model_name"].startswith("candidates") for m in cfg["model_list"])
 
 
@@ -573,7 +586,7 @@ def test_virtual_keys_are_agent_only_and_budgeted():
     import virtual_keys
     pool = kc.load_pool()
     specs = pool["gateway"]["virtual_keys"]
-    assert set(specs) == {"mac-agents", "laptop-mahansudo-srv"}
+    assert set(specs) == {"mac-agents", "laptop-mahansudo-srv", "box-lanes"}
     assert specs["mac-agents"]["max_budget_usd"] == 3 and specs["laptop-mahansudo-srv"]["max_budget_usd"] == 2
     for spec in specs.values():  # agents never get the customer-data or product groups
         assert "private" not in spec["models"] and not any(m.startswith(("vip-", "product", "best-product")) for m in spec["models"])
@@ -666,3 +679,27 @@ def test_router_retry_policy_and_max_fallbacks_cover_every_chain():
     p = pool()
     p["gateway"]["router"]["max_fallbacks"] = 99
     assert render_litellm.render(p, set(FAKE_ENV))["router_settings"]["max_fallbacks"] == 99
+
+
+def test_zai_six_key_pool_serves_private_vip_and_vision_without_openrouter():
+    p = pool()
+    zai_only = {f"ZAI_API_KEY{s}" for s in ("", "_2", "_3", "_4", "_5", "_6")} | {"KEYPOOL_MASTER_KEY"}
+    cfg = render_litellm.render(p, zai_only)
+    priv = [m for m in cfg["model_list"] if m["model_name"] == "private"]
+    assert {m["litellm_params"]["api_key"] for m in priv} == {f"os.environ/ZAI_API_KEY{s}" for s in ("", "_2", "_3", "_4", "_5", "_6")}
+    assert all(m["litellm_params"]["api_base"] == "https://api.z.ai/api/paas/v4" for m in priv)
+    vis = [m for m in cfg["model_list"] if m["model_name"] == "zai-vision"]
+    assert len(vis) == 6 and all(m["litellm_params"]["model"] == "openai/glm-4.6v-flash" for m in vis)
+    vip = [m for m in cfg["model_list"] if m["model_name"].startswith("vip-product")]
+    assert vip and any(m["litellm_params"]["model"] == "openai/glm-4.7-flash" for m in vip)
+
+
+def test_runcrate_six_keys_have_long_cooldown_and_stay_in_agent_and_candidates():
+    p = pool()
+    rc_only = {f"RUNCRATE_API_KEY{s}" for s in ("", "_2", "_3", "_4", "_5", "_6")} | {"KEYPOOL_MASTER_KEY"}
+    cfg = render_litellm.render(p, rc_only)
+    rc_deps = [m for m in cfg["model_list"] if m["litellm_params"].get("api_base") == "https://api.runcrate.ai/v1"]
+    assert rc_deps and all(m["litellm_params"]["cooldown_time"] == 1800 for m in rc_deps)
+    names = {m["model_name"].split("__")[0] for m in rc_deps}
+    assert {"agent-strong-free", "agent-light-free", "best-all", "candidates"} <= names
+    assert not (names & set(CUSTOMER_FACING))

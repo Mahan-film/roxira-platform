@@ -109,4 +109,28 @@ export function validateCountryPack(pack: CountryPack): void {
       }
     }
   }
+
+  if (pack.extensions) {
+    const ext = pack.extensions;
+    if (!ext.chartMapping.scheme.trim() || !ext.chartMapping.defaultChartKey.trim()) {
+      fail(pack, 'extensions.chartMapping requires non-empty scheme and defaultChartKey');
+    }
+    if (!ext.taxEngine.regime.trim()) fail(pack, 'extensions.taxEngine.regime is required');
+    if (!ext.eInvoiceProfile.format.trim() || ext.eInvoiceProfile.cancelWindowHours < 0) {
+      fail(pack, 'extensions.eInvoiceProfile has invalid format or cancelWindowHours');
+    }
+    if (!ext.payrollProfile.exportFormat.trim()) fail(pack, 'extensions.payrollProfile.exportFormat is required');
+    if (ext.entityDimensionHooks.companyIdColumn !== 'company_id' || ext.entityDimensionHooks.branchIdColumn !== 'branch_id') {
+      fail(pack, 'extensions.entityDimensionHooks must bind company_id and branch_id');
+    }
+    if (!ext.dimensionHooks.kost1Key.trim() || !Number.isInteger(ext.dimensionHooks.maxLength) || ext.dimensionHooks.maxLength <= 0) {
+      fail(pack, 'extensions.dimensionHooks requires non-empty kost1Key and positive maxLength');
+    }
+    if (ext.numberingPolicy.partitionBy.length === 0) {
+      fail(pack, 'extensions.numberingPolicy.partitionBy must not be empty');
+    }
+    if (!Number.isInteger(ext.archivePolicy.retentionYears) || ext.archivePolicy.retentionYears < 1 || !ext.archivePolicy.auditFormat.trim()) {
+      fail(pack, 'extensions.archivePolicy requires retentionYears >= 1 and auditFormat');
+    }
+  }
 }
