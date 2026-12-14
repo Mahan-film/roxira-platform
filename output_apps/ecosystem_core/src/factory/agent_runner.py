@@ -93,6 +93,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+import shlex
+
+_REPO_ROOT_FOR_PIPELINE = Path(__file__).resolve().parents[4]
+if str(_REPO_ROOT_FOR_PIPELINE) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT_FOR_PIPELINE))
+
+from src.factory_pipeline import provider_pool, self_heal  # noqa: E402
+from src.factory_pipeline.task_caps import TaskCaps  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Config
@@ -155,6 +163,9 @@ DENYLIST_PATTERNS: tuple[str, ...] = (
 DENYLIST_KEYWORDS: tuple[str, ...] = ("zibal", "/payment", "/auth", "_auth", "auth_", "systemd")
 
 
+VALID_EXECUTORS = ("opencode", "claude")
+
+
 @dataclass
 class RunnerConfig:
     repo: str = DEFAULT_REPO
@@ -168,14 +179,29 @@ class RunnerConfig:
     github_token: str = ""
     openrouter_key: str = ""
     use_worktree: bool = True
+    executor: str = "opencode"
+    keypool_url: str = provider_pool.DEFAULT_KEYPOOL_URL
+    keypool_master_key: str = ""
+    keypool_primary_group: str = provider_pool.DEFAULT_KEYPOOL_PRIMARY_GROUP
+    keypool_fallback_group: str = provider_pool.DEFAULT_KEYPOOL_FALLBACK_GROUP
+    keypool_probe_timeout_secs: float = provider_pool.DEFAULT_PROBE_TIMEOUT_SECS
+    self_heal_max_rounds: int = self_heal.DEFAULT_MAX_HEAL_ROUNDS
+    ci_command: str = self_heal.DEFAULT_CI_COMMAND
+    max_task_usd: float = 0.50
+    env_file: Path | None = None
 
     def __post_init__(self) -> None:
         if self.lock_dir is None:
             self.lock_dir = self.ledger_path.parent / "locks"
+        if self.executor not in VALID_EXECUTORS:
+            raise ValueError(f"unsupported AGENT_EXECUTOR: {self.executor!r} (expected {VALID_EXECUTORS})")
+        self.self_heal_max_rounds = max(0, int(self.self_heal_max_rounds))
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> RunnerConfig:
         env = os.environ if env is None else env
+        raw_executor = env.get("AGENT_EXECUTOR", "opencode").strip().lower() or "opencode"
+        env_file_raw = env.get("AGENT_ENV_FILE", "").strip()
         return cls(
             repo=env.get("GITHUB_REPO", DEFAULT_REPO).strip(),
             model=env.get("AGENT_OPENCODE_MODEL", DEFAULT_MODEL).strip(),
@@ -190,9 +216,33 @@ class RunnerConfig:
                 env.get("AGENT_WORKTREES_ROOT", DEFAULT_WORKTREES_ROOT).strip()
             ),
             github_token=env.get("GITHUB_AGENT_TOKEN", "").strip(),
-            openrouter_key=env.get("OPENROUTER_API_KEY", "").strip(),
+            openrouter_key=(
+                env.get("OPENROUTER_API_KEY", "").strip()
+                or env.get("OPENROUTER_API_KEY_AGENTS", "").strip()
+            ),
             use_worktree=env.get("AGENT_USE_WORKTREE", "1").strip().lower()
             in {"1", "true", "yes", "on"},
+            executor=raw_executor,
+            keypool_url=env.get("AGENT_KEYPOOL_URL", provider_pool.DEFAULT_KEYPOOL_URL).strip()
+            or provider_pool.DEFAULT_KEYPOOL_URL,
+            keypool_master_key=env.get("KEYPOOL_MASTER_KEY", "").strip(),
+            keypool_primary_group=env.get(
+                "AGENT_KEYPOOL_GROUP", provider_pool.DEFAULT_KEYPOOL_PRIMARY_GROUP
+            ).strip()
+            or provider_pool.DEFAULT_KEYPOOL_PRIMARY_GROUP,
+            keypool_fallback_group=env.get(
+                "AGENT_KEYPOOL_FALLBACK_GROUP", provider_pool.DEFAULT_KEYPOOL_FALLBACK_GROUP
+            ).strip(),
+            keypool_probe_timeout_secs=_env_float(
+                env, "AGENT_KEYPOOL_PROBE_TIMEOUT_SECS", provider_pool.DEFAULT_PROBE_TIMEOUT_SECS
+            ),
+            self_heal_max_rounds=_env_int(
+                env, "AGENT_SELF_HEAL_ROUNDS", self_heal.DEFAULT_MAX_HEAL_ROUNDS
+            ),
+            ci_command=env.get("AGENT_CI_COMMAND", self_heal.DEFAULT_CI_COMMAND).strip()
+            or self_heal.DEFAULT_CI_COMMAND,
+            max_task_usd=_env_float(env, "AGENT_MAX_TASK_USD", 0.50),
+            env_file=Path(env_file_raw) if env_file_raw else None,
         )
 
 
@@ -228,6 +278,38 @@ def is_github_actions_runtime(env: dict[str, str] | None = None) -> bool:
     """
     env = os.environ if env is None else env
     return env.get("AGENT_RUNTIME", "").strip() == "github-actions"
+
+
+def is_ci_box_runtime(
+    env: dict[str, str] | None = None, *, use_worktree: bool | None = None
+) -> bool:
+    """Explicit opt-in runtime for the dedicated CI box (roxira-ci.local).
+
+    Fail-closed: requires AGENT_RUNTIME=ci-box AND strict worktree isolation
+    (AGENT_USE_WORKTREE=1 and cfg.use_worktree=True) so an agent never mutates
+    a long-lived checkout in place.
+    """
+    env = os.environ if env is None else env
+    if env.get("AGENT_RUNTIME", "").strip() != "ci-box":
+        return False
+    env_wt = env.get("AGENT_USE_WORKTREE", "").strip().lower() in {"1", "true", "yes", "on"}
+    if use_worktree is False or not env_wt:
+        return False
+    return True
+
+
+def resolve_runtime_gate(
+    env: dict[str, str] | None = None, *, use_worktree: bool = True
+) -> tuple[bool, str]:
+    """Return `(allowed, runtime_or_refusal_status)`."""
+    env = os.environ if env is None else env
+    if is_github_actions_runtime(env):
+        return True, "github-actions"
+    if env.get("AGENT_RUNTIME", "").strip() == "ci-box":
+        if is_ci_box_runtime(env, use_worktree=use_worktree):
+            return True, "ci-box"
+        return False, "refused-ci-box-requires-worktree"
+    return False, "refused-not-actions"
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +640,89 @@ def run_quality_checks(worktree_path: Path, py_files: list[str]) -> tuple[bool, 
     return True, "; ".join(messages)
 
 
+def minimal_executor_env(
+    route: provider_pool.ModelRoute,
+    secret_value: str,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build an explicit, minimal environment scoped to ONE active route/key slot.
+
+    Never copies GITHUB_AGENT_TOKEN or unrelated secrets into the coding agent process.
+    """
+    if route.provider == "openrouter":
+        return minimal_opencode_env(secret_value, base_env=base_env)
+    base_env = os.environ if base_env is None else base_env
+    env: dict[str, str] = {}
+    for key in ("PATH", "HOME"):
+        if base_env.get(key):
+            env[key] = base_env[key]
+    primary_var = provider_pool.PROVIDER_PRIMARY_ENV.get(route.provider)
+    if primary_var and secret_value:
+        env[primary_var] = secret_value
+    if route.provider == "pool" and secret_value:
+        env["OPENAI_API_KEY"] = secret_value
+        if route.base_url:
+            env["OPENAI_BASE_URL"] = route.base_url
+            env["KEYPOOL_BASE_URL"] = route.base_url
+    elif route.base_url:
+        env["OPENAI_BASE_URL"] = route.base_url
+    return env
+
+
+def run_claude(
+    worktree_path: Path,
+    prompt: str,
+    model: str,
+    timeout_secs: int,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess:
+    """Run Claude Code CLI (2.1.x) headless with structured JSON output."""
+    args = [
+        "claude",
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--permission-mode",
+        "acceptEdits",
+    ]
+    if model and not model.startswith(("pool/", "openrouter/")):
+        args.extend(["--model", model])
+    return run_cmd(args, cwd=worktree_path, timeout=timeout_secs, env=env)
+
+
+def run_executor(
+    executor: str,
+    worktree_path: Path,
+    prompt: str,
+    model: str,
+    timeout_secs: int,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess:
+    if executor == "claude":
+        return run_claude(worktree_path, prompt, model, timeout_secs, env)
+    return run_opencode(worktree_path, prompt, model, timeout_secs, env)
+
+
+def run_local_ci(
+    worktree_path: Path,
+    ci_command: str = self_heal.DEFAULT_CI_COMMAND,
+    timeout_secs: int = 300,
+) -> tuple[bool, str]:
+    """Run the configured local CI command (default: scripts/dev/local_ci.sh --affected)."""
+    cmd = (ci_command or "").strip()
+    if not cmd:
+        return True, "local_ci disabled"
+    if cmd == self_heal.DEFAULT_CI_COMMAND and not (worktree_path / "scripts/dev/local_ci.sh").is_file():
+        return True, "local_ci skipped (script absent in worktree)"
+    args = shlex.split(cmd)
+    res = run_cmd(args, cwd=worktree_path, timeout=timeout_secs)
+    if res.returncode == 0:
+        return True, f"local_ci OK ({cmd})"
+    output = (res.stdout + "\n" + res.stderr).strip()
+    return False, f"local_ci failed (exit {res.returncode}):\n{output}"
+
+
 # ---------------------------------------------------------------------------
 # GitHub REST (stdlib urllib — no new dependency; `requests` is not declared
 # anywhere in pyproject.toml/ci/requirements-test.txt for this repo)
@@ -670,115 +835,372 @@ def read_agents_md(repo_dir: Path) -> str:
         return ""
 
 
+_MD_FENCE = chr(96) * 3
+
+
+def _resolve_routes_for_run(
+    cfg: RunnerConfig, repo_dir: Path, env_source: dict[str, str]
+) -> tuple[list[provider_pool.ModelRoute], dict[str, Any]]:
+    effective_env = dict(env_source)
+    if cfg.openrouter_key and not effective_env.get("OPENROUTER_API_KEY"):
+        effective_env["OPENROUTER_API_KEY"] = cfg.openrouter_key
+    if cfg.keypool_master_key and not effective_env.get("KEYPOOL_MASTER_KEY"):
+        effective_env["KEYPOOL_MASTER_KEY"] = cfg.keypool_master_key
+
+    routes, diag = provider_pool.build_route_plan(
+        repo_dir,
+        effective_env,
+        preferred_model=cfg.model,
+        keypool_url=cfg.keypool_url,
+        primary_group=cfg.keypool_primary_group,
+        fallback_group=cfg.keypool_fallback_group,
+        probe_timeout_secs=cfg.keypool_probe_timeout_secs,
+    )
+    if not routes:
+        routes = [
+            provider_pool.ModelRoute(
+                provider="openrouter",
+                model=cfg.model,
+                key_slot="OPENROUTER_API_KEY",
+            )
+        ]
+    return routes, diag
+
+
+def _run_with_failover(
+    *,
+    cfg: RunnerConfig,
+    routes: list[provider_pool.ModelRoute],
+    env_source: dict[str, str],
+    worktree_path: Path,
+    prompt: str,
+) -> tuple[subprocess.CompletedProcess, provider_pool.ModelRoute, dict[str, Any], float]:
+    """Try routes in priority order; rotate immediately on 429/5xx/403/connection errors."""
+    last_proc = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no route executed")
+    last_route = routes[0]
+    last_usage: dict[str, Any] = {"tokens_in": 0, "tokens_out": 0, "cost_usd": None}
+    last_elapsed = 0.0
+
+    for idx, route in enumerate(routes):
+        secret_val = env_source.get(route.key_slot, "")
+        if not secret_val and route.provider == "openrouter":
+            secret_val = cfg.openrouter_key
+        if not secret_val and route.provider == "pool":
+            secret_val = cfg.keypool_master_key
+        env = minimal_executor_env(route, secret_val)
+
+        spend_before = (
+            openrouter_key_usage(secret_val)
+            if route.provider == "openrouter" and secret_val
+            else None
+        )
+        t0 = time.monotonic()
+        raw_proc = run_executor(cfg.executor, worktree_path, prompt, route.model, cfg.task_timeout_secs, env)
+        elapsed = time.monotonic() - t0
+        proc = (
+            raw_proc
+            if raw_proc is not None
+            else subprocess.CompletedProcess(args=[cfg.executor], returncode=0, stdout="", stderr="")
+        )
+        spend_after = (
+            openrouter_key_usage(secret_val)
+            if route.provider == "openrouter" and secret_val
+            else None
+        )
+
+        usage = provider_pool.parse_executor_usage(proc.stdout or "")
+        if spend_before is not None and spend_after is not None:
+            delta = max(0.0, round(spend_after - spend_before, 6))
+            if delta > 0.0 or usage["cost_usd"] is None:
+                usage["cost_usd"] = delta
+
+        last_proc, last_route, last_usage, last_elapsed = proc, route, usage, elapsed
+        has_next = idx + 1 < len(routes)
+        if proc.returncode == 0 or not has_next:
+            break
+        if not provider_pool.is_failover_error(proc.returncode, proc.stdout or "", proc.stderr or ""):
+            break
+
+    return last_proc, last_route, last_usage, last_elapsed
+
+
 def process_one_issue(
     issue: dict[str, Any],
     cfg: RunnerConfig,
     repo_dir: Path,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Run the full worktree -> agent -> checks -> PR pipeline for one issue.
-
-    Returns a result dict with at least a `status` key, always used as the
-    ledger record's `status` field. Never raises for expected failure modes
-    (denylist hit, no changes, checks failed) — those are reported via a
-    GitHub comment and a normal ("skipped"/"failed") return.
-    """
+    """Run the full worktree -> multi-model executor -> Self-Heal CI loop -> PR pipeline."""
+    started = time.monotonic()
     number = issue["number"]
     title = issue.get("title", "")
     branch = branch_name(number, title)
     agents_md = read_agents_md(repo_dir)
-    prompt = build_prompt(issue, agents_md)
+    base_prompt = build_prompt(issue, agents_md)
+
+    env_source = provider_pool.merged_env_source(os.environ, cfg.env_file)
+    if cfg.openrouter_key and not env_source.get("OPENROUTER_API_KEY"):
+        env_source["OPENROUTER_API_KEY"] = cfg.openrouter_key
+    if cfg.keypool_master_key and not env_source.get("KEYPOOL_MASTER_KEY"):
+        env_source["KEYPOOL_MASTER_KEY"] = cfg.keypool_master_key
 
     plan = {
         "issue": number,
         "title": title,
         "branch": branch,
         "model": cfg.model,
-        "prompt_preview": prompt[:400],
+        "executor": cfg.executor,
+        "prompt_preview": base_prompt[:400],
     }
     if dry_run:
-        return {"status": "dry-run", **plan}
+        routes, diag = _resolve_routes_for_run(cfg, repo_dir, env_source)
+        primary = routes[0]
+        return {
+            "status": "dry-run",
+            "provider": primary.provider,
+            "key_slot": primary.key_slot,
+            "route_plan": [r.public_dict() for r in routes[:6]],
+            "preflight": diag,
+            **plan,
+        }
 
-    # Defense in depth, independent of main()'s own gate: no caller, present or future,
-    # gets a real run off GitHub Actions. See the module docstring and
-    # is_github_actions_runtime().
-    if not is_github_actions_runtime():
-        return {"status": "refused-not-actions", **plan}
+    allowed, runtime_status = resolve_runtime_gate(os.environ, use_worktree=cfg.use_worktree)
+    if not allowed:
+        return {"status": runtime_status, **plan}
 
     lock_path = acquire_lock(cfg.lock_dir, number, cfg.max_concurrent)
     if lock_path is None:
         return {"status": "skipped", "reason": "concurrency limit or already running", **plan}
 
+    routes, _diag = _resolve_routes_for_run(cfg, repo_dir, env_source)
+    heal_state = self_heal.SelfHealState(
+        max_heal_rounds=cfg.self_heal_max_rounds,
+        caps=TaskCaps(
+            max_wall_seconds=float(cfg.task_timeout_secs * max(1, cfg.self_heal_max_rounds + 1)),
+            max_usd=cfg.max_task_usd,
+            strike_limit=2,
+        ),
+    )
+
     worktree_path: Path | None = None
     created_worktree = False
+    active_route = routes[0]
+    ci_passed = False
     try:
         if cfg.use_worktree:
             worktree_path = create_worktree(cfg.worktrees_root, repo_dir, branch)
             created_worktree = True
         else:
-            # GitHub Actions: the checkout itself is already a fresh, single-use clone.
             worktree_path = create_branch_in_place(repo_dir, branch)
 
-        spend_before = openrouter_key_usage(cfg.openrouter_key) if cfg.openrouter_key else None
-        env = minimal_opencode_env(cfg.openrouter_key)
-        # The opencode process's own exit code isn't authoritative (it can exit 0
-        # having refused the task); what matters is whether files changed, checked
-        # below. Its raw output is still useful for debugging a stuck task.
-        _opencode_result = run_opencode(
-            worktree_path, prompt, cfg.model, cfg.task_timeout_secs, env
-        )
-        spend_after = openrouter_key_usage(cfg.openrouter_key) if cfg.openrouter_key else None
-        cost_usd = 0.0
-        if spend_before is not None and spend_after is not None:
-            cost_usd = max(0.0, round(spend_after - spend_before, 6))
+        current_prompt = base_prompt
+        check_msg = ""
+        files: list[str] = []
 
-        files = changed_files(worktree_path)
-        if not files:
-            no_changes_msg = "Agent run made no changes. Stopping without a PR."
-            comment_on_issue(cfg.github_token, cfg.repo, number, no_changes_msg)
-            append_ledger(
-                cfg.ledger_path, {"issue": number, "cost_usd": cost_usd, "status": "no-changes"}
-            )
-            return {"status": "no-changes", "cost_usd": cost_usd, **plan}
+        for heal_round in range(cfg.self_heal_max_rounds + 1):
+            if heal_round > 0:
+                heal_state.heal_rounds_used = heal_round
 
-        violations = denylist_violations(files)
-        if violations:
-            comment_on_issue(
-                cfg.github_token,
-                cfg.repo,
-                number,
-                "Agent run touched files on the denylist, so no PR was opened:\n"
-                + "\n".join(f"- `{f}`" for f in violations),
+            _proc, active_route, usage, elapsed = _run_with_failover(
+                cfg=cfg,
+                routes=routes,
+                env_source=env_source,
+                worktree_path=worktree_path,
+                prompt=current_prompt,
             )
-            append_ledger(
-                cfg.ledger_path,
-                {
-                    "issue": number,
-                    "cost_usd": cost_usd,
-                    "status": "denylist-blocked",
-                    "files": violations,
-                },
+            step_cost = provider_pool.estimate_cost_usd(
+                active_route,
+                usage["tokens_in"],
+                usage["tokens_out"],
+                usage["cost_usd"],
             )
-            return {
-                "status": "denylist-blocked",
-                "violations": violations,
-                "cost_usd": cost_usd,
-                **plan,
-            }
 
-        py_files = [f for f in files if f.endswith(".py")]
-        ok, check_msg = run_quality_checks(worktree_path, py_files)
-        if not ok:
-            comment_on_issue(
-                cfg.github_token,
-                cfg.repo,
-                number,
-                f"Agent run failed checks, no PR opened:\n\n```\n{check_msg}\n```",
+            files = changed_files(worktree_path)
+            if not files:
+                heal_state.record_attempt(
+                    heal_round=heal_round,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    tokens_in=usage["tokens_in"],
+                    tokens_out=usage["tokens_out"],
+                    cost_usd=step_cost,
+                    duration_secs=elapsed,
+                    outcome="no-changes",
+                )
+                no_changes_msg = "Agent run made no changes. Stopping without a PR."
+                comment_on_issue(cfg.github_token, cfg.repo, number, no_changes_msg)
+                append_ledger(
+                    cfg.ledger_path,
+                    {
+                        "issue": number,
+                        "cost_usd": heal_state.total_cost_usd,
+                        "status": "no-changes",
+                        "provider": active_route.provider,
+                        "model": active_route.model,
+                        "key_slot": active_route.key_slot,
+                    },
+                )
+                return self_heal.build_structured_report(
+                    status="no-changes",
+                    issue=number,
+                    title=title,
+                    branch=branch,
+                    runtime=runtime_status,
+                    executor=cfg.executor,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    self_heal_rounds=heal_state.heal_rounds_used,
+                    ci_passed=False,
+                    cost_usd=heal_state.total_cost_usd,
+                    cost_breakdown=heal_state.cost_breakdown(),
+                    tokens_in=heal_state.total_tokens_in,
+                    tokens_out=heal_state.total_tokens_out,
+                    duration_secs=time.monotonic() - started,
+                    extra={"prompt_preview": base_prompt[:400]},
+                )
+
+            violations = denylist_violations(files)
+            if violations:
+                heal_state.record_attempt(
+                    heal_round=heal_round,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    tokens_in=usage["tokens_in"],
+                    tokens_out=usage["tokens_out"],
+                    cost_usd=step_cost,
+                    duration_secs=elapsed,
+                    outcome="denylist-blocked",
+                )
+                comment_on_issue(
+                    cfg.github_token,
+                    cfg.repo,
+                    number,
+                    "Agent run touched files on the denylist, so no PR was opened:\n"
+                    + "\n".join(f"- `{f}`" for f in violations),
+                )
+                append_ledger(
+                    cfg.ledger_path,
+                    {
+                        "issue": number,
+                        "cost_usd": heal_state.total_cost_usd,
+                        "status": "denylist-blocked",
+                        "files": violations,
+                        "provider": active_route.provider,
+                        "model": active_route.model,
+                    },
+                )
+                return self_heal.build_structured_report(
+                    status="denylist-blocked",
+                    issue=number,
+                    title=title,
+                    branch=branch,
+                    runtime=runtime_status,
+                    executor=cfg.executor,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    self_heal_rounds=heal_state.heal_rounds_used,
+                    ci_passed=False,
+                    cost_usd=heal_state.total_cost_usd,
+                    cost_breakdown=heal_state.cost_breakdown(),
+                    tokens_in=heal_state.total_tokens_in,
+                    tokens_out=heal_state.total_tokens_out,
+                    duration_secs=time.monotonic() - started,
+                    extra={"violations": violations, "prompt_preview": base_prompt[:400]},
+                )
+
+            py_files = [f for f in files if f.endswith(".py")]
+            ok, qc_msg = run_quality_checks(worktree_path, py_files)
+            ci_ok = False
+            ci_msg = ""
+            if ok:
+                ci_ok, ci_msg = run_local_ci(worktree_path, cfg.ci_command)
+                check_msg = f"{qc_msg}; {ci_msg}"
+            else:
+                check_msg = qc_msg
+
+            if ok and ci_ok:
+                ci_passed = True
+                heal_state.record_attempt(
+                    heal_round=heal_round,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    tokens_in=usage["tokens_in"],
+                    tokens_out=usage["tokens_out"],
+                    cost_usd=step_cost,
+                    duration_secs=elapsed,
+                    outcome="ok",
+                )
+                break
+
+            redacted_failure = provider_pool.redact_secrets(check_msg, env_source)
+            should_continue, stop_reason = heal_state.record_attempt(
+                heal_round=heal_round,
+                provider=active_route.provider,
+                model=active_route.model,
+                key_slot=active_route.key_slot,
+                tokens_in=usage["tokens_in"],
+                tokens_out=usage["tokens_out"],
+                cost_usd=step_cost,
+                duration_secs=elapsed,
+                outcome="checks-failed",
+                failure_output=redacted_failure,
             )
-            append_ledger(
-                cfg.ledger_path, {"issue": number, "cost_usd": cost_usd, "status": "checks-failed"}
+            if not should_continue:
+                comment_on_issue(
+                    cfg.github_token,
+                    cfg.repo,
+                    number,
+                    f"Agent run failed checks after {heal_state.heal_rounds_used} self-heal round(s) "
+                    f"({stop_reason}), no PR opened:\n\n{_MD_FENCE}\n{redacted_failure}\n{_MD_FENCE}",
+                )
+                append_ledger(
+                    cfg.ledger_path,
+                    {
+                        "issue": number,
+                        "cost_usd": heal_state.total_cost_usd,
+                        "status": "checks-failed",
+                        "self_heal_rounds": heal_state.heal_rounds_used,
+                        "stop_reason": stop_reason,
+                        "provider": active_route.provider,
+                        "model": active_route.model,
+                    },
+                )
+                return self_heal.build_structured_report(
+                    status="checks-failed",
+                    issue=number,
+                    title=title,
+                    branch=branch,
+                    runtime=runtime_status,
+                    executor=cfg.executor,
+                    provider=active_route.provider,
+                    model=active_route.model,
+                    key_slot=active_route.key_slot,
+                    self_heal_rounds=heal_state.heal_rounds_used,
+                    ci_passed=False,
+                    cost_usd=heal_state.total_cost_usd,
+                    cost_breakdown=heal_state.cost_breakdown(),
+                    tokens_in=heal_state.total_tokens_in,
+                    tokens_out=heal_state.total_tokens_out,
+                    duration_secs=time.monotonic() - started,
+                    extra={
+                        "detail": redacted_failure,
+                        "stop_reason": stop_reason,
+                        "prompt_preview": base_prompt[:400],
+                    },
+                )
+
+            current_prompt = self_heal.build_heal_prompt(
+                base_prompt,
+                heal_round=heal_round + 1,
+                max_rounds=cfg.self_heal_max_rounds,
+                failure_output=redacted_failure,
+                changed_files=files,
             )
-            return {"status": "checks-failed", "detail": check_msg, "cost_usd": cost_usd, **plan}
 
         run_cmd(["git", "add", "-A"], cwd=worktree_path, timeout=30)
         commit_res = run_cmd(
@@ -790,8 +1212,10 @@ def process_one_issue(
 
         push_branch(worktree_path, branch, cfg.github_token, cfg.repo)
         pr_body = (
-            f"Resolves #{number}.\n\n{check_msg}\n\n---\nOpened automatically by agent_runner.py "
-            f"(model `{cfg.model}`). Never auto-merged; review required."
+            f"Resolves #{number}.\n\n{check_msg}\n\n"
+            f"- Executor: `{cfg.executor}` | Provider: `{active_route.provider}` (`{active_route.key_slot}`)\n"
+            f"- Model: `{active_route.model}` | Self-heal rounds: `{heal_state.heal_rounds_used}` | Cost: `${heal_state.total_cost_usd:.4f}`\n\n"
+            "---\nOpened automatically by agent_runner.py (Factory v2). Never auto-merged; review required."
         )
         pr = create_pull_request(
             cfg.github_token,
@@ -806,25 +1230,94 @@ def process_one_issue(
         add_labels(cfg.github_token, cfg.repo, number, [DONE_LABEL])
         append_ledger(
             cfg.ledger_path,
-            {"issue": number, "cost_usd": cost_usd, "status": "pr-opened", "pr_url": pr_url},
+            {
+                "issue": number,
+                "cost_usd": heal_state.total_cost_usd,
+                "status": "pr-opened",
+                "pr_url": pr_url,
+                "provider": active_route.provider,
+                "model": active_route.model,
+                "key_slot": active_route.key_slot,
+                "self_heal_rounds": heal_state.heal_rounds_used,
+            },
         )
-        return {"status": "pr-opened", "pr_url": pr_url, "cost_usd": cost_usd, **plan}
+        return self_heal.build_structured_report(
+            status="pr-opened",
+            issue=number,
+            title=title,
+            branch=branch,
+            runtime=runtime_status,
+            executor=cfg.executor,
+            provider=active_route.provider,
+            model=active_route.model,
+            key_slot=active_route.key_slot,
+            self_heal_rounds=heal_state.heal_rounds_used,
+            ci_passed=ci_passed,
+            cost_usd=heal_state.total_cost_usd,
+            cost_breakdown=heal_state.cost_breakdown(),
+            tokens_in=heal_state.total_tokens_in,
+            tokens_out=heal_state.total_tokens_out,
+            duration_secs=time.monotonic() - started,
+            extra={"pr_url": pr_url, "prompt_preview": base_prompt[:400]},
+        )
     finally:
         if created_worktree and worktree_path is not None:
             remove_worktree(repo_dir, worktree_path, branch)
         release_lock(lock_path)
 
 
+def run_preflight(cfg: RunnerConfig, repo_dir: Path) -> dict[str, Any]:
+    """Read-only diagnostics: KeyPool status, active env slot names (zero values), route plan."""
+    env_source = provider_pool.merged_env_source(os.environ, cfg.env_file)
+    routes, diag = _resolve_routes_for_run(cfg, repo_dir, env_source)
+    return {
+        "status": "preflight-ok" if routes else "preflight-empty",
+        "executor": cfg.executor,
+        "opencode_bin": shutil.which("opencode") or "",
+        "claude_bin": shutil.which("claude") or "",
+        "runtime_env": os.environ.get("AGENT_RUNTIME", ""),
+        "use_worktree": cfg.use_worktree,
+        "self_heal_max_rounds": cfg.self_heal_max_rounds,
+        "ci_command": cfg.ci_command,
+        "preflight": diag,
+        "route_preview": [r.public_dict() for r in routes[:8]],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="W10 phase 2 cheap-agent task runner")
+    ap = argparse.ArgumentParser(description="Factory v2 autonomous agent task runner")
     ap.add_argument(
         "--dry-run", action="store_true", help="plan only, no GitHub token required, no push"
     )
+    ap.add_argument(
+        "--preflight", action="store_true", help="read-only check of KeyPool, active key slots, and route plan"
+    )
     ap.add_argument("--issue", type=int, default=None, help="target one specific issue number")
     ap.add_argument("--repo-dir", type=Path, default=Path(__file__).resolve().parents[4])
+    ap.add_argument("--executor", choices=VALID_EXECUTORS, default=None)
+    ap.add_argument("--max-heal-rounds", type=int, default=None)
+    ap.add_argument("--ci-command", default=None)
+    ap.add_argument("--env-file", type=Path, default=None)
+    ap.add_argument("--output-json", type=Path, default=None)
     args = ap.parse_args(argv)
 
     cfg = RunnerConfig.from_env()
+    if args.executor:
+        cfg.executor = args.executor
+    if args.max_heal_rounds is not None:
+        cfg.self_heal_max_rounds = max(0, args.max_heal_rounds)
+    if args.ci_command is not None:
+        cfg.ci_command = args.ci_command
+    if args.env_file is not None:
+        cfg.env_file = args.env_file
+
+    if args.preflight:
+        report = run_preflight(cfg, args.repo_dir)
+        out = json.dumps(report, indent=2)
+        if args.output_json:
+            args.output_json.write_text(out + "\n", encoding="utf-8")
+        print(out)
+        return 0
 
     if not args.dry_run and not is_enabled():
         print(
@@ -832,12 +1325,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if not args.dry_run and not is_github_actions_runtime():
-        print(
-            "AGENT_RUNTIME != github-actions; refusing to run for real. Agent tasks only run "
-            "on GitHub Actions (.github/workflows/agent-task.yml), never on this host. "
-            "See docs/AGENTS_WORKFORCE.md #6. Use --dry-run to preview."
-        )
+    allowed, runtime_status = resolve_runtime_gate(os.environ, use_worktree=cfg.use_worktree)
+    if not args.dry_run and not allowed:
+        if runtime_status == "refused-ci-box-requires-worktree":
+            print(
+                "AGENT_RUNTIME=ci-box requires AGENT_USE_WORKTREE=1 (fail-closed); refusing to run."
+            )
+        else:
+            print(
+                "AGENT_RUNTIME must be 'github-actions' or 'ci-box' (with AGENT_USE_WORKTREE=1); "
+                "refusing to run for real. Use --dry-run to preview."
+            )
         return 0
 
     if not args.dry_run and over_budget(cfg.ledger_path, cfg.daily_budget_usd):
@@ -858,7 +1356,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         issue = {"number": args.issue, "title": f"(unknown title, issue #{args.issue})", "body": ""}
         result = process_one_issue(issue, cfg, args.repo_dir, dry_run=True)
-        print(json.dumps(result, indent=2))
+        out = json.dumps(result, indent=2)
+        if args.output_json:
+            args.output_json.write_text(out + "\n", encoding="utf-8")
+        print(out)
         return 0
 
     issues = list_agent_issues(cfg.github_token, cfg.repo)
@@ -869,8 +1370,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     result = process_one_issue(issues[0], cfg, args.repo_dir, dry_run=args.dry_run)
-    print(json.dumps(result, indent=2, default=str))
-    ok_statuses = {"pr-opened", "dry-run", "no-changes", "skipped", "refused-not-actions"}
+    out = json.dumps(result, indent=2, default=str)
+    if args.output_json:
+        args.output_json.write_text(out + "\n", encoding="utf-8")
+    print(out)
+    ok_statuses = {
+        "pr-opened",
+        "dry-run",
+        "no-changes",
+        "skipped",
+        "refused-not-actions",
+        "refused-ci-box-requires-worktree",
+    }
     return 0 if result.get("status") in ok_statuses else 1
 
 
@@ -878,12 +1389,16 @@ def _cfg_summary(cfg: RunnerConfig) -> dict[str, Any]:
     return {
         "repo": cfg.repo,
         "model": cfg.model,
+        "executor": cfg.executor,
         "daily_budget_usd": cfg.daily_budget_usd,
         "max_concurrent": cfg.max_concurrent,
+        "self_heal_max_rounds": cfg.self_heal_max_rounds,
+        "ci_command": cfg.ci_command,
         "ledger_path": str(cfg.ledger_path),
         "worktrees_root": str(cfg.worktrees_root),
         "has_github_token": bool(cfg.github_token),
         "has_openrouter_key": bool(cfg.openrouter_key),
+        "has_keypool_master_key": bool(cfg.keypool_master_key),
     }
 
 
