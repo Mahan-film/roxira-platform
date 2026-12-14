@@ -7,6 +7,17 @@ export const metadata: Metadata = {
   title: "معماری و تکنولوژی هوش مصنوعی | سامانه هوشمند قاضی هوشمند",
   description:
     "آشنایی کلی با روش کار قاضی هوشمند: بازیابی متن مواد قانونی، تولید پاسخ و محدودیت‌های آن.",
+  alternates: { canonical: "https://ghazihoushmand.ir/technology" },
+  openGraph: {
+    title: "معماری و تکنولوژی هوش مصنوعی | سامانه هوشمند قاضی هوشمند",
+    description:
+      "آشنایی کلی با روش کار قاضی هوشمند: بازیابی متن مواد قانونی، تولید پاسخ و محدودیت‌های آن.",
+    url: "https://ghazihoushmand.ir/technology",
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
 };
 
 export default function TechnologyPage() {

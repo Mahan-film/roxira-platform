@@ -57,7 +57,7 @@
 #                      Today that leaves only OpenRouter paid DeepSeek (+ data_collection=deny).
 
 schema_version: 1
-checked_at: "2026-10-22"
+checked_at: "2026-12-14"
 
 gateway:
   # LiteLLM proxy, docker, bound to 127.0.0.1 only. Port 4000 is reserved for gateways (AGENTS.md section 7).
@@ -116,11 +116,11 @@ gateway:
     mac-agents:
       max_budget_usd: 3
       budget_duration: 1d
-      models: [agent-free, agent-strong-free, agent-light-free, agent-free-paid, best-all, gemini-best, summarize-cheap]
+      models: [agent-free, agent-strong-free, agent-light-free, agent-free-paid, best-all, gemini-best, summarize-cheap, zai-vision]
     laptop-mahansudo-srv:
       max_budget_usd: 2
       budget_duration: 1d
-      models: [agent-free, agent-strong-free, agent-light-free, agent-free-paid, best-all, gemini-best, summarize-cheap]
+      models: [agent-free, agent-strong-free, agent-light-free, agent-free-paid, best-all, gemini-best, summarize-cheap, zai-vision]
     # Linux box lanes L5-L7 (docs/ops/BOX_LANE_RUNNER.md step 6). Agent groups only: no product or private groups.
     box-lanes:
       max_budget_usd: 1
@@ -321,6 +321,61 @@ providers:
       - {id: team-coding}
     limits: {rpm: 30, tpm: unverified, rpd: unverified, status: unverified}
 
+  zai:   # Z.ai OpenAI-compatible API; 6/6 keys live-verified HTTP 200 on 2026-12-14 (glm-4.7-flash, glm-4.5-flash, glm-4.6v-flash)
+    tier: free
+    customer_data: allowed
+    data_policy: no_train
+    base_url: https://api.z.ai/api/paas/v4
+    api_base: https://api.z.ai/api/paas/v4
+    litellm_prefix: openai
+    keys: [ZAI_API_KEY, ZAI_API_KEY_2, ZAI_API_KEY_3, ZAI_API_KEY_4, ZAI_API_KEY_5, ZAI_API_KEY_6]
+    models:
+      - {id: glm-4.7-flash}
+      - {id: glm-4.5-flash}
+      - {id: glm-4.6v-flash}
+    limits: {rpm: 30, tpm: 200000, rpd: unlimited, status: verified}
+
+  zai-private:   # Contractual no-train / customer-data-allowed view of the 6 Z.ai keys for private & VIP failover
+    tier: paid
+    customer_data: allowed
+    data_policy: no_train
+    base_url: https://api.z.ai/api/paas/v4
+    api_base: https://api.z.ai/api/paas/v4
+    litellm_prefix: openai
+    keys: [ZAI_API_KEY, ZAI_API_KEY_2, ZAI_API_KEY_3, ZAI_API_KEY_4, ZAI_API_KEY_5, ZAI_API_KEY_6]
+    models:
+      - {id: glm-4.7-flash, price_per_1m: {in: 0.0, out: 0.0}}
+      - {id: glm-4.5-flash, price_per_1m: {in: 0.0, out: 0.0}}
+    limits: {rpm: 30, tpm: 200000, rpd: unlimited, status: verified}
+
+  runcrate:   # Runcrate 6-key pool (authenticated 6/6 on 2026-12-14; sleeps 30m on 503 when weekly free pool is off)
+    tier: free
+    customer_data: allowed
+    data_policy: no_train
+    base_url: https://api.runcrate.ai/v1
+    api_base: https://api.runcrate.ai/v1
+    litellm_prefix: openai
+    litellm_params: {cooldown_time: 1800}
+    keys: [RUNCRATE_API_KEY, RUNCRATE_API_KEY_2, RUNCRATE_API_KEY_3, RUNCRATE_API_KEY_4, RUNCRATE_API_KEY_5, RUNCRATE_API_KEY_6]
+    models:
+      - {id: openai/gpt-oss-120b}
+      - {id: zai-org/GLM-5.3-Flash}
+      - {id: Qwen/Qwen3.8-Flash}
+      - {id: zai-org/GLM-5.3}
+    limits: {rpm: 20, tpm: unverified, rpd: unverified, status: unverified}
+
+  cerebras:   # Fast overflow inference behind Groq; unverified until live-probed on server
+    tier: free
+    customer_data: forbidden
+    data_policy: may_log
+    base_url: https://api.cerebras.ai/v1
+    api_base: https://api.cerebras.ai/v1
+    litellm_prefix: openai
+    keys: [CEREBRAS_API_KEY, CEREBRAS_API_KEY_2, CEREBRAS_API_KEY_3, CEREBRAS_API_KEY_4]
+    models:
+      - {id: gpt-oss-120b}
+    limits: {rpm: 5, tpm: 60000, rpd: 1000, status: unverified}
+
   local-tei:
     # Shared local TEI container `roxira_embeddings`, OpenAI-compatible at /v1 with BAAI/bge-m3.
     # No key at all: rendered with api_key "none" and always available. Local host => prompts
@@ -347,7 +402,7 @@ snippets:
 groups:
   agent-strong-free:
     description: Strong models for code, docs and dev tasks. Free providers only, paid DeepSeek Flash as last resort.
-    providers: [groq, sambanova, mistral, gemini, openrouter-free, nvidia-nim, cloudflare-ai]
+    providers: [groq, sambanova, mistral, gemini, openrouter-free, nvidia-nim, cloudflare-ai, zai, runcrate, cerebras]
     models:                            # restrict each provider to the strong tier
       groq: [{role: agent_runner, alias: groq-strong}]
       sambanova: [{id: gpt-oss-120b}]
@@ -356,16 +411,21 @@ groups:
       openrouter-free: [{id: "nvidia/nemotron-3-ultra-550b-a55b:free"}]
       nvidia-nim: [{id: openai/gpt-oss-120b}]
       cloudflare-ai: [{id: "@cf/openai/gpt-oss-120b"}]
+      zai: [{id: glm-4.7-flash}]
+      runcrate: [{id: openai/gpt-oss-120b}, {id: zai-org/GLM-5.3-Flash}]
+      cerebras: [{id: gpt-oss-120b}]
     fallback: [gemini-best, agent-free-paid]
 
   agent-light-free:
     description: Cheap models for light code, docs and dev tasks. Free providers only, falls back to strong then paid.
-    providers: [groq, mistral, openrouter-free, nvidia-nim, cloudflare-ai]
+    providers: [groq, mistral, openrouter-free, nvidia-nim, cloudflare-ai, zai, runcrate]
     models:
       groq: [{role: agent_runner, alias: groq-fast}]
       nvidia-nim: [{id: openai/gpt-oss-20b}]
       cloudflare-ai: [{id: "@cf/openai/gpt-oss-20b"}]
       mistral: [{id: mistral-small-latest}, {id: ministral-8b-latest}]
+      zai: [{id: glm-4.7-flash}, {id: glm-4.5-flash}]
+      runcrate: [{id: Qwen/Qwen3.8-Flash}]
       openrouter-free:
         - {id: "google/gemma-4-31b-it:free"}
         - {id: "nvidia/nemotron-3-super-120b-a12b:free"}
@@ -374,7 +434,7 @@ groups:
 
   agent-free:   # backward-compatible alias of agent-strong-free (same deployments, same fallback)
     description: Alias of agent-strong-free kept for callers that still ask for `agent-free`.
-    providers: [groq, sambanova, mistral, gemini, openrouter-free, nvidia-nim, cloudflare-ai]
+    providers: [groq, sambanova, mistral, gemini, openrouter-free, nvidia-nim, cloudflare-ai, zai, runcrate, cerebras]
     models:
       groq: [{role: agent_runner, alias: groq-strong}]
       sambanova: [{id: gpt-oss-120b}]
@@ -383,17 +443,21 @@ groups:
       openrouter-free: [{id: "nvidia/nemotron-3-ultra-550b-a55b:free"}]
       nvidia-nim: [{id: openai/gpt-oss-120b}]
       cloudflare-ai: [{id: "@cf/openai/gpt-oss-120b"}]
+      zai: [{id: glm-4.7-flash}]
+      runcrate: [{id: openai/gpt-oss-120b}, {id: zai-org/GLM-5.3-Flash}]
+      cerebras: [{id: gpt-oss-120b}]
     fallback: [agent-free-paid]
 
   product-free:   # Smart Judge chat (owner decision 2026-10-14: free first). Only models that return a clean
                   # final answer in `content`; providers seen leaking reasoning text (sambanova gpt-oss,
                   # OpenRouter :free reasoning models) are excluded.
     description: Product chat answers. Clean-output free models first, paid DeepSeek Flash as fallback.
-    providers: [groq, gemini, mistral]
+    providers: [groq, gemini, mistral, zai]
     models:
       groq: [{role: agent_runner, alias: groq-strong}]
       gemini: [{id: gemini-flash-latest}, {id: gemini-3.7-flash}]
       mistral: [{id: mistral-medium-latest}]
+      zai: [{id: glm-4.7-flash}, {id: glm-4.5-flash}]
     # Paid fallback on the PRODUCT key (private: no_train), never the $5 agents key (2026-10-15: the
     # cost log showed product chat draining OPENROUTER_API_KEY_AGENTS, which then stopped the agents).
     fallback: [private]
@@ -450,7 +514,7 @@ groups:
                   # Fast per-attempt caps so a busy model hands over quickly (chat waits ~15 s for the first token).
     description: Cross-provider quality ladder for product answers, ending on the product key.
     ordered: true
-    providers: [gemini, groq, mistral]
+    providers: [gemini, groq, mistral, zai]
     models:
       gemini:
         - {id: gemini-4-argon, needs_billing: true, rank: 1}
@@ -463,6 +527,7 @@ groups:
         - {id: gemma-4-31b-it, rank: 10}
         - {id: gemini-3.5-flash-lite, rank: 11}
       groq: [{role: agent_runner, alias: groq-strong, rank: 5}]
+      zai: [{id: glm-4.7-flash, rank: 5}, {id: glm-4.5-flash, rank: 10}]
       mistral: [{id: mistral-medium-latest, rank: 7}]
     litellm_params: {reasoning_effort: low, stream_timeout: 9, timeout: 30}
     fallback: [private]
@@ -474,7 +539,7 @@ groups:
     ordered: true
     # 2026-10-20 bake-off (40 Qs, judged): Nemotron Ultra :free 45.9, gpt-oss-120b 39.6 (1 s), flash-lite 37.3 were the
     # reliable ones; the Gemini flash thinking models mostly missed the 9 s stream timeout under load.
-    providers: [gemini, groq, mistral, openrouter-free]
+    providers: [gemini, groq, mistral, openrouter-free, zai]
     models:
       gemini:
         - {id: gemini-4-argon, needs_billing: true, rank: 1}
@@ -487,6 +552,7 @@ groups:
         - {id: gemma-4-31b-it, rank: 8}
         - {id: gemini-3.5-flash-lite, rank: 6}
       groq: [{role: agent_runner, alias: groq-strong, rank: 4}]
+      zai: [{id: glm-4.7-flash, rank: 5}, {id: glm-4.5-flash, rank: 11}]
       mistral: [{id: mistral-medium-latest, rank: 12}]
       openrouter-free:   # ranks from the 2026-10-20 bake-off (docs/eval): Nemotron Ultra was the most reliable free model
         - {role: free, alias: nemotron-ultra, rank: 3}
@@ -495,14 +561,17 @@ groups:
     litellm_params: {reasoning_effort: low, stream_timeout: 9, timeout: 30}
     fallback: []   # free users never reach a paid model (owner 2026-10-16)
 
-  vip-product:   # BASIC subscribers: Haiku 5.5 first, then DeepSeek V4.1 Flash, then the free ladder (never stops)
-    description: Paid first for subscribers (product key, no_train), then the free cross-provider ladder.
+  vip-product:   # BASIC subscribers: Haiku 5.5 -> DeepSeek V4.1 Flash -> contractual Z.ai (6 keys) -> free ladder
+    description: Paid first for subscribers (product key + contractual Z.ai, no_train), then the free cross-provider ladder.
     ordered: true
-    providers: [openrouter-private]
+    providers: [openrouter-private, zai-private]
     models:
       openrouter-private:
         - {role: product, alias: haiku, rank: 1, litellm_params: *anthropic_cache, extra_body: *no_think}
         - {role: product, alias: ds-flash, rank: 2, extra_body: *sort_price}
+      zai-private:
+        - {id: glm-4.7-flash, rank: 3}
+        - {id: glm-4.5-flash, rank: 4}
     fallback: [best-product-free]
 
   vip-pro:   # PRO plan: Haiku 5.5, DeepSeek V4 Pro, GLM-5.3 last; bake-off 2026-10-20: Haiku 48.8 / 0% bad / 4.6 s vs DS Pro 42.7 / 10% bad / 13 s
@@ -539,7 +608,7 @@ groups:
   best-all:   # the same idea for agents and tools (public work only: free tiers may log)
     description: Cross-provider quality ladder for agents, ending on paid DeepSeek.
     ordered: true
-    providers: [gemini, groq, mistral, sambanova, nvidia-nim, cloudflare-ai]
+    providers: [gemini, groq, mistral, sambanova, nvidia-nim, cloudflare-ai, zai, runcrate, cerebras]
     models:
       gemini:
         - {id: gemini-4-argon, needs_billing: true, rank: 1}
@@ -554,6 +623,9 @@ groups:
       sambanova: [{id: gpt-oss-120b, rank: 5}]
       nvidia-nim: [{id: openai/gpt-oss-120b, rank: 5}]
       cloudflare-ai: [{id: "@cf/openai/gpt-oss-120b", rank: 5}]
+      zai: [{id: glm-4.7-flash, rank: 5}]
+      runcrate: [{id: openai/gpt-oss-120b, rank: 5}, {id: zai-org/GLM-5.3-Flash, rank: 6}]
+      cerebras: [{id: gpt-oss-120b, rank: 5}]
       mistral: [{id: mistral-medium-latest, rank: 7}, {id: mistral-code-latest, rank: 10}]
     fallback: [agent-free-paid]
 
@@ -586,10 +658,12 @@ groups:
                 # No product group falls back to this group; callers must ask for it by name (probes, bake-offs).
     description: Unverified new providers (NVIDIA NIM, Cloudflare, DeepSeek direct, Chutes, Together, Fireworks). Public/dev data only.
     ordered: true
-    providers: [nvidia-nim, cloudflare-ai, deepseek, chutes, together, fireworks]
+    providers: [nvidia-nim, cloudflare-ai, deepseek, chutes, together, fireworks, runcrate, cerebras]
     models:
       nvidia-nim: [{id: openai/gpt-oss-120b, rank: 1}]
       cloudflare-ai: [{id: "@cf/openai/gpt-oss-120b", rank: 1}]
+      runcrate: [{id: openai/gpt-oss-120b, rank: 1}, {id: zai-org/GLM-5.3-Flash, rank: 2}]
+      cerebras: [{id: gpt-oss-120b, rank: 1}]
       deepseek: [{id: deepseek-chat, rank: 2}]
       chutes: [{id: openai/gpt-oss-120b, rank: 3}]
       together: [{id: openai/gpt-oss-120b, rank: 3}]
@@ -597,11 +671,17 @@ groups:
     fallback: []
 
   private:
-    description: Customer or case data. No free tier, no may_log provider, no :free model id.
-    providers: [openrouter-private]
+    description: Customer or case data. No free tier, no may_log provider, no :free model id. Fails over across OpenRouter product keys and contractual Z.ai (6 keys).
+    providers: [openrouter-private, zai-private]
     require:
       data_policy: no_train
       forbid_free: true
+
+  zai-vision:
+    description: Multimodal vision OCR and scanned legal PDF extraction via contractual 6-key Z.ai pool.
+    providers: [zai]
+    models:
+      zai: [{id: glm-4.6v-flash}]
   embeddings:
     description: Embeddings only, served by the shared local TEI (BAAI/bge-m3). No external call.
     providers: [local-tei]

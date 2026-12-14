@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import { createGoodsReceipt } from "@/lib/api/purchasing-client";
-import { formatQuantity, parseDecimalToScaledBigInt, scaledBigIntToDecimalString } from "./purchasing-format";
+import { formatPurchasingError, formatQuantity, parseDecimalToScaledBigInt, scaledBigIntToDecimalString } from "./purchasing-format";
 import type { GoodsReceipt, PurchaseOrder } from "@/types/purchasing";
 
 interface ReceiptLineState {
@@ -113,7 +114,11 @@ export function ReceiptCreateDrawer({
       onSuccess(res);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در ثبت رسید انبار.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ثبت رسید انبار.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -149,7 +154,7 @@ export function ReceiptCreateDrawer({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="text-right">کد کالا (SKU)</TableHead>
+                  <TableHead className="text-start">کد کالا (SKU)</TableHead>
                   <TableHead className="text-center">کل سفارش</TableHead>
                   <TableHead className="text-center">قبلاً دریافتی</TableHead>
                   <TableHead className="text-center">باقی‌مانده</TableHead>

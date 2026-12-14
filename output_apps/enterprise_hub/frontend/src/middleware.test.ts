@@ -9,15 +9,25 @@ const call = (host: string, path: string) =>
   middleware(new NextRequest(`https://${host}${path}`, { headers: { host } }));
 const location = (res: Response) => res.headers.get("location");
 
-test("roxira.net: /app and /app/* go to the English account panel, not to /", () => {
-  assert.equal(location(call("roxira.net", "/app")), "https://roxira.net/en/app");
-  assert.equal(location(call("www.roxira.net", "/app/crm")), "https://www.roxira.net/en/app");
+test("roxira.net: /app and /app/* are served directly by the unified dual-domain shell", () => {
+  const rootApp = call("roxira.net", "/app");
+  assert.equal(location(rootApp), null);
+  assert.equal(rootApp.headers.get("x-middleware-next"), "1");
+
+  const nestedApp = call("www.roxira.net", "/app/crm");
+  assert.equal(location(nestedApp), null);
+  assert.equal(nestedApp.headers.get("x-middleware-next"), "1");
 });
 
-test("roxira.net: /en/app is served (not redirected), and / still rewrites to /en", () => {
-  const panel = call("roxira.net", "/en/app");
-  assert.equal(location(panel), null);
-  assert.equal(panel.headers.get("x-middleware-next"), "1");
+test("roxira.net: /en/app/* 308-redirects to /app/*, and / still rewrites to /en", () => {
+  const legacyRoot = call("roxira.net", "/en/app");
+  assert.equal(legacyRoot.status, 308);
+  assert.equal(location(legacyRoot), "https://roxira.net/app");
+
+  const legacyNested = call("roxira.net", "/en/app/accounting?tab=1");
+  assert.equal(legacyNested.status, 308);
+  assert.equal(location(legacyNested), "https://roxira.net/app/accounting?tab=1");
+
   assert.equal(call("roxira.net", "/").headers.get("x-middleware-rewrite")?.endsWith("/en"), true);
 });
 

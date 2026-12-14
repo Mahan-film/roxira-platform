@@ -19,6 +19,16 @@ function buildForm(wavBuf: Buffer, model?: string): FormData {
   return form;
 }
 
+function buildAssemblyAiForm(wavBuf: Buffer): FormData {
+  const form = new FormData();
+  form.append('audio', new Blob([new Uint8Array(wavBuf)], { type: 'audio/wav' }), 'utt.wav');
+  form.append('language_code', 'fa');
+  if (cfg.assemblyaiKeyterms.length > 0) {
+    form.append('keyterms_prompt', JSON.stringify(cfg.assemblyaiKeyterms));
+  }
+  return form;
+}
+
 export interface Transcript {
   text: string;
   /** Duration-weighted Whisper avg_logprob (0 = certain); null when the provider gives none. */
@@ -74,13 +84,43 @@ function firstWithText(ps: Promise<Settled>[], ms: number): Promise<Settled | nu
   });
 }
 
+async function resolveHybridGate(
+  gate: Transcript,
+  gateKind: 'whisper' | 'assemblyai',
+  gem: Promise<Settled>[],
+  gemDone: (Settled | undefined)[],
+  t0: number,
+): Promise<Transcript> {
+  // the preferred model (all its parallel copies) up to GEMINI_WAIT_MS; then any backup that already answered
+  const preferred = cfg.geminiSttModels[0];
+  const isPref = (_: unknown, i: number) => cfg.geminiSttModels[i] === preferred;
+  const best = (await firstWithText(gem.filter(isPref), t0 + cfg.geminiWaitMs - Date.now()))
+    ?? (await firstWithText(gem.filter((p, i) => !isPref(p, i)), 50));
+  const note = best?.model === preferred ? '' : geminiNote(gemDone, preferred);
+  // gate's own result, rebuilt field by field so a turn always has text and provider
+  if (!best || !best.ok) {
+    return {
+      text: gate.text ?? '',
+      logprob: gate.logprob ?? null,
+      provider: gate.provider || gateKind,
+      ...(note ? { note } : {}),
+    };
+  }
+  return {
+    text: best.text,
+    logprob: gate.logprob,
+    provider: `gemini:${best.model}+${gateKind}-gate`,
+    ...(note ? { note } : {}),
+  };
+}
+
 /**
  * transcribe() plus confidence.
  * hybrid (default when Gemini keys exist): Whisper and Gemini run in parallel. Whisper (~0.4 s) gives
  * avg_logprob, the gate for "real speech or noise" (Gemini invents plausible questions from noise);
  * Gemini's text is used when it arrives in time, because on real phone calls it hears Persian far
  * better (2026-11-15 call: Whisper "آخر آده رای بحث زدیه", Gemini "آخرین آرای وحدت رویه چی هستش").
- * Fallbacks when Whisper fails entirely: Gemini, then the Smart Judge server STT.
+ * Fallbacks when Whisper fails entirely: AssemblyAI Sync EU (if keys exist), Gemini, then Smart Judge STT.
  */
 export async function transcribeDetailed(
   pcm16k: Int16Array,
@@ -117,17 +157,25 @@ export async function transcribeDetailed(
       onWhisper?.(w);
       // no speech, or Whisper unsure: the gate in session.ts decides (asks the caller to repeat)
       if (!hybrid || !w.text || (w.logprob !== null && w.logprob < cfg.sttMinLogprob)) return w;
-      // the preferred model (all its parallel copies) up to GEMINI_WAIT_MS; then any backup that already answered
-      const preferred = cfg.geminiSttModels[0];
-      const isPref = (_: unknown, i: number) => cfg.geminiSttModels[i] === preferred;
-      const best = (await firstWithText(gem.filter(isPref), t0 + cfg.geminiWaitMs - Date.now()))
-        ?? (await firstWithText(gem.filter((p, i) => !isPref(p, i)), 50));
-      const note = best?.model === preferred ? '' : geminiNote(gemDone, preferred);
-      // Whisper's own result, rebuilt field by field so a turn always has text and provider
-      if (!best || !best.ok) return { text: w.text ?? '', logprob: w.logprob ?? null, provider: w.provider || 'whisper', ...(note ? { note } : {}) };
-      return { text: best.text, logprob: w.logprob, provider: `gemini:${best.model}+whisper-gate`, ...(note ? { note } : {}) };
+      return await resolveHybridGate(w, 'whisper', gem, gemDone, t0);
     }
-    // Whisper down: Gemini alone (parallel calls already running, or started now), then Smart Judge
+    if (cfg.assemblyaiKeys.length > 0) {
+      let a: Transcript | null = null;
+      try {
+        a = await assemblyaiStt(wavBuf, signal, doFetch);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        const aWhy = (e as Error).message.slice(0, 80);
+        why = why ? `${why}; ${aWhy}` : aWhy;
+      }
+      if (a) {
+        onWhisper?.(a);
+        // below confidence floor (empty text) or non-hybrid: never let Gemini hallucinate on noise
+        if (!hybrid || !a.text) return a;
+        return await resolveHybridGate(a, 'assemblyai', gem, gemDone, t0);
+      }
+    }
+    // Whisper (and AssemblyAI if configured) down: Gemini alone (parallel calls already running, or started now), then Smart Judge
     const gs = gem.length ? gem : cfg.geminiKeys.length ? [settle(geminiStt(wavBuf, gctl.signal, doFetch, cfg.geminiSttModels[0], 0), cfg.geminiSttModels[0])] : [];
     const g = await firstWithText(gs, 8000);
     if (g && g.ok) return { text: g.text, logprob: null, provider: `gemini-fallback:${g.model} (${why})` };
@@ -203,7 +251,15 @@ async function smartjudgeStt(wavBuf: Buffer, signal: AbortSignal): Promise<strin
   return clean(j.text ?? '');
 }
 
-async function whisperStt(wavBuf: Buffer, signal: AbortSignal, doFetch: typeof fetchProxied): Promise<Transcript> {
+let keyCursor = 0;
+/** Groq keys resting after 401/403/429 (GROQ_KEY_COOLDOWN_MIN) */
+export const groqCooldowns = new KeyCooldowns();
+
+export async function whisperStt(
+  wavBuf: Buffer,
+  signal: AbortSignal,
+  doFetch: typeof fetchProxied = fetchProxied,
+): Promise<Transcript> {
   const openai = cfg.sttProvider === 'openai';
   const keys = openai ? [cfg.openaiKey].filter(Boolean) : cfg.groqKeys;
   if (!keys.length) throw new Error(`${cfg.sttProvider.toUpperCase()}_API_KEY is empty`);
@@ -212,8 +268,10 @@ async function whisperStt(wavBuf: Buffer, signal: AbortSignal, doFetch: typeof f
     ? 'https://api.openai.com/v1/audio/transcriptions'
     : 'https://api.groq.com/openai/v1/audio/transcriptions';
   let lastErr = '';
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[(keyCursor + i) % keys.length];
+  const base = keyCursor;
+  keyCursor = (keyCursor + 1) % Math.max(1, keys.length);
+  const ordered = openai ? keys : groqCooldowns.order(keys, base);
+  for (const key of ordered) {
     const r = await doFetch(url, {
       method: 'POST',
       body: buildForm(wavBuf, model),
@@ -221,18 +279,68 @@ async function whisperStt(wavBuf: Buffer, signal: AbortSignal, doFetch: typeof f
       signal,
     });
     if (r.ok) {
-      keyCursor = (keyCursor + i + 1) % keys.length; // spread load across keys
       const j = (await r.json()) as WhisperJson;
       const text = clean(j.text ?? '');
       return { text, logprob: text ? weightedLogprob(j) : null, provider: `${cfg.sttProvider}:${model}` };
     }
     lastErr = `${r.status}: ${(await r.text()).slice(0, 160)}`;
-    if (r.status !== 429 && r.status !== 401 && r.status !== 403 && r.status < 500) break;
+    if (r.status === 401 || r.status === 403 || r.status === 429) {
+      if (!openai) groqCooldowns.mark(key, cfg.groqKeyCooldownMs);
+      continue;
+    }
+    if (r.status < 500) break;
   }
   throw new Error(`${cfg.sttProvider} stt ${lastErr}`);
 }
 
-let keyCursor = 0;
+let assemblyaiCursor = 0;
+/** AssemblyAI keys resting after 401/403/429 (ASSEMBLYAI_KEY_COOLDOWN_MIN) */
+export const assemblyaiCooldowns = new KeyCooldowns();
+
+interface AssemblyAiJson {
+  text?: string;
+  confidence?: number | null;
+}
+
+export async function assemblyaiStt(
+  wavBuf: Buffer,
+  signal: AbortSignal,
+  doFetch: typeof fetchProxied = fetchProxied,
+): Promise<Transcript> {
+  const keys = cfg.assemblyaiKeys;
+  if (!keys.length) throw new Error('ASSEMBLYAI_API_KEY is empty');
+  const model = cfg.assemblyaiModel;
+  let lastErr = '';
+  const base = assemblyaiCursor;
+  assemblyaiCursor = (assemblyaiCursor + 1) % Math.max(1, keys.length);
+  for (const key of assemblyaiCooldowns.order(keys, base)) {
+    const r = await doFetch(cfg.assemblyaiUrl, {
+      method: 'POST',
+      body: buildAssemblyAiForm(wavBuf),
+      headers: {
+        Authorization: key,
+        'X-AAI-Model': model,
+      },
+      signal,
+    });
+    if (r.ok) {
+      const j = (await r.json()) as AssemblyAiJson;
+      const provider = `assemblyai:${model}`;
+      if (typeof j.confidence === 'number' && Number.isFinite(j.confidence) && j.confidence < cfg.assemblyaiMinConfidence) {
+        return { text: '', logprob: null, provider };
+      }
+      const text = clean(j.text ?? '');
+      return { text, logprob: null, provider };
+    }
+    lastErr = `${r.status}: ${(await r.text()).slice(0, 160)}`;
+    if (r.status === 401 || r.status === 403 || r.status === 429) {
+      assemblyaiCooldowns.mark(key, cfg.assemblyaiKeyCooldownMs);
+      continue;
+    }
+    if (r.status < 500) break;
+  }
+  throw new Error(`assemblyai stt ${lastErr}`);
+}
 
 // Whisper hallucinates these on silence/noise; treat as "nothing heard".
 const HALLUCINATIONS = [/زیرنویس/, /امیدوارم از این ویدیو/, /لطفا سابسکرایب/, /^[\s.،؟!…]*$/];

@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import {
   approvePurchaseOrder,
   cancelPurchaseOrder,
   closePurchaseOrder,
 } from "@/lib/api/purchasing-client";
-import { formatMinorMoney, formatQuantity } from "./purchasing-format";
+import { formatMinorMoney, formatPurchasingError, formatQuantity } from "./purchasing-format";
 import { formatJalaliDate } from "@/lib/fa-format";
 import type { PurchaseOrder } from "@/types/purchasing";
 
@@ -64,7 +65,11 @@ export function OrderDetailDrawer({
       const res = await approvePurchaseOrder(order.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در تأیید سفارش.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در تأیید سفارش.");
+      }
     } finally {
       setBusy(false);
     }
@@ -78,7 +83,11 @@ export function OrderDetailDrawer({
       const res = await cancelPurchaseOrder(order.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در لغو سفارش.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در لغو سفارش.");
+      }
     } finally {
       setBusy(false);
     }
@@ -92,7 +101,11 @@ export function OrderDetailDrawer({
       const res = await closePurchaseOrder(order.id);
       onUpdated(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در بستن سفارش.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در بستن سفارش.");
+      }
     } finally {
       setBusy(false);
     }
@@ -166,6 +179,7 @@ export function OrderDetailDrawer({
           {order.status === "DRAFT" && canApprove && (
             <Button
               size="sm"
+              data-testid="po-approve-btn"
               onClick={handleApprove}
               disabled={busy}
               className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -179,6 +193,7 @@ export function OrderDetailDrawer({
             <Button
               size="sm"
               variant="outline"
+              data-testid="po-cancel-btn"
               onClick={handleCancel}
               disabled={busy}
               className="gap-1.5 text-destructive hover:bg-destructive/10"
@@ -192,6 +207,7 @@ export function OrderDetailDrawer({
             <Button
               size="sm"
               variant="outline"
+              data-testid="po-close-btn"
               onClick={handleClose}
               disabled={busy}
               className="gap-1.5"
@@ -204,6 +220,7 @@ export function OrderDetailDrawer({
           {isApprovedOrPartial && canPost && (
             <Button
               size="sm"
+              data-testid="po-create-receipt-btn"
               onClick={() => {
                 onClose();
                 onCreateReceipt(order);
@@ -219,6 +236,7 @@ export function OrderDetailDrawer({
             <Button
               size="sm"
               variant="secondary"
+              data-testid="po-create-invoice-btn"
               onClick={() => {
                 onClose();
                 onCreateInvoice(order);
@@ -238,11 +256,11 @@ export function OrderDetailDrawer({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="text-right">کد کالا (SKU)</TableHead>
+                  <TableHead className="text-start">کد کالا (SKU)</TableHead>
                   <TableHead className="text-center">مقدار سفارش</TableHead>
                   <TableHead className="text-center">مقدار دریافتی</TableHead>
                   <TableHead className="text-center">قیمت واحد</TableHead>
-                  <TableHead className="text-left">ارزش کل سطر</TableHead>
+                  <TableHead className="text-end">ارزش کل سطر</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -266,7 +284,7 @@ export function OrderDetailDrawer({
                       <TableCell className="text-center tabular-nums">
                         {formatMinorMoney(line.unitPrice)}
                       </TableCell>
-                      <TableCell className="text-left tabular-nums font-semibold">
+                      <TableCell className="text-end tabular-nums font-semibold">
                         {formatMinorMoney(lineTotalMinor.toString())}
                       </TableCell>
                     </TableRow>

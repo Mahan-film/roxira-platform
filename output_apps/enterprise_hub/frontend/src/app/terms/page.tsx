@@ -7,6 +7,17 @@ export const metadata: Metadata = {
   title: "قوانین و مقررات | سامانه هوشمند قاضی هوشمند",
   description:
     "شرایط، قوانین و ضوابط رسمی استفاده از خدمات مشاوره و انشای حقوقی سامانه هوشمند قاضی هوشمند.",
+  alternates: { canonical: "https://ghazihoushmand.ir/terms" },
+  openGraph: {
+    title: "قوانین و مقررات | سامانه هوشمند قاضی هوشمند",
+    description:
+      "شرایط، قوانین و ضوابط رسمی استفاده از خدمات مشاوره و انشای حقوقی سامانه هوشمند قاضی هوشمند.",
+    url: "https://ghazihoushmand.ir/terms",
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
 };
 
 export default function TermsPage() {

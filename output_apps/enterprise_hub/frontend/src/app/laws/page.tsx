@@ -16,6 +16,16 @@ export const metadata: Metadata = {
   description:
     "فهرست قوانین معتبر جمهوری اسلامی ایران به‌همراه متن کامل مواد قانونی، وضعیت اعتبار و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
   alternates: { canonical: buildLegalUrl("/laws") },
+  openGraph: {
+    title: "فهرست قوانین | قاضی هوشمند",
+    description:
+      "فهرست قوانین معتبر جمهوری اسلامی ایران به‌همراه متن کامل مواد قانونی، وضعیت اعتبار و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
+    url: buildLegalUrl("/laws"),
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
   robots: { index: true, follow: true },
 };
 
@@ -90,7 +100,7 @@ export default async function LawsIndexPage() {
       {laws.length === 0 ? (
         <p className="rounded-2xl border border-border bg-card/60 p-6 text-sm text-muted-foreground">
           در حال حاضر فهرست قوانین در دسترس نیست. لطفاً از طریق{" "}
-          <Link href="/chat" className="text-amber-300 hover:underline">
+          <Link href="/chat" className="text-amber-300 underline underline-offset-4">
             قاضی هوشمند
           </Link>{" "}
           جست‌وجو کنید.
@@ -136,7 +146,7 @@ export default async function LawsIndexPage() {
         <Gavel className="size-5 shrink-0 text-amber-300" />
         <span className="text-muted-foreground">
           برای یافتن مادهٔ مرتبط با پروندهٔ خود و تحلیل آن، از{" "}
-          <Link href="/chat" className="font-semibold text-amber-300 hover:underline">
+          <Link href="/chat" className="font-semibold text-amber-300 underline underline-offset-4">
             دستیار حقوقی قاضی هوشمند
           </Link>{" "}
           استفاده کنید.

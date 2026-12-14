@@ -12,7 +12,7 @@ export function AccountButton() {
   if (isAuthenticated) {
     return (
       <Link
-        href="/en/app"
+        href="/app"
         className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-white/5"
       >
         <PanelsTopLeft className="size-3.5" />
