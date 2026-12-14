@@ -1,26 +1,37 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { resolveSeoDomain, SITE_ORIGINS } from "@/lib/seo/site-domains";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { GhaziHeader } from "@/components/layout/ghazi-header";
 import { EnamadFooter } from "@/components/layout/enamad-footer";
 import { PRIVACY_VERSION, SUBPROCESSORS_DOC_URL } from "@/lib/legal/legal-versions";
 
-export const metadata: Metadata = {
-  title: "حریم خصوصی | سامانه هوشمند قاضی هوشمند",
-  description:
-    "چه داده‌ای جمع می‌کنیم، پیام‌های شما به کدام سرویس‌های هوش مصنوعی و پردازشگرها می‌رود و چه حقوقی دارید. Privacy policy of Ghazi Houshmand and Roxira.",
-  alternates: { canonical: "https://ghazihoushmand.ir/privacy" },
-  openGraph: {
-    title: "حریم خصوصی | سامانه هوشمند قاضی هوشمند",
-    description:
-      "چه داده‌ای جمع می‌کنیم، پیام‌های شما به کدام سرویس‌های هوش مصنوعی و پردازشگرها می‌رود و چه حقوقی دارید. Privacy policy of Ghazi Houshmand and Roxira.",
-    url: "https://ghazihoushmand.ir/privacy",
-    siteName: "قاضی هوشمند",
-    locale: "fa_IR",
-    type: "website",
-    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const hdrs = await headers();
+  const domain = resolveSeoDomain(hdrs.get("x-forwarded-host") ?? hdrs.get("host"));
+  const origin = SITE_ORIGINS[domain];
+  const isGhazi = domain === "ghazihoushmand.ir";
+  const siteName = isGhazi ? "قاضی هوشمند" : "روکسیرا";
+  const title = isGhazi ? "حریم خصوصی | سامانه هوشمند قاضی هوشمند" : "حریم خصوصی | روکسیرا";
+  const description =
+    "چه داده‌ای جمع می‌کنیم، پیام‌های شما به کدام سرویس‌های هوش مصنوعی و پردازشگرها می‌رود و چه حقوقی دارید. Privacy policy of Ghazi Houshmand and Roxira.";
+  const icon = isGhazi ? `${origin}/icons/ghazi-512.png` : `${origin}/icons/roxira-512.png`;
+  return {
+    title,
+    description,
+    alternates: { canonical: `${origin}/privacy` },
+    openGraph: {
+      title,
+      description,
+      url: `${origin}/privacy`,
+      siteName,
+      locale: "fa_IR",
+      type: "website",
+      images: [{ url: icon, width: 512, height: 512, alt: siteName }],
+    },
+  };
+}
 
 // Keep this page in sync with what the code does (AGENTS.md section 4: free models first, and
 // free tiers may log). Last audit: 2026-10-22 (key pool config/key_pool.yaml, Cloudflare proxy +
