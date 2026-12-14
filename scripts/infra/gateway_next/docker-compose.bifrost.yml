@@ -1,0 +1,29 @@
+# Next-gen AI Gateway (Bifrost, Apache-2.0) running side-by-side with LiteLLM on 127.0.0.1:4010
+# Memory budget: 256m (vs 1024m + 256m for LiteLLM + keypool_db).
+# Do NOT replace port 4000 until post-cutover benchmark (bench_vs_litellm.py) passes.
+services:
+  bifrost:
+    image: maximhq/bifrost:v1.1.12
+    container_name: roxira_bifrost_next
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4010:8080"
+    mem_limit: 256m
+    cpus: 1.0
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - ./generated/bifrost.env
+    environment:
+      - APP_PORT=8080
+      - NO_PROXY=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
+      - no_proxy=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
+    volumes:
+      - ./generated/bifrost-config.json:/app/data/config.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
