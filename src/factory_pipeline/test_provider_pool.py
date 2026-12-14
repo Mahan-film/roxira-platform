@@ -100,3 +100,12 @@ def test_parse_executor_usage_and_cost_estimation():
     )
     assert provider_pool.estimate_cost_usd(route, 100_000, 50_000, None) == 0.2
     assert provider_pool.estimate_cost_usd(route, 100_000, 50_000, 0.05) == 0.05
+
+
+def test_default_keypool_url_is_raw_url_without_markdown_or_whitespace() -> None:
+    from src.factory_pipeline.provider_pool import DEFAULT_KEYPOOL_URL
+
+    assert DEFAULT_KEYPOOL_URL == "http://127.0.0.1:4000"
+    assert DEFAULT_KEYPOOL_URL.startswith(("http://", "https://"))
+    assert "[" not in DEFAULT_KEYPOOL_URL and "](" not in DEFAULT_KEYPOOL_URL
+    assert not any(ch.isspace() for ch in DEFAULT_KEYPOOL_URL)

@@ -534,7 +534,7 @@ def create_worktree(
         ["git", "worktree", "add", "-B", branch, str(path), base_ref], cwd=repo_dir, timeout=120
     )
     if res.returncode != 0:
-        raise RuntimeError(f"git worktree add failed: {res.stderr.strip()}")
+        raise RuntimeError(f"git worktree add failed: {(res.stderr or "").strip()}")
     return path
 
 
@@ -556,14 +556,14 @@ def create_branch_in_place(repo_dir: Path, branch: str, base_ref: str = "origin/
     """
     res = run_cmd(["git", "checkout", "-B", branch, base_ref], cwd=repo_dir, timeout=60)
     if res.returncode != 0:
-        raise RuntimeError(f"git checkout -B failed: {res.stderr.strip()}")
+        raise RuntimeError(f"git checkout -B failed: {(res.stderr or "").strip()}")
     return repo_dir
 
 
 def changed_files(worktree_path: Path, base_ref: str = "origin/main") -> list[str]:
     res = run_cmd(["git", "status", "--porcelain"], cwd=worktree_path, timeout=30)
     files = []
-    for line in res.stdout.splitlines():
+    for line in (res.stdout or "").splitlines():
         line = line.rstrip("\n")
         if len(line) > 3:
             files.append(line[3:].strip())
@@ -627,13 +627,13 @@ def run_quality_checks(worktree_path: Path, py_files: list[str]) -> tuple[bool, 
     for f in py_files:
         res = run_cmd([sys.executable, "-m", "py_compile", f], cwd=worktree_path, timeout=60)
         if res.returncode != 0:
-            return False, f"py_compile failed for {f}:\n{res.stderr.strip()}"
+            return False, f"py_compile failed for {f}:\n{(res.stderr or "").strip()}"
     messages.append(f"py_compile OK ({len(py_files)} file(s))")
 
     if shutil.which("ruff"):
         res = run_cmd(["ruff", "check", *py_files], cwd=worktree_path, timeout=60)
         if res.returncode != 0:
-            return False, f"ruff check failed:\n{res.stdout.strip()}\n{res.stderr.strip()}"
+            return False, f"ruff check failed:\n{(res.stdout or "").strip()}\n{(res.stderr or "").strip()}"
         messages.append("ruff check OK")
     else:
         messages.append("ruff not installed, skipped")

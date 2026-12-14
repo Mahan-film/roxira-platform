@@ -21,7 +21,7 @@ try:
 except Exception:  # pragma: no cover - optional fallback
     yaml = None  # type: ignore[assignment]
 
-DEFAULT_KEYPOOL_URL = "[http://127.0.0.1:4000](http://127.0.0.1:4000)"
+DEFAULT_KEYPOOL_URL = "http://127.0.0.1:4000"
 DEFAULT_KEYPOOL_PRIMARY_GROUP = "agent-strong-free"
 DEFAULT_KEYPOOL_FALLBACK_GROUP = "agent-free-paid"
 DEFAULT_PROBE_TIMEOUT_SECS = 1.5
