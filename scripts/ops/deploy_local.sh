@@ -28,6 +28,7 @@ APP_DOMAIN="${DEPLOY_APP_DOMAIN:-roxira.ir}"
 API_PATH="${DEPLOY_SMOKE_API_PATH:-/api/v1/apps/judge/pricing/plans}"
 BACKEND_HEALTH_PATH="${DEPLOY_SMOKE_BACKEND_HEALTH_PATH:-/api/backend/enterprise-hub/currency}"
 SMOKE_TENANT_ROUTE="${DEPLOY_SMOKE_TENANT_ROUTE:-/api/backend/tenants/me}"
+SMOKE_CHAT_PATH="${DEPLOY_SMOKE_CHAT_PATH:-/api/v1/apps/judge/chat}"
 SMOKE_AUTH_TOKEN="${DEPLOY_SMOKE_AUTH_TOKEN:-${SMOKE_AUTH_TOKEN:-}}"
 REQUIRED_ENV="GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ADMIN_HEALTH_KEY JWT_SECRET KAVENEGAR_API_KEY"
 FREEZE_FILE=".deploy-freeze"
@@ -91,7 +92,7 @@ confirm_read() {  # confirm_read <prompt>
   fi
 }
 rgit() { rsh "cd '$REMOTE_DIR' && git $*"; }
-rcompose() { rsh "cd '$REMOTE_DIR' && docker compose -f $COMPOSE $*"; }
+rcompose() { rsh "cd '$REMOTE_DIR' && walg=''; [ -r /etc/roxira/walg.env ] && [ -f docker-compose.walg.yml ] && walg='-f docker-compose.walg.yml'; docker compose -f $COMPOSE \$walg $*"; }
 
 local_root() { git rev-parse --show-toplevel 2>/dev/null || die "run inside the repo checkout"; }
 
@@ -118,7 +119,9 @@ compute_services() {
       output_apps/enterprise_hub/*) need_be=1 ;;
       output_apps/nginx_config/*) need_nginx=1 ;;
       docker-compose.prod.yml) need_app=1; need_be=1; need_fe=1 ;;
-      docs/*|*.md|src/*|tests/*|scripts/*|.github/*|.claude/*|config/*|.agents/*) ;;
+      src/*/test_*.py|src/test_*.py|src/ops/*|src/*/tests/*) ;;
+      src/*|config/*.yaml) need_app=1 ;;
+      docs/*|*.md|tests/*|scripts/*|.github/*|.claude/*|config/*|.agents/*) ;;
       *) need_app=1 ;;
     esac
   done <<<"$CHANGED"
@@ -218,6 +221,34 @@ smoke_test() {
       else
         log "smoke FAIL: $APP_DOMAIN authenticated tenant read $SMOKE_TENANT_ROUTE $code (want 200)"
         ok=1
+      fi
+      local chat_resp chat_code chat_body chat_reply chat_ok=0 chat_5xx=0 attempt
+      local chat_retries="${DEPLOY_SMOKE_CHAT_RETRIES:-3}"
+      local chat_delay="${DEPLOY_SMOKE_CHAT_RETRY_DELAY:-30}"
+      for attempt in $(seq 1 "$chat_retries"); do
+        chat_resp="$(rsh "curl $SMOKE_RESOLVE -s -m 20 -A '$SMOKE_UA' -H $(printf '%q' "Authorization: Bearer $token") -H 'Content-Type: application/json' -d '{\"message\":\"سلام\"}' -w '\n%{http_code}' $(printf '%q' "https://$CHAT_DOMAIN$SMOKE_CHAT_PATH")" || true)"
+        chat_code="$(printf '%s\n' "$chat_resp" | tail -n 1)"
+        chat_body="$(printf '%s\n' "$chat_resp" | sed '$d')"
+        chat_reply="$(printf '%s' "$chat_body" | python3 -c 'import sys,json; d=json.load(sys.stdin); print((d.get("reply") or "").strip())' 2>/dev/null || true)"
+        if [ "$chat_code" = "200" ] && [ -n "$chat_reply" ]; then
+          chat_ok=1
+          break
+        fi
+        case "$chat_code" in
+          5[0-9][0-9]|000) chat_5xx=1 ;;  # 000 = curl could not reach the service at all
+          *) chat_5xx=0 ;;
+        esac
+        if [ "$attempt" -lt "$chat_retries" ] && [ "$chat_delay" -gt 0 ]; then
+          sleep "$chat_delay"
+        fi
+      done
+      if [ "$chat_ok" = "1" ]; then
+        log "smoke ok: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH 200"
+      elif [ "$chat_5xx" = "1" ]; then
+        log "smoke FAIL: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (HTTP 5xx or unreachable (000) after $chat_retries attempts)"
+        ok=1
+      else
+        log "smoke WARN: $CHAT_DOMAIN chat probe $SMOKE_CHAT_PATH code=$chat_code reply_len=${#chat_reply} (non-blocking: slow/rate-limited free LLM, e.g. 429/4xx; no rollback)"
       fi
     fi
   fi
@@ -381,7 +412,7 @@ do_rollback_remote() {
         repo=\${img%%:*}; docker tag \"\$img\" \"\$repo:latest\" || true
       fi
     done
-    [ -z \"\$svcs\" ] || docker compose -f $COMPOSE up -d --no-deps \$svcs
+    [ -z \"\$svcs\" ] || { walg=''; [ -r /etc/roxira/walg.env ] && [ -f docker-compose.walg.yml ] && walg='-f docker-compose.walg.yml'; docker compose -f $COMPOSE \$walg up -d --no-deps \$svcs; }
     docker exec roxira_nginx_prod nginx -s reload || true
     echo \"rolled back to \$prev\""
 }
@@ -463,10 +494,11 @@ cmd_deploy() {
     git fetch origin main
     git merge --ff-only '$TARGET_SHA'
     export GIT_SHA='$TARGET_SHA'   # image label org.roxira.git_sha (Gate 4 in autodeploy.sh)
-    docker compose -f $COMPOSE config -q
+    walg=''; [ -r /etc/roxira/walg.env ] && [ -f docker-compose.walg.yml ] && walg='-f docker-compose.walg.yml'
+    docker compose -f $COMPOSE \$walg config -q
     svcs='$svcs'
     if [ -n \"\$svcs\" ]; then
-      compose_proj=\$(docker compose -f $COMPOSE config 2>/dev/null | sed -n 's/^name:[[:space:]]*//p' | head -n1 || true)
+      compose_proj=\$(docker compose -f $COMPOSE \$walg config 2>/dev/null | sed -n 's/^name:[[:space:]]*//p' | head -n1 || true)
       [ -n \"\$compose_proj\" ] || compose_proj=\$(basename \"\$PWD\" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
       pull_ok=(); build_svcs=()
       for s in \$svcs; do
@@ -498,13 +530,13 @@ cmd_deploy() {
         fi
       done
       if [ \"\${#build_svcs[@]}\" -gt 0 ]; then
-        docker compose -f $COMPOSE build \"\${build_svcs[@]}\"
+        docker compose -f $COMPOSE \$walg build \"\${build_svcs[@]}\"
       fi
       # Start pulled and freshly built services together so --no-build never rebuilds pulled ones.
-      docker compose -f $COMPOSE up -d --no-deps --no-build \$svcs
+      docker compose -f $COMPOSE \$walg up -d --no-deps --no-build \$svcs
       echo \"DEPLOY_MODES pulled=\$([ \${#pull_ok[@]} -gt 0 ] && echo \"\${pull_ok[*]}\" || echo none) built=\$([ \${#build_svcs[@]} -gt 0 ] && echo \"\${build_svcs[*]}\" || echo none)\"
     fi
-    if [ '$NGINX_CHANGED' = 1 ]; then docker compose -f $COMPOSE up -d --no-deps --force-recreate nginx_gateway
+    if [ '$NGINX_CHANGED' = 1 ]; then docker compose -f $COMPOSE \$walg up -d --no-deps --force-recreate nginx_gateway
     else docker exec roxira_nginx_prod nginx -s reload; fi
     free -m 2>/dev/null | awk '/^Mem:/ {printf \"DEPLOY_MEM used_mb=%s avail_mb=%s\\n\", \$3, \$7}' || true
     docker system df --format 'DEPLOY_DF type={{.Type}} size={{.Size}} reclaimable={{.Reclaimable}}' 2>/dev/null || true" || rc=$?
