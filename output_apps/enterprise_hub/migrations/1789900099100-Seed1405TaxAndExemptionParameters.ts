@@ -57,7 +57,23 @@ export class Seed1405TaxAndExemptionParameters1789900099100 implements Migration
     }
   }
 
-  public async down(): Promise<void> {
-    // statutory_parameters is append-only; seeded versions stay.
+  public async down(q: QueryRunner): Promise<void> {
+    await q.query(`ALTER TABLE "statutory_parameters" NO FORCE ROW LEVEL SECURITY`);
+    try {
+      for (const [key] of ROWS) {
+        await q.query(
+          `DELETE FROM "statutory_parameters"
+            WHERE "tenant_id" IS NULL
+              AND "country" = 'IR'
+              AND "fiscal_year" = 1405
+              AND "param_key" = $1
+              AND "effective_from" = '2026-03-21'
+              AND "created_by" = 'migration'`,
+          [key],
+        );
+      }
+    } finally {
+      await q.query(`ALTER TABLE "statutory_parameters" FORCE ROW LEVEL SECURITY`);
+    }
   }
 }
