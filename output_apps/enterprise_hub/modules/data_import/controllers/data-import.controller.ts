@@ -287,6 +287,7 @@ export class DataImportController {
 
   @Post('batches/:batchId/rollback')
   @HttpCode(HttpStatus.OK)
+  @RequireAction(AccessAction.CREATE)
   @ApiOperation({ summary: 'بازگردانی اتمیک دسته ورود مهاجرتی در پنجره ۲۴ ساعته' })
   @ApiResponse({ status: HttpStatus.OK, type: ImportBatchRollbackResponseDto })
   @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'دسته یافت نشد' })

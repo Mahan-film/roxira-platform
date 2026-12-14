@@ -353,4 +353,60 @@ describe('DataImportController (access control)', () => {
         .expect(400);
     });
   });
+
+  describe('POST /enterprise-hub/data-import/batches/:batchId/rollback', () => {
+    const rollbackUrl = `/enterprise-hub/data-import/batches/${VALID_UUID}/rollback`;
+
+    it('rejects unauthenticated requests with 401', async () => {
+      await request(app.getHttpServer()).post(rollbackUrl).expect(401);
+    });
+
+    it('rejects a plain USER with no tenant role with 403', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({ role: UserRole.USER, tenantId: 'tenant-1' })}`,
+        )
+        .expect(403);
+    });
+
+    it('rejects a tenant MEMBER without data_import:create permission with 403', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(403);
+    });
+
+    it('allows the tenant OWNER with 200', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.OWNER,
+          })}`,
+        )
+        .expect(200);
+    });
+
+    it('allows the platform ADMIN with 200', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({ role: UserRole.ADMIN, tenantId: 'tenant-1' })}`,
+        )
+        .expect(200);
+    });
+  });
 });
