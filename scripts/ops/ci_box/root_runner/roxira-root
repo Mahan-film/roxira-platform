@@ -4,6 +4,7 @@
 # /usr/local/lib/roxira-root/roxira-root and reached through /usr/local/sbin/roxira-root. It is never updated by a verb.
 #
 #   roxira-root phone-keys-sync | phone-restart | phone-status | jit-restart | jit-status | box-status
+#   roxira-root proxy-status | proxy-verify | proxy-rollback
 #
 # Rules: exactly one argument (the verb name), no free-form arguments or paths, nothing is sourced or executed from
 # /home or a worktree (the only /home path is SRC_ENV below, read as DATA), no value is read from the environment
@@ -42,6 +43,14 @@ SENSORS=/usr/bin/sensors
 REBOOT_FLAG=/var/run/reboot-required
 JIT_UNITS="roxira-jit@light.service roxira-jit@docker.service"
 OLD_RUNNER_UNIT=actions-runner.service
+SB_UNIT=roxira-singbox.service
+XRAY_UNIT=xray.service
+XRAY_CFG=/etc/xray/config.json
+SSBIN=/usr/bin/ss
+LEG_PRIMARY=http://127.0.0.1:10820
+LEG_HY2=http://127.0.0.1:10821
+PROBE_URL=https://www.gstatic.com/generate_204
+PROXY_HOSTS="https://api.github.com/zen https://ghcr.io/v2/ https://registry.npmjs.org/ https://pypi.org/simple/ https://www.gstatic.com/generate_204"
 # ------------------------------------------------------------------------------------------------------------------
 
 CALLER="${SUDO_UID:-}"
@@ -49,7 +58,7 @@ case "$CALLER" in '' | *[!0-9]*) CALLER="$("$IDBIN" -u)" ;; esac
 
 log() { "$LOGGER" -t roxira-root -p auth.notice -- "uid=$CALLER verb=${VERB:-none} $1" || true; }
 usage() {
-  echo "usage: roxira-root phone-keys-sync|phone-restart|phone-status|jit-restart|jit-status|box-status (no arguments)" >&2
+  echo "usage: roxira-root phone-keys-sync|phone-restart|phone-status|jit-restart|jit-status|box-status|proxy-status|proxy-verify|proxy-rollback (no arguments)" >&2
   exit 2
 }
 
@@ -60,7 +69,7 @@ if [ $# -ne 1 ]; then
   usage
 fi
 case "$VERB" in
-  phone-keys-sync | phone-restart | phone-status | jit-restart | jit-status | box-status) ;;
+  phone-keys-sync | phone-restart | phone-status | jit-restart | jit-status | box-status | proxy-status | proxy-verify | proxy-rollback) ;;
   *) VERB=invalid; log "refused: unknown verb"; usage ;;
 esac
 
@@ -149,13 +158,75 @@ verb_jit_restart() {
 verb_box_status() {
   local u
   echo "== services"
-  for u in xray docker "$PHONE_UNIT"; do printf '%s: %s\n' "$u" "$("$SYSTEMCTL" is-active "$u" 2>/dev/null || true)"; done
+  for u in "$SB_UNIT" "$XRAY_UNIT" docker "$PHONE_UNIT"; do printf '%s: %s\n' "$u" "$("$SYSTEMCTL" is-active "$u" 2>/dev/null || true)"; done
   verb_jit_status
   echo "== disk"
   "$DFBIN" -h / /srv/data 2>/dev/null || true
   echo "== temperature"
   if [ -x "$SENSORS" ]; then "$SENSORS" 2>/dev/null | grep -E '^(Package id [0-9]+|Core [0-9]+):' || echo "no readings"; else echo "sensors unavailable"; fi
   if [ -e "$REBOOT_FLAG" ]; then echo "reboot required"; else echo "no reboot required"; fi
+}
+
+# ---- proxy (v2: roxira-singbox; legacy: xray). Loopback ports, host names and HTTP codes only, never a server address.
+probe() { # probe <loopback proxy url> <url>: HTTP code, 000 when unreachable. curl reads no rc file and no stdin.
+  local px="$1" code
+  shift # the URL is now $1 (the script never uses positional parameters past the first)
+  code="$("$CURL" -q -s -o /dev/null -m 15 -w '%{http_code}' -x "$px" "$1" </dev/null)" || true
+  case "$code" in [0-9][0-9][0-9]) printf '%s' "$code" ;; *) printf '000' ;; esac
+}
+
+proxy_down() { # true only when EVERY probe fails (10809 to GitHub and the probe URL, each leg alone), 3 rounds running
+  local round
+  for round in 1 2 3; do
+    [ "$(probe "$PROXY" https://api.github.com/zen)" = 000 ] || return 1
+    [ "$(probe "$PROXY" "$PROBE_URL")" = 000 ] || return 1
+    [ "$(probe "$LEG_PRIMARY" "$PROBE_URL")" = 000 ] || return 1
+    [ "$(probe "$LEG_HY2" "$PROBE_URL")" = 000 ] || return 1
+    if [ "$round" != 3 ]; then "$SLEEP" 10; fi
+  done
+}
+
+verb_proxy_status() {
+  local u
+  for u in "$SB_UNIT" "$XRAY_UNIT"; do
+    printf '%s: %s (%s)\n' "$u" "$("$SYSTEMCTL" is-active "$u" 2>/dev/null || true)" "$("$SYSTEMCTL" is-enabled "$u" 2>/dev/null || true)"
+  done
+  "$SYSTEMCTL" show "$SB_UNIT" -p NRestarts -p ActiveEnterTimestamp 2>/dev/null || true
+  echo "== loopback listeners"
+  "$SSBIN" -Hltn 2>/dev/null | awk '{print $4}' | grep -E '^127\.0\.0\.1:(10808|10809|10820|10821)$' | sort -u | sed 's/^/listen /' || echo "none"
+}
+
+verb_proxy_verify() {
+  local bad=0 h code
+  echo "== through the local proxy (10809)"
+  for h in $PROXY_HOSTS; do
+    code="$(probe "$PROXY" "$h")"
+    printf '%s %s\n' "$code" "$(printf '%s' "$h" | cut -d/ -f3)"
+    if [ "$code" = 000 ]; then bad=$((bad + 1)); fi
+  done
+  if "$SYSTEMCTL" is-active --quiet "$SB_UNIT"; then
+    echo "== each sing-box leg alone"
+    code="$(probe "$LEG_PRIMARY" "$PROBE_URL")"; echo "primary (10820) $code"; if [ "$code" = 000 ]; then bad=$((bad + 1)); fi
+    code="$(probe "$LEG_HY2" "$PROBE_URL")"; echo "hy2 (10821) $code"; if [ "$code" = 000 ]; then bad=$((bad + 1)); fi
+  fi
+  echo "verify: $bad failed"
+  [ "$bad" = 0 ]
+}
+
+verb_proxy_rollback() { # sing-box -> xray, ONLY while every probe fails. Back to sing-box needs the owner.
+  take_lock || return 1
+  if ! "$SYSTEMCTL" is-enabled --quiet "$SB_UNIT" && ! "$SYSTEMCTL" is-active --quiet "$SB_UNIT"; then
+    echo "sing-box is not the active proxy: nothing to roll back"; return 1
+  fi
+  [ -s "$XRAY_CFG" ] || { echo "no xray config: rollback impossible, proxy unchanged"; return 1; }
+  if ! proxy_down; then
+    echo "the current proxy still answers (at least one probe): rollback refused, proxy unchanged"; return 1
+  fi
+  echo "current proxy is down: switching to xray (sing-box disabled, not deleted)"
+  "$SYSTEMCTL" disable --now "$SB_UNIT" || return 1
+  "$SYSTEMCTL" enable --now "$XRAY_UNIT" || return 1
+  "$SLEEP" "$SETTLE"
+  verb_proxy_verify
 }
 
 log "start"
@@ -167,6 +238,9 @@ case "$VERB" in
   jit-restart) verb_jit_restart || rc=$? ;;
   jit-status) verb_jit_status || rc=$? ;;
   box-status) verb_box_status || rc=$? ;;
+  proxy-status) verb_proxy_status || rc=$? ;;
+  proxy-verify) verb_proxy_verify || rc=$? ;;
+  proxy-rollback) verb_proxy_rollback || rc=$? ;;
 esac
 log "done rc=$rc"
 exit "$rc"
