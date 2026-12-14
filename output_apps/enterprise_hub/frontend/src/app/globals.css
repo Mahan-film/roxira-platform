@@ -539,7 +539,8 @@
 }
 .ap-theme .ap-notice { font-size: var(--ap-tiny-size); line-height: 1.7; color: var(--ap-text-muted); }
 .ap-theme .ap-notice-warn { color: var(--ap-warn); }
-.ap-theme .ap-link { color: var(--ap-link); text-decoration: none; }
+.ap-theme .ap-link { color: var(--ap-link); }
+.ap-theme .ap-link:not(.underline) { text-decoration: none; }
 .ap-theme .ap-link:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) { .ap-theme * { transition: none !important; animation: none !important; } }
 
