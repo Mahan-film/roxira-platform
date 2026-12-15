@@ -1,9 +1,10 @@
-# Next-gen AI Gateway (Bifrost, Apache-2.0) running side-by-side with LiteLLM on 127.0.0.1:4010
-# Memory budget: 256m (vs 1024m + 256m for LiteLLM + keypool_db).
-# Do NOT replace port 4000 until post-cutover benchmark (bench_vs_litellm.py) passes.
+# Next-gen AI Gateway (Bifrost v2.9.1, Apache-2.0) running side-by-side with LiteLLM on 127.0.0.1:4010
+# Memory budget: 256m (vs ~372m-1024m for LiteLLM + keypool_db).
+# Multi-arch OCI index pinned by verified SHA-256 digest (x86_64 + arm64 portable).
+# Do NOT replace port 4000 until Burn-In lock (2026-12-16T14:07:26Z) clears and cutover_bifrost.py passes.
 services:
   bifrost:
-    image: maximhq/bifrost:v1.1.12
+    image: maximhq/bifrost:v2.9.1@sha256:f258ac001ad64e708be5b477f1648683cc1edc6dbe693aa48195a0526caa7fac
     container_name: roxira_bifrost_next
     restart: unless-stopped
     ports:
@@ -21,9 +22,11 @@ services:
       - NO_PROXY=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
       - no_proxy=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
     volumes:
+      - ./generated/data:/app/data
       - ./generated/bifrost-config.json:/app/data/config.json:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 15s

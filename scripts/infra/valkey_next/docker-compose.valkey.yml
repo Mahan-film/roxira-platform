@@ -1,0 +1,52 @@
+services:
+  valkey_next:
+    # Permissive BSD-3-Clause drop-in replacement for redis:7-alpine (digest matched to docker-compose.test.yml).
+    image: public.ecr.aws/valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+    container_name: roxira_valkey_next
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --no-appendfsync-on-rewrite
+      - "yes"
+      - --auto-aof-rewrite-percentage
+      - "100"
+      - --auto-aof-rewrite-min-size
+      - 64mb
+      - --maxmemory
+      - 200mb
+      - --maxmemory-policy
+      - noeviction
+    restart: unless-stopped
+    mem_limit: 256m
+    mem_reservation: 128m
+    cpus: 1.0
+    oom_score_adj: -500
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${ROXIRA_VALKEY_NEXT_PORT:-6389}:6379"
+    volumes:
+      - valkey_next_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  valkey_next_data:
