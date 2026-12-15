@@ -8,8 +8,8 @@ Burn-in Lock: `2026-12-16T14:07:26Z` (strict — zero live service changes until
 | Track ID | Scope | Status | Reference | Verification |
 |---|---|---|---|---|
 | L1-CI-1 | Fix Chromium CSP Report-Only `upgrade-insecure-requests` smoke false positive | IN_PROGRESS | PR #1792 | `Smoke + axe gate` & `review-desk` |
-| L1-CI-2 | Optimize 9.0m bottleneck in `m1-shop-month.spec.ts` (tests 07 & 08) | DIAGNOSED | Next Lane 1 PR | Target: cut M1 shard 2/3 from ~10m to <3m |
-| L1-INFRA-1 | Valkey 8 (`BSD-3-Clause`) side-by-side migration & BullMQ compatibility pack | READY_POST_BURNIN | `scripts/infra/valkey_next/` | Offline pytest + RESP/Lua mock + compose audit |
+| L1-CI-2 | Eliminate 120s flake in `financial-reports.pg.spec.ts` & cut wasted M1 polling under 100 req/min | IN_PR | `lane1-ci-velocity-flake-fix` | Single-CTE 100k seed + 150ms pre-poll in `import-ui.ts` |
+| L1-INFRA-1 | Valkey 8 (`BSD-3-Clause`) side-by-side migration & BullMQ compatibility pack | MERGED_READY_POST_BURNIN | PR #1796 (`main`) | 4/4 pytest + RESP/Lua mock + compose audit |
 | L1-QUEUE | Merge queue serialization (`#1793` merged -> `#1792` -> `#1794` -> `#1795`) | ACTIVE | GitHub PRs | Directory-lock + full CI green |
 
 ## Post-Burn-in Hour-Zero Cutover Checklist (`>= 2026-12-16T14:07:26Z`)
