@@ -182,7 +182,16 @@ export async function issueAndWait(
   invoiceId: string,
   invoiceNumber: string,
 ): Promise<InvoicePostingResult> {
-  await apiPatch(page, `invoicing/${invoiceId}`, { status: 'ISSUED' });
+  const patched = await apiPatch<InvoicePostingResult>(page, `invoicing/${invoiceId}`, { status: 'ISSUED' });
+  if (patched.journalEntryId !== null || patched.postingError !== null) {
+    if (patched.postingError !== null) {
+      throw new Error(`invoice ${invoiceNumber}: posting failed: ${patched.postingError}`);
+    }
+    return patched;
+  }
+  // Give the async BullMQ suite-events job a brief head start so the first GET usually succeeds
+  // instead of burning an extra slot in the 100 req/min API rate limiter.
+  await page.waitForTimeout(150);
   const deadline = Date.now() + 30_000;
   for (;;) {
     const invoice = await apiGet<InvoicePostingResult>(page, `invoicing/${invoiceId}`);
@@ -214,7 +223,14 @@ export async function payAndWait(
   invoiceId: string,
   invoiceNumber: string,
 ): Promise<InvoicePostingResult> {
-  await apiPatch(page, `invoicing/${invoiceId}/pay`, {});
+  const patched = await apiPatch<InvoicePostingResult>(page, `invoicing/${invoiceId}/pay`, {});
+  if (patched.paidJournalEntryId !== null || patched.postingError !== null) {
+    if (patched.postingError !== null) {
+      throw new Error(`invoice ${invoiceNumber}: settlement failed: ${patched.postingError}`);
+    }
+    return patched;
+  }
+  await page.waitForTimeout(150);
   const deadline = Date.now() + 30_000;
   for (;;) {
     const invoice = await apiGet<InvoicePostingResult>(page, `invoicing/${invoiceId}`);

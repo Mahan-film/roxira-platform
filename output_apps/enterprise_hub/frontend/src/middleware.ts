@@ -85,7 +85,7 @@ function generateCspNonce(): string {
   return btoa(bin);
 }
 
-function buildStrictCsp(nonce: string, isHttps: boolean): string {
+function buildStrictCsp(nonce: string, isHttps: boolean, enforceMode: boolean): string {
   const directives = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
@@ -98,7 +98,7 @@ function buildStrictCsp(nonce: string, isHttps: boolean): string {
     "frame-ancestors 'self'",
     "connect-src 'self' wss: https:",
   ];
-  if (isHttps) {
+  if (enforceMode && isHttps) {
     directives.push("upgrade-insecure-requests");
   }
   return directives.join("; ");
@@ -213,7 +213,8 @@ export function middleware(request: NextRequest) {
   const isHttps =
     request.nextUrl.protocol === "https:" ||
     request.headers.get("x-forwarded-proto") === "https";
-  const cspHeader = buildStrictCsp(nonce, isHttps);
+  const enforceMode = process.env.CSP_ENFORCE === "1";
+  const cspHeader = buildStrictCsp(nonce, isHttps, enforceMode);
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
