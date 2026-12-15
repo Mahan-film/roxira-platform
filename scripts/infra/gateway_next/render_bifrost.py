@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Render Bifrost (Apache-2.0) gateway config from config/key_pool.yaml + .env.
+"""Render Bifrost (Apache-2.0, v2.9.1) gateway config from config/key_pool.yaml + .env.
 
-Defaults strictly to --dry-run and NEVER prints API key values in stdout, stderr, or JSON.
+Defaults strictly to --dry-run and NEVER prints API key values or setup tokens in stdout, stderr, or JSON.
+Note: In Bifrost v2.x, /app/data/config.json seeds /app/data/config.db on first boot; admin /api/*
+routes remain protected until BIFROST_SETUP_TOKEN is supplied in the server .env.
 """
 from __future__ import annotations
 
@@ -9,7 +11,6 @@ import argparse
 import json
 import os
 import pathlib
-import sys
 from typing import Any
 
 import yaml
@@ -17,6 +18,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 DEFAULT_POOL = ROOT / "config" / "key_pool.yaml"
 DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "generated"
+OPTIONAL_PASSTHROUGH_ENVS = ("BIFROST_SETUP_TOKEN",)
 
 
 def parse_env_file(env_path: pathlib.Path) -> dict[str, str]:
@@ -81,6 +83,7 @@ def build_bifrost_config(pool: dict[str, Any], present_env_names: set[str]) -> t
         "active_providers": len(providers_out),
         "total_active_keys": sum(summary.values()),
         "keys_per_provider": summary,
+        "setup_token_present": "BIFROST_SETUP_TOKEN" in present_env_names,
     }
     return cfg, meta
 
@@ -102,16 +105,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         out_dir = pathlib.Path(args.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "data").mkdir(parents=True, exist_ok=True)
         cfg_path = out_dir / "bifrost-config.json"
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         os.chmod(cfg_path, 0o640)
 
-        # Write only referenced key slots into mode-600 bifrost.env
-        used_slots = {
-            k["name"]
-            for p in cfg["providers"].values()
-            for k in p.get("keys", [])
-        }
+        used_slots = {k["name"] for p in cfg["providers"].values() for k in p.get("keys", [])}
+        for extra in OPTIONAL_PASSTHROUGH_ENVS:
+            if extra in env_map:
+                used_slots.add(extra)
         env_path = out_dir / "bifrost.env"
         lines = [f"{k}={env_map[k]}\n" for k in sorted(used_slots) if k in env_map]
         env_path.write_text("".join(lines), encoding="utf-8")
