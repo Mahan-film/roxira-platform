@@ -4,12 +4,56 @@ use crate::hash::sha256_hex;
 use crate::normalize::{normalize_persian, DigitMode};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LegalMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amendment_status: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputDocument {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub title: String,
     pub text: String,
+    #[serde(flatten, default)]
+    pub metadata: LegalMetadata,
+}
+
+impl InputDocument {
+    pub fn effective_id(&self) -> &str {
+        if !self.id.trim().is_empty() {
+            self.id.as_str()
+        } else if let Some(ref did) = self.metadata.doc_id {
+            if !did.trim().is_empty() {
+                return did.as_str();
+            }
+            "unknown"
+        } else {
+            "unknown"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,7 +330,7 @@ pub fn chunk_document(doc: &InputDocument, cfg: &ChunkConfig) -> Vec<LegalChunk>
             };
             let char_count = final_text.chars().count();
             chunks.push(LegalChunk {
-                doc_id: doc.id.clone(),
+                doc_id: doc.effective_id().to_string(),
                 chunk_index: idx,
                 sha256: sha256_hex(final_text.as_bytes()),
                 text: final_text,

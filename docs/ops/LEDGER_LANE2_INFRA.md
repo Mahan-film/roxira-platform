@@ -94,3 +94,11 @@ docker compose -f scripts/infra/gateway_next/docker-compose.bifrost.yml stop bif
 docker start roxira_keypool
 curl -fsS --noproxy '*' http://127.0.0.1:4000/health/liveliness
 ~~~
+
+## Wave 3B — Rust Corpus Auditor, Qdrant Exporter & Ops v0.3.0 (`agent/mahan/lane2-wave3b-rust-corpus-and-ops`)
+
+| Deliverable | Details | Status |
+| --- | --- | --- |
+| `roxira-chunker v0.2.0` | Pure-Rust SHA-256, `audit-corpus` (gaps, duplicates, truncated, `repealed_articles`, qualified headers), `export-qdrant-jsonl` (RFC 4122 UUIDv5 + optional staged legal/temporal metadata) | `DONE` |
+| `roxira-ops v0.3.0` | Dual Linux+macOS `host.rs`, `burnin-plan` (aligned with PR #1803 10 artifacts & 3-stage reverse rollback), `host-budget` (dual-run RAM delta & risk level), `scrub-log` (JWT, Cloudflare Tunnel, Roxira env/JSON keys, DSN, PEM + MB/s bench) | `DONE` |
+| Cross-Arch & Compliance | Verified on both macOS `arm64` and Linux `x86_64` (`fmt`, `clippy -D warnings`, `18/18` tests, `cargo-deny`, `gitleaks`, `#![forbid(unsafe_code)]`, Burn-in lock `2026-12-16T14:07:26Z` intact) | `DONE` |
