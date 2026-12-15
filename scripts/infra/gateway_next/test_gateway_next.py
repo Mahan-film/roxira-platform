@@ -20,6 +20,7 @@ import bench_vs_litellm as bench
 import cutover_bifrost as cutover
 import mock_openai_provider as mock_srv
 import render_bifrost as rb
+import replay_canary as replay
 
 
 def _fake_secret(prefix: str, tag: str) -> str:
@@ -144,3 +145,35 @@ def test_cutover_bifrost_enforces_burnin_lock_and_zero_secret_leak(tmp_path: pat
         )
         assert rc_ok == 0 and rep_ok["applied"] is True
         assert secret not in json.dumps(rep_ok)
+
+
+def test_replay_canary_healthy_parity_and_schema_diff() -> None:
+    same, diffs = replay.compare_response_schemas(
+        {"id": "1", "choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        {"id": "2", "choices": [{"message": {"role": "assistant", "content": "yes"}}]},
+    )
+    assert same is True and diffs == []
+
+    same2, diffs2 = replay.compare_response_schemas(
+        {"id": "1", "usage": {"total_tokens": 9}},
+        {"id": "1", "extra_field": 123},
+    )
+    assert same2 is False
+    assert "missing_key_in_canary:usage" in diffs2
+    assert "extra_key_in_canary:extra_field" in diffs2
+
+
+def test_replay_canary_failover_matrix_and_secret_redaction(capsys) -> None:
+    secret_tok = _fake_secret("sk", "canarysecret")
+    redacted = replay.redact_secrets(f"Authorization: Bearer {secret_tok} key={secret_tok}")
+    assert secret_tok not in redacted
+    assert "[REDACTED]" in redacted
+
+    rc = replay.main(["--mock", "--requests", "20", "--concurrency", "4", "--failover-matrix", "--format", "both"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert '"parity_pct": 100.0' in out
+    assert '"rate_limit_429"' in out
+    assert '"unavailable_503"' in out
+    assert '"canary_timeout"' in out
+    assert "| Failover Scenario |" in out
