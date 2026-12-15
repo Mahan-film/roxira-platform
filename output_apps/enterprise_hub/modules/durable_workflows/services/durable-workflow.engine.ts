@@ -1,13 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import {
+  DeadLetterListOptions,
   DurableStepContext,
   DurableStepStatus,
   DurableWorkflowHandler,
   DurableWorkflowRecord,
   DurableWorkflowResult,
   DurableWorkflowStatus,
+  NonRetryableWorkflowError,
   RecoverWorkflowsOptions,
   RecoverySummary,
+  ReplayDeadLetterOptions,
   StartWorkflowOptions,
   StepExecutionOptions,
 } from '../durable-workflow.types';
@@ -16,6 +19,13 @@ import { DurableWorkflowsRepository } from '../repositories/durable-workflows.re
 const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_LEASE_TTL_MS = 60_000;
 const DEFAULT_WORKER_ID = `worker-${process.pid}`;
+
+class DurableSleepSuspend extends Error {
+  constructor(readonly wakeupAt: Date) {
+    super(`Workflow suspended until ${wakeupAt.toISOString()}`);
+    this.name = 'DurableSleepSuspend';
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -70,7 +80,71 @@ export class DurableWorkflowEngine {
       };
     }
 
+    if (wf.status === DurableWorkflowStatus.SLEEPING && wf.wakeupAt && wf.wakeupAt > nowFn()) {
+      return {
+        workflowId: wf.id,
+        status: DurableWorkflowStatus.SLEEPING,
+        output: null,
+        replayed: false,
+        stepsExecuted: 0,
+        stepsReplayed: 0,
+        wakeupAt: wf.wakeupAt,
+      };
+    }
+
+    if (wf.status === DurableWorkflowStatus.DEAD_LETTER) {
+      throw new Error(`Workflow ${wf.id} is in DEAD_LETTER; call replayDeadLetter() to re-run`);
+    }
+
     return this.executeWorkflow(wf, handler, { leaseOwner, leaseTtlMs, now: nowFn });
+  }
+
+  async listDeadLetters(
+    tenantId: string,
+    options: DeadLetterListOptions = {},
+  ): Promise<DurableWorkflowRecord[]> {
+    return this.repository.listDeadLetters(tenantId, options);
+  }
+
+  async replayDeadLetter<TOutput = unknown>(
+    tenantId: string,
+    workflowId: string,
+    options: ReplayDeadLetterOptions = {},
+  ): Promise<DurableWorkflowResult<TOutput>> {
+    const nowFn = options.now ?? (() => new Date());
+    const leaseOwner = options.leaseOwner ?? DEFAULT_WORKER_ID;
+    const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
+    const additionalAttempts = options.additionalAttempts ?? 3;
+
+    const requeued = await this.repository.requeueDeadLetter(
+      tenantId,
+      workflowId,
+      additionalAttempts,
+      nowFn(),
+    );
+    if (!requeued) {
+      throw new Error(`Dead-letter workflow ${workflowId} not found for tenant ${tenantId}`);
+    }
+
+    const handler = this.handlers.get(requeued.workflowName);
+    if (!handler) {
+      throw new Error(`No durable workflow handler registered for "${requeued.workflowName}"`);
+    }
+
+    return this.executeWorkflow<Record<string, unknown>, TOutput>(
+      requeued,
+      handler as DurableWorkflowHandler<Record<string, unknown>, TOutput>,
+      { leaseOwner, leaseTtlMs, now: nowFn },
+    );
+  }
+
+  async cancelWorkflow(
+    tenantId: string,
+    workflowId: string,
+    reason: string,
+    now: () => Date = () => new Date(),
+  ): Promise<DurableWorkflowRecord | null> {
+    return this.repository.cancelWorkflow(tenantId, workflowId, reason, now());
   }
 
   async recoverStaleWorkflows(
@@ -86,6 +160,8 @@ export class DurableWorkflowEngine {
     const summary: RecoverySummary = {
       scanned: candidates.length,
       recovered: 0,
+      sleeping: 0,
+      deadLettered: 0,
       failed: 0,
       skippedUnregistered: 0,
       workflowIds: [],
@@ -98,11 +174,20 @@ export class DurableWorkflowEngine {
         continue;
       }
       try {
-        await this.executeWorkflow(wf, handler, { leaseOwner, leaseTtlMs, now: nowFn });
-        summary.recovered += 1;
+        const res = await this.executeWorkflow(wf, handler, { leaseOwner, leaseTtlMs, now: nowFn });
+        if (res.status === DurableWorkflowStatus.SLEEPING) {
+          summary.sleeping += 1;
+        } else {
+          summary.recovered += 1;
+        }
         summary.workflowIds.push(wf.id);
       } catch {
-        summary.failed += 1;
+        const latest = await this.repository.findWorkflowById(tenantId, wf.id);
+        if (latest?.status === DurableWorkflowStatus.DEAD_LETTER) {
+          summary.deadLettered += 1;
+        } else {
+          summary.failed += 1;
+        }
       }
     }
 
@@ -134,6 +219,17 @@ export class DurableWorkflowEngine {
           replayed: true,
           stepsExecuted: 0,
           stepsReplayed: 0,
+        };
+      }
+      if (latest?.status === DurableWorkflowStatus.SLEEPING) {
+        return {
+          workflowId: latest.id,
+          status: DurableWorkflowStatus.SLEEPING,
+          output: null,
+          replayed: false,
+          stepsExecuted: 0,
+          stepsReplayed: 0,
+          wakeupAt: latest.wakeupAt,
         };
       }
       throw new Error(`Could not claim lease for durable workflow ${workflow.id}`);
@@ -195,12 +291,49 @@ export class DurableWorkflowEngine {
               errorMessageOf(err),
               runtime.now(),
             );
+            if (err instanceof NonRetryableWorkflowError) {
+              throw err;
+            }
             if (attempt < maxRetries) {
               await sleep(retryDelayMs);
             }
           }
         }
         throw lastErr;
+      },
+      sleep: async (sleepKey: string, durationMs: number): Promise<void> => {
+        const currentIndex = stepCounter++;
+        const stepKey = `sleep:${sleepKey}`;
+        const now = runtime.now();
+        const existing = await this.repository.findStep(claimed.tenantId, claimed.id, stepKey);
+
+        if (existing && existing.status === DurableStepStatus.COMPLETED) {
+          const payload = existing.outputJson as { wakeupAt?: string } | null;
+          const target = payload?.wakeupAt ? new Date(payload.wakeupAt) : now;
+          if (target.getTime() <= now.getTime()) {
+            stepsReplayed += 1;
+            return;
+          }
+          await this.repository.markWorkflowSleeping(claimed.tenantId, claimed.id, target, now);
+          throw new DurableSleepSuspend(target);
+        }
+
+        const safeMs = Math.max(0, Math.floor(durationMs));
+        const target = new Date(now.getTime() + safeMs);
+        await this.repository.recordStepSuccess(
+          claimed.tenantId,
+          claimed.id,
+          stepKey,
+          currentIndex,
+          { wakeupAt: target.toISOString(), durationMs: safeMs },
+          now,
+        );
+        if (target.getTime() <= now.getTime()) {
+          stepsExecuted += 1;
+          return;
+        }
+        await this.repository.markWorkflowSleeping(claimed.tenantId, claimed.id, target, now);
+        throw new DurableSleepSuspend(target);
       },
     };
 
@@ -221,12 +354,34 @@ export class DurableWorkflowEngine {
         stepsReplayed,
       };
     } catch (err) {
-      await this.repository.markWorkflowFailed(
-        claimed.tenantId,
-        claimed.id,
-        errorMessageOf(err),
-        runtime.now(),
-      );
+      if (err instanceof DurableSleepSuspend) {
+        return {
+          workflowId: claimed.id,
+          status: DurableWorkflowStatus.SLEEPING,
+          output: null,
+          replayed: false,
+          stepsExecuted,
+          stepsReplayed,
+          wakeupAt: err.wakeupAt,
+        };
+      }
+      const errMsg = errorMessageOf(err);
+      const exhausted = claimed.attemptCount >= claimed.maxAttempts;
+      if (err instanceof NonRetryableWorkflowError || exhausted) {
+        await this.repository.markWorkflowDeadLetter(
+          claimed.tenantId,
+          claimed.id,
+          errMsg,
+          runtime.now(),
+        );
+      } else {
+        await this.repository.markWorkflowFailed(
+          claimed.tenantId,
+          claimed.id,
+          errMsg,
+          runtime.now(),
+        );
+      }
       throw err;
     }
   }

@@ -1,12 +1,12 @@
--- Isolated PostgreSQL 17 schema for Durable Workflows (DBOS Transact pattern, MIT).
--- Apply via a dedicated migration after Burn-in lock expires and module wiring is approved.
+-- Reference PostgreSQL 17 schema for Durable Workflows Wave 3 (DBOS Transact pattern, MIT).
+-- Includes durable sleep (`wakeup_at`), Dead-Letter (`DEAD_LETTER`) and FORCE ROW LEVEL SECURITY.
 
 CREATE TABLE IF NOT EXISTS durable_workflows (
   id uuid PRIMARY KEY,
   tenant_id uuid NOT NULL,
   workflow_name text NOT NULL,
   idempotency_key text NOT NULL,
-  status text NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')),
+  status text NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'SLEEPING', 'COMPLETED', 'FAILED', 'DEAD_LETTER', 'CANCELLED')),
   input_json jsonb NOT NULL DEFAULT '{}'::jsonb,
   output_json jsonb NULL,
   error_message text NULL,
@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS durable_workflows (
   max_attempts integer NOT NULL DEFAULT 5,
   lease_owner text NULL,
   lease_expires_at timestamptz NULL,
+  wakeup_at timestamptz NULL,
+  dead_lettered_at timestamptz NULL,
+  dead_letter_reason text NULL,
   started_at timestamptz NULL,
   completed_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -23,6 +26,9 @@ CREATE TABLE IF NOT EXISTS durable_workflows (
 
 CREATE INDEX IF NOT EXISTS idx_durable_workflows_recovery
   ON durable_workflows (tenant_id, status, lease_expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_durable_workflows_sleep_dlq
+  ON durable_workflows (tenant_id, status, wakeup_at);
 
 CREATE TABLE IF NOT EXISTS durable_workflow_steps (
   id uuid PRIMARY KEY,

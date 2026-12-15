@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import {
+  DeadLetterListOptions,
   DurableStepStatus,
   DurableWorkflowRecord,
   DurableWorkflowStatus,
@@ -22,6 +23,9 @@ interface RawWorkflowRow {
   max_attempts: number;
   lease_owner: string | null;
   lease_expires_at: Date | string | null;
+  wakeup_at: Date | string | null;
+  dead_lettered_at: Date | string | null;
+  dead_letter_reason: string | null;
   started_at: Date | string | null;
   completed_at: Date | string | null;
   created_at: Date | string;
@@ -43,6 +47,14 @@ interface RawStepRow {
   created_at: Date | string;
   updated_at: Date | string;
 }
+
+const WF_COLUMNS = `id, tenant_id, workflow_name, idempotency_key, status, input_json,
+  output_json, error_message, attempt_count, max_attempts,
+  lease_owner, lease_expires_at, wakeup_at, dead_lettered_at, dead_letter_reason,
+  started_at, completed_at, created_at, updated_at`;
+
+const STEP_COLUMNS = `id, tenant_id, workflow_id, step_key, step_index, status,
+  output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at`;
 
 function extractRows<T>(result: unknown): T[] {
   if (!Array.isArray(result)) return [];
@@ -72,6 +84,9 @@ function mapWorkflow(row: RawWorkflowRow): DurableWorkflowRecord {
     maxAttempts: row.max_attempts,
     leaseOwner: row.lease_owner ?? null,
     leaseExpiresAt: toDate(row.lease_expires_at),
+    wakeupAt: toDate(row.wakeup_at),
+    deadLetteredAt: toDate(row.dead_lettered_at),
+    deadLetterReason: row.dead_letter_reason ?? null,
     startedAt: toDate(row.started_at),
     completedAt: toDate(row.completed_at),
     createdAt: toDate(row.created_at) ?? new Date(0),
@@ -119,11 +134,13 @@ export class DurableWorkflowsRepository {
         `INSERT INTO durable_workflows (
            id, tenant_id, workflow_name, idempotency_key, status, input_json,
            output_json, error_message, attempt_count, max_attempts,
-           lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at
+           lease_owner, lease_expires_at, wakeup_at, dead_lettered_at, dead_letter_reason,
+           started_at, completed_at, created_at, updated_at
          ) VALUES (
            $1, $2, $3, $4, 'PENDING', $5::jsonb,
            NULL, NULL, 0, $6,
-           NULL, NULL, NULL, NULL, $7, $7
+           NULL, NULL, NULL, NULL, NULL,
+           NULL, NULL, $7, $7
          )
          ON CONFLICT (tenant_id, workflow_name, idempotency_key) DO NOTHING`,
         [
@@ -138,15 +155,15 @@ export class DurableWorkflowsRepository {
       );
 
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `SELECT id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                output_json, error_message, attempt_count, max_attempts,
-                lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at
-         FROM durable_workflows
-         WHERE tenant_id = $1 AND workflow_name = $2 AND idempotency_key = $3
-         LIMIT 1`,
-        [tenantId, params.workflowName, params.idempotencyKey],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `SELECT ${WF_COLUMNS}
+           FROM durable_workflows
+           WHERE tenant_id = $1 AND workflow_name = $2 AND idempotency_key = $3
+           LIMIT 1`,
+          [tenantId, params.workflowName, params.idempotencyKey],
+        ),
+      );
 
       if (!rows.length) {
         throw new Error('Failed to create or load durable workflow');
@@ -162,15 +179,15 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowRecord | null> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `SELECT id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                output_json, error_message, attempt_count, max_attempts,
-                lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at
-         FROM durable_workflows
-         WHERE tenant_id = $1 AND id = $2
-         LIMIT 1`,
-        [tenantId, workflowId],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `SELECT ${WF_COLUMNS}
+           FROM durable_workflows
+           WHERE tenant_id = $1 AND id = $2
+           LIMIT 1`,
+          [tenantId, workflowId],
+        ),
+      );
       return rows.length ? mapWorkflow(rows[0]) : null;
     });
   }
@@ -185,25 +202,58 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowRecord | null> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `UPDATE durable_workflows
-         SET status = 'RUNNING',
-             attempt_count = attempt_count + 1,
-             lease_owner = $3,
-             lease_expires_at = $4,
-             started_at = COALESCE(started_at, $5),
-             updated_at = $5
-         WHERE tenant_id = $1
-           AND id = $2
-           AND status IN ('PENDING', 'RUNNING', 'FAILED')
-           AND (lease_expires_at IS NULL OR lease_expires_at <= $5 OR lease_owner = $3)
-           AND attempt_count < max_attempts
-         RETURNING id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                   output_json, error_message, attempt_count, max_attempts,
-                   lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at`,
-        [tenantId, workflowId, leaseOwner, leaseExpiresAt.toISOString(), now.toISOString()],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'RUNNING',
+               attempt_count = CASE WHEN status = 'SLEEPING' THEN attempt_count ELSE attempt_count + 1 END,
+               lease_owner = $3,
+               lease_expires_at = $4,
+               wakeup_at = NULL,
+               started_at = COALESCE(started_at, $5),
+               updated_at = $5
+           WHERE tenant_id = $1
+             AND id = $2
+             AND (
+               (status IN ('PENDING', 'RUNNING', 'FAILED')
+                 AND (lease_expires_at IS NULL OR lease_expires_at <= $5 OR lease_owner = $3)
+                 AND attempt_count < max_attempts)
+               OR (status = 'SLEEPING' AND (wakeup_at IS NULL OR wakeup_at <= $5))
+             )
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, leaseOwner, leaseExpiresAt.toISOString(), now.toISOString()],
+        ),
+      );
       return rows.length ? mapWorkflow(rows[0]) : null;
+    });
+  }
+
+  async markWorkflowSleeping(
+    tenantId: string,
+    workflowId: string,
+    wakeupAt: Date,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'SLEEPING',
+               wakeup_at = $3,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, wakeupAt.toISOString(), now.toISOString()],
+        ),
+      );
+      if (!rows.length) {
+        throw new Error(`Workflow not found while marking sleeping: ${workflowId}`);
+      }
+      return mapWorkflow(rows[0]);
     });
   }
 
@@ -216,21 +266,22 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowRecord> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `UPDATE durable_workflows
-         SET status = 'COMPLETED',
-             output_json = $3::jsonb,
-             error_message = NULL,
-             lease_owner = NULL,
-             lease_expires_at = NULL,
-             completed_at = $4,
-             updated_at = $4
-         WHERE tenant_id = $1 AND id = $2
-         RETURNING id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                   output_json, error_message, attempt_count, max_attempts,
-                   lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at`,
-        [tenantId, workflowId, JSON.stringify(outputJson ?? null), now.toISOString()],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'COMPLETED',
+               output_json = $3::jsonb,
+               error_message = NULL,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               completed_at = $4,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, JSON.stringify(outputJson ?? null), now.toISOString()],
+        ),
+      );
       if (!rows.length) {
         throw new Error(`Workflow not found while completing: ${workflowId}`);
       }
@@ -247,19 +298,142 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowRecord | null> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `UPDATE durable_workflows
-         SET status = 'FAILED',
-             error_message = $3,
-             lease_owner = NULL,
-             lease_expires_at = NULL,
-             updated_at = $4
-         WHERE tenant_id = $1 AND id = $2
-         RETURNING id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                   output_json, error_message, attempt_count, max_attempts,
-                   lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at`,
-        [tenantId, workflowId, errorMessage, now.toISOString()],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'FAILED',
+               error_message = $3,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, errorMessage, now.toISOString()],
+        ),
+      );
+      return rows.length ? mapWorkflow(rows[0]) : null;
+    });
+  }
+
+  async markWorkflowDeadLetter(
+    tenantId: string,
+    workflowId: string,
+    reason: string,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord | null> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'DEAD_LETTER',
+               error_message = $3,
+               dead_letter_reason = $3,
+               dead_lettered_at = $4,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, reason, now.toISOString()],
+        ),
+      );
+      return rows.length ? mapWorkflow(rows[0]) : null;
+    });
+  }
+
+  async requeueDeadLetter(
+    tenantId: string,
+    workflowId: string,
+    additionalAttempts: number,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord | null> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'PENDING',
+               max_attempts = GREATEST(max_attempts, attempt_count) + $3,
+               dead_lettered_at = NULL,
+               dead_letter_reason = NULL,
+               error_message = NULL,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2 AND status = 'DEAD_LETTER'
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, Math.max(1, additionalAttempts), now.toISOString()],
+        ),
+      );
+      return rows.length ? mapWorkflow(rows[0]) : null;
+    });
+  }
+
+  async listDeadLetters(
+    tenantId: string,
+    options: DeadLetterListOptions = {},
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord[]> {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      if (options.workflowName) {
+        // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+        const rows = extractRows<RawWorkflowRow>(
+          await m.query(
+            `SELECT ${WF_COLUMNS}
+             FROM durable_workflows
+             WHERE tenant_id = $1 AND status = 'DEAD_LETTER' AND workflow_name = $2
+             ORDER BY dead_lettered_at DESC NULLS LAST, updated_at DESC
+             LIMIT $3`,
+            [tenantId, options.workflowName, limit],
+          ),
+        );
+        return rows.map(mapWorkflow);
+      }
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `SELECT ${WF_COLUMNS}
+           FROM durable_workflows
+           WHERE tenant_id = $1 AND status = 'DEAD_LETTER'
+           ORDER BY dead_lettered_at DESC NULLS LAST, updated_at DESC
+           LIMIT $2`,
+          [tenantId, limit],
+        ),
+      );
+      return rows.map(mapWorkflow);
+    });
+  }
+
+  async cancelWorkflow(
+    tenantId: string,
+    workflowId: string,
+    reason: string,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord | null> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'CANCELLED',
+               error_message = $3,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               updated_at = $4
+           WHERE tenant_id = $1 AND id = $2 AND status NOT IN ('COMPLETED', 'CANCELLED')
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, reason, now.toISOString()],
+        ),
+      );
       return rows.length ? mapWorkflow(rows[0]) : null;
     });
   }
@@ -272,22 +446,21 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowRecord[]> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawWorkflowRow>(await m.query(
-        `SELECT id, tenant_id, workflow_name, idempotency_key, status, input_json,
-                output_json, error_message, attempt_count, max_attempts,
-                lease_owner, lease_expires_at, started_at, completed_at, created_at, updated_at
-         FROM durable_workflows
-         WHERE tenant_id = $1
-           AND attempt_count < max_attempts
-           AND (
-             status = 'PENDING'
-             OR status = 'FAILED'
-             OR (status = 'RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at <= $2)
-           )
-         ORDER BY created_at ASC
-         LIMIT $3`,
-        [tenantId, now.toISOString(), limit],
-      ));
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `SELECT ${WF_COLUMNS}
+           FROM durable_workflows
+           WHERE tenant_id = $1
+             AND (
+               (status IN ('PENDING', 'FAILED') AND attempt_count < max_attempts)
+               OR (status = 'RUNNING' AND attempt_count < max_attempts AND lease_expires_at IS NOT NULL AND lease_expires_at <= $2)
+               OR (status = 'SLEEPING' AND (wakeup_at IS NULL OR wakeup_at <= $2))
+             )
+           ORDER BY COALESCE(wakeup_at, created_at) ASC
+           LIMIT $3`,
+          [tenantId, now.toISOString(), limit],
+        ),
+      );
       return rows.map(mapWorkflow);
     });
   }
@@ -300,14 +473,15 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowStepRecord | null> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawStepRow>(await m.query(
-        `SELECT id, tenant_id, workflow_id, step_key, step_index, status,
-                output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
-         FROM durable_workflow_steps
-         WHERE tenant_id = $1 AND workflow_id = $2 AND step_key = $3
-         LIMIT 1`,
-        [tenantId, workflowId, stepKey],
-      ));
+      const rows = extractRows<RawStepRow>(
+        await m.query(
+          `SELECT ${STEP_COLUMNS}
+           FROM durable_workflow_steps
+           WHERE tenant_id = $1 AND workflow_id = $2 AND step_key = $3
+           LIMIT 1`,
+          [tenantId, workflowId, stepKey],
+        ),
+      );
       return rows.length ? mapStep(rows[0]) : null;
     });
   }
@@ -323,23 +497,24 @@ export class DurableWorkflowsRepository {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       const id = randomUUID();
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawStepRow>(await m.query(
-        `INSERT INTO durable_workflow_steps (
-           id, tenant_id, workflow_id, step_key, step_index, status,
-           output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, $4, $5, 'RUNNING',
-           NULL, NULL, 1, $6, NULL, $6, $6
-         )
-         ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
-         SET status = 'RUNNING',
-             attempt_count = durable_workflow_steps.attempt_count + 1,
-             error_message = NULL,
-             updated_at = $6
-         RETURNING id, tenant_id, workflow_id, step_key, step_index, status,
-                   output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at`,
-        [id, tenantId, workflowId, stepKey, stepIndex, now.toISOString()],
-      ));
+      const rows = extractRows<RawStepRow>(
+        await m.query(
+          `INSERT INTO durable_workflow_steps (
+             id, tenant_id, workflow_id, step_key, step_index, status,
+             output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, 'RUNNING',
+             NULL, NULL, 1, $6, NULL, $6, $6
+           )
+           ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
+           SET status = 'RUNNING',
+               attempt_count = durable_workflow_steps.attempt_count + 1,
+               error_message = NULL,
+               updated_at = $6
+           RETURNING ${STEP_COLUMNS}`,
+          [id, tenantId, workflowId, stepKey, stepIndex, now.toISOString()],
+        ),
+      );
       return mapStep(rows[0]);
     });
   }
@@ -356,24 +531,25 @@ export class DurableWorkflowsRepository {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       const id = randomUUID();
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawStepRow>(await m.query(
-        `INSERT INTO durable_workflow_steps (
-           id, tenant_id, workflow_id, step_key, step_index, status,
-           output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, $4, $5, 'COMPLETED',
-           $6::jsonb, NULL, 1, $7, $7, $7, $7
-         )
-         ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
-         SET status = 'COMPLETED',
-             output_json = $6::jsonb,
-             error_message = NULL,
-             completed_at = $7,
-             updated_at = $7
-         RETURNING id, tenant_id, workflow_id, step_key, step_index, status,
-                   output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at`,
-        [id, tenantId, workflowId, stepKey, stepIndex, JSON.stringify(outputJson ?? null), now.toISOString()],
-      ));
+      const rows = extractRows<RawStepRow>(
+        await m.query(
+          `INSERT INTO durable_workflow_steps (
+             id, tenant_id, workflow_id, step_key, step_index, status,
+             output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, 'COMPLETED',
+             $6::jsonb, NULL, 1, $7, $7, $7, $7
+           )
+           ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
+           SET status = 'COMPLETED',
+               output_json = $6::jsonb,
+               error_message = NULL,
+               completed_at = $7,
+               updated_at = $7
+           RETURNING ${STEP_COLUMNS}`,
+          [id, tenantId, workflowId, stepKey, stepIndex, JSON.stringify(outputJson ?? null), now.toISOString()],
+        ),
+      );
       return mapStep(rows[0]);
     });
   }
@@ -390,22 +566,23 @@ export class DurableWorkflowsRepository {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       const id = randomUUID();
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawStepRow>(await m.query(
-        `INSERT INTO durable_workflow_steps (
-           id, tenant_id, workflow_id, step_key, step_index, status,
-           output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, $4, $5, 'FAILED',
-           NULL, $6, 1, $7, NULL, $7, $7
-         )
-         ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
-         SET status = 'FAILED',
-             error_message = $6,
-             updated_at = $7
-         RETURNING id, tenant_id, workflow_id, step_key, step_index, status,
-                   output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at`,
-        [id, tenantId, workflowId, stepKey, stepIndex, errorMessage, now.toISOString()],
-      ));
+      const rows = extractRows<RawStepRow>(
+        await m.query(
+          `INSERT INTO durable_workflow_steps (
+             id, tenant_id, workflow_id, step_key, step_index, status,
+             output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, 'FAILED',
+             NULL, $6, 1, $7, NULL, $7, $7
+           )
+           ON CONFLICT (tenant_id, workflow_id, step_key) DO UPDATE
+           SET status = 'FAILED',
+               error_message = $6,
+               updated_at = $7
+           RETURNING ${STEP_COLUMNS}`,
+          [id, tenantId, workflowId, stepKey, stepIndex, errorMessage, now.toISOString()],
+        ),
+      );
       return mapStep(rows[0]);
     });
   }
@@ -417,14 +594,15 @@ export class DurableWorkflowsRepository {
   ): Promise<DurableWorkflowStepRecord[]> {
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
-      const rows = extractRows<RawStepRow>(await m.query(
-        `SELECT id, tenant_id, workflow_id, step_key, step_index, status,
-                output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at
-         FROM durable_workflow_steps
-         WHERE tenant_id = $1 AND workflow_id = $2
-         ORDER BY step_index ASC, created_at ASC`,
-        [tenantId, workflowId],
-      ));
+      const rows = extractRows<RawStepRow>(
+        await m.query(
+          `SELECT ${STEP_COLUMNS}
+           FROM durable_workflow_steps
+           WHERE tenant_id = $1 AND workflow_id = $2
+           ORDER BY step_index ASC, created_at ASC`,
+          [tenantId, workflowId],
+        ),
+      );
       return rows.map(mapStep);
     });
   }

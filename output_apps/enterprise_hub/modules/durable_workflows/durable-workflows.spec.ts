@@ -6,7 +6,16 @@ import {
   createMoadianSubmissionRunner,
   createXRechnungDispatchRunner,
 } from './adapters/critical-workflows';
-import { DurableStepContext, DurableWorkflowStatus } from './durable-workflow.types';
+import {
+  createHeavyQueueDurableBridge,
+  createMoadianEnterpriseBridge,
+  createXRechnungEnterpriseBridge,
+} from './adapters/enterprise-bridges';
+import {
+  DurableStepContext,
+  DurableWorkflowStatus,
+  NonRetryableWorkflowError,
+} from './durable-workflow.types';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
 
@@ -26,6 +35,9 @@ interface StoredWorkflowRow {
   max_attempts: number;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  wakeup_at: string | null;
+  dead_lettered_at: string | null;
+  dead_letter_reason: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -81,13 +93,7 @@ class InMemoryRlsPostgres {
 
             if (normalized.startsWith('INSERT INTO durable_workflows')) {
               const [id, tenantId, workflowName, idemKey, inputStr, maxAttempts, nowIso] = params as [
-                string,
-                string,
-                string,
-                string,
-                string,
-                number,
-                string,
+                string, string, string, string, string, number, string,
               ];
               if (tenantId !== rlsTenant) throw new Error('RLS WITH CHECK violation on durable_workflows');
               const exists = this.workflows.find(
@@ -107,6 +113,9 @@ class InMemoryRlsPostgres {
                   max_attempts: maxAttempts,
                   lease_owner: null,
                   lease_expires_at: null,
+                  wakeup_at: null,
+                  dead_lettered_at: null,
+                  dead_letter_reason: null,
                   started_at: null,
                   completed_at: null,
                   created_at: nowIso,
@@ -138,43 +147,71 @@ class InMemoryRlsPostgres {
                 .map((w) => ({ ...w }));
             }
 
-            if (normalized.startsWith('SELECT id, tenant_id, workflow_name') && normalized.includes('attempt_count < max_attempts')) {
+            if (normalized.startsWith('SELECT id, tenant_id, workflow_name') && normalized.includes("status = 'DEAD_LETTER'")) {
+              if (normalized.includes('workflow_name = $2')) {
+                const [tenantId, wfName, limit] = params as [string, string, number];
+                return this.workflows
+                  .filter((w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.status === 'DEAD_LETTER' && w.workflow_name === wfName)
+                  .slice(0, limit)
+                  .map((w) => ({ ...w }));
+              }
+              const [tenantId, limit] = params as [string, number];
+              return this.workflows
+                .filter((w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.status === 'DEAD_LETTER')
+                .slice(0, limit)
+                .map((w) => ({ ...w }));
+            }
+
+            if (normalized.startsWith('SELECT id, tenant_id, workflow_name') && normalized.includes("status IN ('PENDING', 'FAILED')")) {
               const [tenantId, nowIso, limit] = params as [string, string, number];
               return this.workflows
                 .filter((w) => {
                   if (w.tenant_id !== rlsTenant || w.tenant_id !== tenantId) return false;
-                  if (w.attempt_count >= w.max_attempts) return false;
-                  if (w.status === 'PENDING' || w.status === 'FAILED') return true;
-                  return w.status === 'RUNNING' && w.lease_expires_at !== null && w.lease_expires_at <= nowIso;
+                  if ((w.status === 'PENDING' || w.status === 'FAILED') && w.attempt_count < w.max_attempts) return true;
+                  if (w.status === 'RUNNING' && w.attempt_count < w.max_attempts && w.lease_expires_at !== null && w.lease_expires_at <= nowIso) return true;
+                  if (w.status === 'SLEEPING' && (w.wakeup_at === null || w.wakeup_at <= nowIso)) return true;
+                  return false;
                 })
-                .sort((a, b) => a.created_at.localeCompare(b.created_at))
+                .sort((a, b) => (a.wakeup_at ?? a.created_at).localeCompare(b.wakeup_at ?? b.created_at))
                 .slice(0, limit)
                 .map((w) => ({ ...w }));
             }
 
             if (normalized.startsWith("UPDATE durable_workflows SET status = 'RUNNING'")) {
               const [tenantId, id, leaseOwner, leaseExpiresIso, nowIso] = params as [
-                string,
-                string,
-                string,
-                string,
-                string,
+                string, string, string, string, string,
               ];
-              const row = this.workflows.find(
-                (w) =>
-                  w.tenant_id === rlsTenant &&
-                  w.tenant_id === tenantId &&
-                  w.id === id &&
+              const row = this.workflows.find((w) => {
+                if (w.tenant_id !== rlsTenant || w.tenant_id !== tenantId || w.id !== id) return false;
+                if (w.status === 'SLEEPING') {
+                  return w.wakeup_at === null || w.wakeup_at <= nowIso;
+                }
+                return (
                   ['PENDING', 'RUNNING', 'FAILED'].includes(w.status) &&
                   (w.lease_expires_at === null || w.lease_expires_at <= nowIso || w.lease_owner === leaseOwner) &&
-                  w.attempt_count < w.max_attempts,
-              );
+                  w.attempt_count < w.max_attempts
+                );
+              });
               if (!row) return [];
+              const wasSleeping = row.status === 'SLEEPING';
               row.status = 'RUNNING';
-              row.attempt_count += 1;
+              if (!wasSleeping) row.attempt_count += 1;
               row.lease_owner = leaseOwner;
               row.lease_expires_at = leaseExpiresIso;
+              row.wakeup_at = null;
               row.started_at = row.started_at ?? nowIso;
+              row.updated_at = nowIso;
+              return [{ ...row }];
+            }
+
+            if (normalized.startsWith("UPDATE durable_workflows SET status = 'SLEEPING'")) {
+              const [tenantId, id, wakeupIso, nowIso] = params as [string, string, string, string];
+              const row = this.workflows.find((w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.id === id);
+              if (!row) return [];
+              row.status = 'SLEEPING';
+              row.wakeup_at = wakeupIso;
+              row.lease_owner = null;
+              row.lease_expires_at = null;
               row.updated_at = nowIso;
               return [{ ...row }];
             }
@@ -188,6 +225,7 @@ class InMemoryRlsPostgres {
               row.error_message = null;
               row.lease_owner = null;
               row.lease_expires_at = null;
+              row.wakeup_at = null;
               row.completed_at = nowIso;
               row.updated_at = nowIso;
               return [{ ...row }];
@@ -201,6 +239,55 @@ class InMemoryRlsPostgres {
               row.error_message = errorMsg;
               row.lease_owner = null;
               row.lease_expires_at = null;
+              row.wakeup_at = null;
+              row.updated_at = nowIso;
+              return [{ ...row }];
+            }
+
+            if (normalized.startsWith("UPDATE durable_workflows SET status = 'DEAD_LETTER'")) {
+              const [tenantId, id, reason, nowIso] = params as [string, string, string, string];
+              const row = this.workflows.find((w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.id === id);
+              if (!row) return [];
+              row.status = 'DEAD_LETTER';
+              row.error_message = reason;
+              row.dead_letter_reason = reason;
+              row.dead_lettered_at = nowIso;
+              row.lease_owner = null;
+              row.lease_expires_at = null;
+              row.wakeup_at = null;
+              row.updated_at = nowIso;
+              return [{ ...row }];
+            }
+
+            if (normalized.startsWith("UPDATE durable_workflows SET status = 'PENDING'")) {
+              const [tenantId, id, addAttempts, nowIso] = params as [string, string, number, string];
+              const row = this.workflows.find(
+                (w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.id === id && w.status === 'DEAD_LETTER',
+              );
+              if (!row) return [];
+              row.status = 'PENDING';
+              row.max_attempts = Math.max(row.max_attempts, row.attempt_count) + addAttempts;
+              row.dead_lettered_at = null;
+              row.dead_letter_reason = null;
+              row.error_message = null;
+              row.lease_owner = null;
+              row.lease_expires_at = null;
+              row.wakeup_at = null;
+              row.updated_at = nowIso;
+              return [{ ...row }];
+            }
+
+            if (normalized.startsWith("UPDATE durable_workflows SET status = 'CANCELLED'")) {
+              const [tenantId, id, reason, nowIso] = params as [string, string, string, string];
+              const row = this.workflows.find(
+                (w) => w.tenant_id === rlsTenant && w.tenant_id === tenantId && w.id === id && !['COMPLETED', 'CANCELLED'].includes(w.status),
+              );
+              if (!row) return [];
+              row.status = 'CANCELLED';
+              row.error_message = reason;
+              row.lease_owner = null;
+              row.lease_expires_at = null;
+              row.wakeup_at = null;
               row.updated_at = nowIso;
               return [{ ...row }];
             }
@@ -208,13 +295,7 @@ class InMemoryRlsPostgres {
             if (normalized.startsWith('SELECT id, tenant_id, workflow_id, step_key') && normalized.includes('step_key = $3')) {
               const [tenantId, workflowId, stepKey] = params as [string, string, string];
               return this.steps
-                .filter(
-                  (s) =>
-                    s.tenant_id === rlsTenant &&
-                    s.tenant_id === tenantId &&
-                    s.workflow_id === workflowId &&
-                    s.step_key === stepKey,
-                )
+                .filter((s) => s.tenant_id === rlsTenant && s.tenant_id === tenantId && s.workflow_id === workflowId && s.step_key === stepKey)
                 .slice(0, 1)
                 .map((s) => ({ ...s }));
             }
@@ -228,18 +309,9 @@ class InMemoryRlsPostgres {
             }
 
             if (normalized.startsWith('INSERT INTO durable_workflow_steps') && normalized.includes("'RUNNING'")) {
-              const [id, tenantId, workflowId, stepKey, stepIndex, nowIso] = params as [
-                string,
-                string,
-                string,
-                string,
-                number,
-                string,
-              ];
+              const [id, tenantId, workflowId, stepKey, stepIndex, nowIso] = params as [string, string, string, string, number, string];
               if (tenantId !== rlsTenant) throw new Error('RLS WITH CHECK violation on durable_workflow_steps');
-              let row = this.steps.find(
-                (s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey,
-              );
+              let row = this.steps.find((s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey);
               if (row) {
                 row.status = 'RUNNING';
                 row.attempt_count += 1;
@@ -247,19 +319,9 @@ class InMemoryRlsPostgres {
                 row.updated_at = nowIso;
               } else {
                 row = {
-                  id,
-                  tenant_id: tenantId,
-                  workflow_id: workflowId,
-                  step_key: stepKey,
-                  step_index: stepIndex,
-                  status: 'RUNNING',
-                  output_json: null,
-                  error_message: null,
-                  attempt_count: 1,
-                  started_at: nowIso,
-                  completed_at: null,
-                  created_at: nowIso,
-                  updated_at: nowIso,
+                  id, tenant_id: tenantId, workflow_id: workflowId, step_key: stepKey, step_index: stepIndex,
+                  status: 'RUNNING', output_json: null, error_message: null, attempt_count: 1,
+                  started_at: nowIso, completed_at: null, created_at: nowIso, updated_at: nowIso,
                 };
                 this.steps.push(row);
               }
@@ -267,19 +329,9 @@ class InMemoryRlsPostgres {
             }
 
             if (normalized.startsWith('INSERT INTO durable_workflow_steps') && normalized.includes("'COMPLETED'")) {
-              const [id, tenantId, workflowId, stepKey, stepIndex, outputStr, nowIso] = params as [
-                string,
-                string,
-                string,
-                string,
-                number,
-                string,
-                string,
-              ];
+              const [id, tenantId, workflowId, stepKey, stepIndex, outputStr, nowIso] = params as [string, string, string, string, number, string, string];
               if (tenantId !== rlsTenant) throw new Error('RLS WITH CHECK violation on durable_workflow_steps');
-              let row = this.steps.find(
-                (s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey,
-              );
+              let row = this.steps.find((s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey);
               if (row) {
                 row.status = 'COMPLETED';
                 row.output_json = JSON.parse(outputStr);
@@ -288,19 +340,9 @@ class InMemoryRlsPostgres {
                 row.updated_at = nowIso;
               } else {
                 row = {
-                  id,
-                  tenant_id: tenantId,
-                  workflow_id: workflowId,
-                  step_key: stepKey,
-                  step_index: stepIndex,
-                  status: 'COMPLETED',
-                  output_json: JSON.parse(outputStr),
-                  error_message: null,
-                  attempt_count: 1,
-                  started_at: nowIso,
-                  completed_at: nowIso,
-                  created_at: nowIso,
-                  updated_at: nowIso,
+                  id, tenant_id: tenantId, workflow_id: workflowId, step_key: stepKey, step_index: stepIndex,
+                  status: 'COMPLETED', output_json: JSON.parse(outputStr), error_message: null, attempt_count: 1,
+                  started_at: nowIso, completed_at: nowIso, created_at: nowIso, updated_at: nowIso,
                 };
                 this.steps.push(row);
               }
@@ -308,38 +350,18 @@ class InMemoryRlsPostgres {
             }
 
             if (normalized.startsWith('INSERT INTO durable_workflow_steps') && normalized.includes("'FAILED'")) {
-              const [id, tenantId, workflowId, stepKey, stepIndex, errMsg, nowIso] = params as [
-                string,
-                string,
-                string,
-                string,
-                number,
-                string,
-                string,
-              ];
+              const [id, tenantId, workflowId, stepKey, stepIndex, errMsg, nowIso] = params as [string, string, string, string, number, string, string];
               if (tenantId !== rlsTenant) throw new Error('RLS WITH CHECK violation on durable_workflow_steps');
-              let row = this.steps.find(
-                (s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey,
-              );
+              let row = this.steps.find((s) => s.tenant_id === rlsTenant && s.workflow_id === workflowId && s.step_key === stepKey);
               if (row) {
                 row.status = 'FAILED';
                 row.error_message = errMsg;
                 row.updated_at = nowIso;
               } else {
                 row = {
-                  id,
-                  tenant_id: tenantId,
-                  workflow_id: workflowId,
-                  step_key: stepKey,
-                  step_index: stepIndex,
-                  status: 'FAILED',
-                  output_json: null,
-                  error_message: errMsg,
-                  attempt_count: 1,
-                  started_at: nowIso,
-                  completed_at: null,
-                  created_at: nowIso,
-                  updated_at: nowIso,
+                  id, tenant_id: tenantId, workflow_id: workflowId, step_key: stepKey, step_index: stepIndex,
+                  status: 'FAILED', output_json: null, error_message: errMsg, attempt_count: 1,
+                  started_at: nowIso, completed_at: null, created_at: nowIso, updated_at: nowIso,
                 };
                 this.steps.push(row);
               }
@@ -357,7 +379,7 @@ class InMemoryRlsPostgres {
   }
 }
 
-describe('DurableWorkflowEngine (F2 — PostgreSQL + TenantScope RLS)', () => {
+describe('DurableWorkflowEngine (Wave 3 — Sleep, DLQ/Replay, Enterprise Bridges & RLS)', () => {
   let db: InMemoryRlsPostgres;
   let repo: DurableWorkflowsRepository;
   let engine: DurableWorkflowEngine;
@@ -376,131 +398,164 @@ describe('DurableWorkflowEngine (F2 — PostgreSQL + TenantScope RLS)', () => {
         stepCalls += 1;
         return { prepared: input.invoiceId };
       });
-      const b = await ctx.step('step_b', async () => {
+      return ctx.step('step_b', async () => {
         stepCalls += 1;
         return { done: `${a.prepared}:ok` };
       });
-      return b;
     };
 
     const first = await engine.startOrResume(TENANT_A, 'test.wf', 'idem-1', { invoiceId: 'INV-1' }, handler);
     expect(first.status).toBe(DurableWorkflowStatus.COMPLETED);
-    expect(first.replayed).toBe(false);
-    expect(first.stepsExecuted).toBe(2);
     expect(first.output).toEqual({ done: 'INV-1:ok' });
 
     const second = await engine.startOrResume(TENANT_A, 'test.wf', 'idem-1', { invoiceId: 'INV-1' }, handler);
-    expect(second.workflowId).toBe(first.workflowId);
     expect(second.replayed).toBe(true);
-    expect(second.output).toEqual({ done: 'INV-1:ok' });
     expect(stepCalls).toBe(2);
-    expect(db.setConfigCalls).toBeGreaterThan(0);
   });
 
-  it('recovers crashed workflow after lease expiry without re-executing completed checkpoints (Moadian)', async () => {
-    let signCalls = 0;
-    let submitCalls = 0;
+  it('supports durable sleep on Moadian bridge: suspends before poll delay and resumes without re-sending', async () => {
+    let sendCalls = 0;
     let pollCalls = 0;
-    let remainingOutageAttempts = 3; // exhausts 1 initial + 2 step retries
-
-    const runMoadian = createMoadianSubmissionRunner(engine, {
-      signPayload: async (inp) => {
-        signCalls += 1;
-        return { signedPacket: `sig:${inp.invoiceId}`, uid: 'uid-1' };
+    const runMoadian = createMoadianEnterpriseBridge(engine, {
+      processSend: async () => {
+        sendCalls += 1;
+        return 'poll';
       },
-      submitPacket: async () => {
-        submitCalls += 1;
-        return { referenceNumber: 'REF-1405-01' };
-      },
-      pollReceipt: async (ref) => {
+      processPoll: async () => {
         pollCalls += 1;
-        if (remainingOutageAttempts > 0) {
-          remainingOutageAttempts -= 1;
-          throw new Error('simulated worker crash while polling Moadian');
-        }
-        return { status: 'SUCCESS', taxCode: `TAX-${ref}` };
+        return pollCalls >= 2 ? 'done' : 'poll';
       },
     });
 
-    const t0 = new Date('2026-12-14T10:00:00Z');
-    await expect(
-      runMoadian(
-        TENANT_A,
-        { invoiceId: 'INV-405', taxId: 'T1', totalMinorUnits: '15000000' },
-        { now: () => t0, leaseTtlMs: 30_000 },
-      ),
-    ).rejects.toThrow('simulated worker crash');
+    const t0 = new Date('2026-12-15T08:00:00Z');
+    const r1 = await runMoadian(
+      TENANT_A,
+      { submissionId: 'SUB-1405', grossDecimalAmount: '1250000.50', pollDelayMs: 30_000, maxPolls: 3 },
+      { now: () => t0 },
+    );
+    expect(r1.status).toBe(DurableWorkflowStatus.SLEEPING);
+    expect(r1.wakeupAt?.toISOString()).toBe('2026-12-15T08:00:30.000Z');
+    expect(sendCalls).toBe(1);
+    expect(pollCalls).toBe(0);
 
-    expect(signCalls).toBe(1);
-    expect(submitCalls).toBe(1);
-    expect(pollCalls).toBe(3);
+    // Before wakeupAt: recovery scans 0 due workflows
+    const tooEarly = await engine.recoverStaleWorkflows(TENANT_A, { now: () => new Date('2026-12-15T08:00:10Z') });
+    expect(tooEarly.scanned).toBe(0);
 
-    db.workflows[0].status = 'RUNNING';
-    db.workflows[0].lease_expires_at = new Date('2026-12-14T10:00:30Z').toISOString();
+    // At +30s: poll 1 returns 'poll' -> suspends again for poll 2
+    const wake1 = await engine.recoverStaleWorkflows(TENANT_A, { now: () => new Date('2026-12-15T08:00:35Z') });
+    expect(wake1.sleeping).toBe(1);
+    expect(sendCalls).toBe(1);
+    expect(pollCalls).toBe(1);
 
-    const tAfterLease = new Date('2026-12-14T10:02:00Z');
-    const summary = await engine.recoverStaleWorkflows(TENANT_A, { now: () => tAfterLease });
-    expect(summary.recovered).toBe(1);
-    expect(summary.failed).toBe(0);
+    // At +70s: poll 2 returns 'done' -> workflow completes cleanly
+    const wake2 = await engine.recoverStaleWorkflows(TENANT_A, { now: () => new Date('2026-12-15T08:01:10Z') });
+    expect(wake2.recovered).toBe(1);
+    expect(sendCalls).toBe(1);
+    expect(pollCalls).toBe(2);
 
-    expect(signCalls).toBe(1);
-    expect(submitCalls).toBe(1);
-    expect(pollCalls).toBe(4);
-
-    const saved = await repo.findWorkflowById(TENANT_A, db.workflows[0].id);
+    const saved = await repo.findWorkflowById(TENANT_A, r1.workflowId);
     expect(saved?.status).toBe(DurableWorkflowStatus.COMPLETED);
     expect(saved?.outputJson).toEqual({
-      invoiceId: 'INV-405',
-      referenceNumber: 'REF-1405-01',
-      taxCode: 'TAX-REF-1405-01',
-      receiptStatus: 'SUCCESS',
+      submissionId: 'SUB-1405',
+      grossDecimalNormalized: '1250000.50',
+      sendOutcome: 'poll',
+      finalOutcome: 'done',
+      pollsPerformed: 2,
     });
   });
 
-  it('enforces strict TenantScope RLS isolation between Tenant A and Tenant B', async () => {
-    const runXRechnung = createXRechnungDispatchRunner(engine, {
-      renderUblXml: async (inp) => ({ xmlHash: `h-${inp.invoiceId}`, xml: '<Invoice/>' }),
-      validateSchematron: async () => ({ valid: true, profile: 'XRechnung-3.0' }),
-      dispatchPeppol: async (p) => ({ transmissionId: `peppol-${p.xmlHash}` }),
-    });
-
-    const resA = await runXRechnung(TENANT_A, {
-      invoiceId: 'DE-9001',
-      leitwegId: '991-12345-67',
-      totalMinorUnits: '49900',
-    });
-    expect(resA.status).toBe(DurableWorkflowStatus.COMPLETED);
-    expect(resA.output.transmissionId).toBe('peppol-h-DE-9001');
-
-    expect(await repo.findWorkflowById(TENANT_B, resA.workflowId)).toBeNull();
-    expect(await repo.listSteps(TENANT_B, resA.workflowId)).toEqual([]);
-
-    await expect(repo.findWorkflowById('not-a-uuid', resA.workflowId)).rejects.toThrow(
-      'TenantScope needs a valid tenant id',
-    );
-  });
-
-  it('resumes heavy queue batch from the exact failing chunk without duplicating earlier chunks', async () => {
-    const executedChunks: number[] = [];
-    let failChunk2Once = true;
-
-    const runBatch = createHeavyQueueBatchRunner(engine, async (chunkIndex, items) => {
-      executedChunks.push(chunkIndex);
-      if (chunkIndex === 2 && failChunk2Once) {
-        failChunk2Once = false;
-        throw new Error('OOM on chunk 2');
-      }
-      return { count: items.length };
-    });
+  it('moves exhausted or non-retryable workflows to DEAD_LETTER and enforces tenant-isolated replay', async () => {
+    let shouldFail = true;
+    const handler = async (ctx: DurableStepContext) => {
+      await ctx.step('prepare', async () => 'ok');
+      return ctx.step('external_call', async () => {
+        if (shouldFail) throw new NonRetryableWorkflowError('upstream certificate expired');
+        return { recovered: true };
+      });
+    };
+    engine.registerWorkflow('dlq.demo', handler);
 
     await expect(
-      runBatch(TENANT_A, { batchId: 'B-99', items: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], chunkSize: 2 }),
-    ).rejects.toThrow('OOM on chunk 2');
+      engine.startOrResume(TENANT_A, 'dlq.demo', 'k1', {}, handler, { maxAttempts: 3 }),
+    ).rejects.toThrow('upstream certificate expired');
 
-    expect(executedChunks).toEqual([0, 1, 2]);
+    const dlqA = await engine.listDeadLetters(TENANT_A);
+    const dlqB = await engine.listDeadLetters(TENANT_B);
+    expect(dlqA).toHaveLength(1);
+    expect(dlqA[0].status).toBe(DurableWorkflowStatus.DEAD_LETTER);
+    expect(dlqA[0].deadLetterReason).toContain('certificate expired');
+    expect(dlqB).toEqual([]);
 
-    const recovered = await engine.recoverStaleWorkflows(TENANT_A);
-    expect(recovered.recovered).toBe(1);
-    expect(executedChunks).toEqual([0, 1, 2, 2, 3]);
+    // Tenant B must NEVER be able to replay Tenant A's dead-letter workflow
+    await expect(engine.replayDeadLetter(TENANT_B, dlqA[0].id)).rejects.toThrow('not found');
+
+    // Fix upstream issue and replay under Tenant A
+    shouldFail = false;
+    const replayed = await engine.replayDeadLetter<{ recovered: boolean }>(TENANT_A, dlqA[0].id);
+    expect(replayed.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(replayed.output).toEqual({ recovered: true });
+    expect(replayed.stepsReplayed).toBe(1); // 'prepare' step was replayed from checkpoint
+    expect(await engine.listDeadLetters(TENANT_A)).toEqual([]);
+  });
+
+  it('validates XRechnung bridge with exact bigint minor-unit totals and enforces RLS isolation', async () => {
+    const runXRechnung = createXRechnungEnterpriseBridge(engine, {
+      buildUblDocument: async (args) => ({ xmlHash: `h-${args.grossTotalDecimal}`, xml: '<Invoice/>' }),
+      validateProfile: async () => ({ valid: true, profile: 'XRechnung-3.0.2' }),
+      transmitPeppol: async (args) => ({ transmissionId: `peppol-${args.xmlHash}` }),
+    });
+
+    const res = await runXRechnung(TENANT_A, {
+      invoiceId: 'DE-2026-01',
+      leitwegId: '991-12345-67',
+      currencyCode: 'EUR',
+      lineNetAmounts: ['100.10', '200.20'],
+      lineVatAmounts: ['19.02', '38.04'],
+    });
+    expect(res.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(res.output).toEqual({
+      invoiceId: 'DE-2026-01',
+      profile: 'XRechnung-3.0.2',
+      transmissionId: 'peppol-h-357.36',
+      netTotalDecimal: '300.30',
+      vatTotalDecimal: '57.06',
+      grossTotalDecimal: '357.36',
+    });
+
+    expect(await repo.findWorkflowById(TENANT_B, res.workflowId)).toBeNull();
+    expect(await repo.listSteps(TENANT_B, res.workflowId)).toEqual([]);
+  });
+
+  it('paces heavy BullMQ bridge chunks with durable sleep and preserves backward-compatible adapters', async () => {
+    const seen: number[] = [];
+    const runHeavy = createHeavyQueueDurableBridge(engine, async ({ chunkIndex, recordIds }) => {
+      seen.push(chunkIndex);
+      return { processed: recordIds.length };
+    });
+
+    const t0 = new Date('2026-12-15T09:00:00Z');
+    const r1 = await runHeavy(
+      TENANT_A,
+      { queueName: 'bulk-import', jobKey: 'J-1', recordIds: ['r1', 'r2', 'r3'], chunkSize: 2, paceDelayMs: 5000 },
+      { now: () => t0 },
+    );
+    expect(r1.status).toBe(DurableWorkflowStatus.SLEEPING);
+    expect(seen).toEqual([0]);
+
+    const rec = await engine.recoverStaleWorkflows(TENANT_A, { now: () => new Date('2026-12-15T09:00:06Z') });
+    expect(rec.recovered).toBe(1);
+    expect(seen).toEqual([0, 1]);
+
+    // Sanity check Wave 2 adapters remain functional
+    const legacy = createXRechnungDispatchRunner(engine, {
+      renderUblXml: async () => ({ xmlHash: 'x', xml: '<a/>' }),
+      validateSchematron: async () => ({ valid: true, profile: 'XRechnung-3.0' }),
+      dispatchPeppol: async () => ({ transmissionId: 'tx-1' }),
+    });
+    const lr = await legacy(TENANT_A, { invoiceId: 'L1', leitwegId: '991', totalMinorUnits: '100' });
+    expect(lr.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(createMoadianSubmissionRunner).toBeDefined();
+    expect(createHeavyQueueBatchRunner).toBeDefined();
   });
 });

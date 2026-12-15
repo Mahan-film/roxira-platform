@@ -1,8 +1,10 @@
 export enum DurableWorkflowStatus {
   PENDING = 'PENDING',
   RUNNING = 'RUNNING',
+  SLEEPING = 'SLEEPING',
   COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
+  DEAD_LETTER = 'DEAD_LETTER',
   CANCELLED = 'CANCELLED',
 }
 
@@ -25,6 +27,9 @@ export interface DurableWorkflowRecord {
   maxAttempts: number;
   leaseOwner: string | null;
   leaseExpiresAt: Date | null;
+  wakeupAt: Date | null;
+  deadLetteredAt: Date | null;
+  deadLetterReason: string | null;
   startedAt: Date | null;
   completedAt: Date | null;
   createdAt: Date;
@@ -70,6 +75,12 @@ export interface DurableStepContext {
     fn: () => Promise<T>,
     options?: StepExecutionOptions,
   ): Promise<T>;
+  /**
+   * Durable sleep persisted in PostgreSQL (`wakeup_at`). Releases the worker immediately
+   * when the target wakeup timestamp is in the future; resumes on recovery without
+   * re-executing prior completed steps.
+   */
+  sleep(sleepKey: string, durationMs: number): Promise<void>;
 }
 
 export type DurableWorkflowHandler<TInput = Record<string, unknown>, TOutput = unknown> = (
@@ -80,10 +91,11 @@ export type DurableWorkflowHandler<TInput = Record<string, unknown>, TOutput = u
 export interface DurableWorkflowResult<TOutput = unknown> {
   workflowId: string;
   status: DurableWorkflowStatus;
-  output: TOutput;
+  output: TOutput | null;
   replayed: boolean;
   stepsExecuted: number;
   stepsReplayed: number;
+  wakeupAt?: Date | null;
 }
 
 export interface RecoverWorkflowsOptions {
@@ -96,7 +108,29 @@ export interface RecoverWorkflowsOptions {
 export interface RecoverySummary {
   scanned: number;
   recovered: number;
+  sleeping: number;
+  deadLettered: number;
   failed: number;
   skippedUnregistered: number;
   workflowIds: string[];
+}
+
+export interface DeadLetterListOptions {
+  workflowName?: string;
+  limit?: number;
+}
+
+export interface ReplayDeadLetterOptions {
+  leaseOwner?: string;
+  leaseTtlMs?: number;
+  additionalAttempts?: number;
+  now?: () => Date;
+}
+
+/** Throw inside a step/workflow to move immediately to DEAD_LETTER without further retries. */
+export class NonRetryableWorkflowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NonRetryableWorkflowError';
+  }
 }

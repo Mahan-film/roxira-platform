@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.factory_pipeline import provider_pool, self_heal  # noqa: E402
+from src.factory_pipeline import provider_pool, python_hydrator, self_heal  # noqa: E402
 
 VALID_EXECUTORS = ("opencode", "claude")
 DEFAULT_WORKTREES_ROOT = Path.home() / "roxira-wt" / "factory-runs"
@@ -193,6 +193,7 @@ def launch_issue(
     max_heal_rounds: int = self_heal.DEFAULT_MAX_HEAL_ROUNDS,
     ci_command: str = self_heal.DEFAULT_CI_COMMAND,
     skip_hydrate: bool = False,
+    skip_py_hydrate: bool = False,
     base_ref: str = "origin/main",
     base_env: dict[str, str] | None = None,
     runner=_run,
@@ -233,6 +234,11 @@ def launch_issue(
         hydrate_info = hydrate_worktree_dependencies(
             wt_path, skip_hydrate=skip_hydrate or (not apply_mode), runner=runner
         )
+        if skip_py_hydrate:
+            py_hydrate_info = {"ok": True, "strategy": "skipped", "python_bin": sys.executable}
+        else:
+            py_res = python_hydrator.hydrate_python_worktree(wt_path, env=env_map, runner=runner)
+            py_hydrate_info = py_res.to_dict()
 
         child_env = build_runner_env(
             env_map,
@@ -246,9 +252,14 @@ def launch_issue(
             github_token=gh_token,
         )
 
+        if py_hydrate_info.get("venv_dir"):
+            venv_bin = str(Path(py_hydrate_info["venv_dir"]) / "bin")
+            child_env["PATH"] = f"{venv_bin}:{child_env.get('PATH', '')}"
+            child_env["LOCAL_CI_VENV"] = str(py_hydrate_info["venv_dir"])
+        python_exec = py_hydrate_info.get("python_bin") or sys.executable
         agent_script = wt_path / "output_apps" / "ecosystem_core" / "src" / "factory" / "agent_runner.py"
         cmd = [
-            sys.executable,
+            python_exec,
             str(agent_script),
             "--issue",
             str(issue_number),
@@ -278,6 +289,7 @@ def launch_issue(
             "tokens_out": parsed.get("tokens_out", 0),
             "pr_url": parsed.get("pr_url", ""),
             "hydrate": hydrate_info,
+            "python_hydrate": py_hydrate_info,
             "returncode": proc.returncode,
             "duration_secs": round(time.monotonic() - started, 3),
         }
@@ -312,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ci-command", default=self_heal.DEFAULT_CI_COMMAND)
     ap.add_argument("--base-ref", default="origin/main")
     ap.add_argument("--skip-hydrate", action="store_true")
+    ap.add_argument("--skip-py-hydrate", action="store_true")
     ap.add_argument("--output-json", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -327,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         max_heal_rounds=args.max_heal_rounds,
         ci_command=args.ci_command,
         skip_hydrate=args.skip_hydrate,
+        skip_py_hydrate=args.skip_py_hydrate,
         base_ref=args.base_ref,
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False)

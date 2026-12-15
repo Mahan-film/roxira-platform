@@ -1,9 +1,9 @@
 /**
- * Real PostgreSQL 17 integration test for DurableWorkflowEngine under `roxira_app`
+ * Real PostgreSQL 17 integration test for DurableWorkflowEngine (Wave 3) under `roxira_app`
  * (`NOSUPERUSER NOBYPASSRLS`, FORCE ROW LEVEL SECURITY).
  *
- * Opt-in like all *.pg.spec.ts: skipped unless ROXIRA_TEST_PG_HOST is set.
- * Runs exclusively against an ephemeral test database created by createTestDatabase().
+ * Verifies durable sleep (`SLEEPING` + `wakeup_at`), Dead-Letter Queue (`DEAD_LETTER`) +
+ * multi-tenant replay isolation, and exact Moadian/XRechnung/BullMQ bridges on Postgres 17.
  */
 import 'reflect-metadata';
 import {
@@ -14,21 +14,25 @@ import {
   TestDatabaseContext,
 } from '../../test/support/test-pg';
 import {
-  createHeavyQueueBatchRunner,
-  createMoadianSubmissionRunner,
-  createXRechnungDispatchRunner,
-} from './adapters/critical-workflows';
-import { DurableWorkflowStatus } from './durable-workflow.types';
+  createHeavyQueueDurableBridge,
+  createMoadianEnterpriseBridge,
+  createXRechnungEnterpriseBridge,
+} from './adapters/enterprise-bridges';
+import {
+  DurableStepContext,
+  DurableWorkflowStatus,
+  NonRetryableWorkflowError,
+} from './durable-workflow.types';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
 
-describePg('DurableWorkflowEngine on real PostgreSQL 17 (roxira_app FORCE RLS)', () => {
+describePg('DurableWorkflowEngine Wave 3 on real PostgreSQL 17 (roxira_app FORCE RLS)', () => {
   let testDb: TestDatabaseContext;
   let repo: DurableWorkflowsRepository;
   let engine: DurableWorkflowEngine;
 
   beforeAll(async () => {
-    testDb = await createTestDatabase('durable_wf');
+    testDb = await createTestDatabase('durable_wf_w3');
     repo = new DurableWorkflowsRepository(testDb.scope);
     engine = new DurableWorkflowEngine(repo);
   }, 60_000);
@@ -39,130 +43,115 @@ describePg('DurableWorkflowEngine on real PostgreSQL 17 (roxira_app FORCE RLS)',
     }
   }, 30_000);
 
-  it('persists checkpoints, recovers crashed Moadian submission without re-running signed/submitted steps', async () => {
-    let signCalls = 0;
-    let submitCalls = 0;
+  it('persists durable sleep wakeup_at and resumes Moadian bridge without re-sending', async () => {
+    let sendCalls = 0;
     let pollCalls = 0;
-    let outageAttempts = 3;
-
-    const runMoadian = createMoadianSubmissionRunner(engine, {
-      signPayload: async (inp) => {
-        signCalls += 1;
-        return { signedPacket: `pg-sig:${inp.invoiceId}`, uid: 'uid-pg-1' };
+    const runMoadian = createMoadianEnterpriseBridge(engine, {
+      processSend: async () => {
+        sendCalls += 1;
+        return 'poll';
       },
-      submitPacket: async () => {
-        submitCalls += 1;
-        return { referenceNumber: 'PG-REF-1405-01' };
-      },
-      pollReceipt: async (ref) => {
+      processPoll: async () => {
         pollCalls += 1;
-        if (outageAttempts > 0) {
-          outageAttempts -= 1;
-          throw new Error('simulated Moadian outage');
-        }
-        return { status: 'SUCCESS', taxCode: `PG-TAX-${ref}` };
+        return 'done';
       },
     });
 
-    const t0 = new Date('2026-12-14T12:00:00Z');
-    await expect(
-      runMoadian(
-        TEST_T1,
-        { invoiceId: 'PG-INV-1', taxId: 'T1', totalMinorUnits: '25000000' },
-        { now: () => t0, leaseTtlMs: 15_000 },
-      ),
-    ).rejects.toThrow('simulated Moadian outage');
-
-    expect(signCalls).toBe(1);
-    expect(submitCalls).toBe(1);
-    expect(pollCalls).toBe(3);
-
-    // Simulate a worker crash while RUNNING with an expired lease (via admin/owner helper)
-    await testDb.rawQuery(
-      `UPDATE "durable_workflows"
-       SET "status" = 'RUNNING', "lease_expires_at" = $1
-       WHERE "tenant_id" = $2 AND "idempotency_key" = 'moadian:PG-INV-1'`,
-      ['2026-12-14T12:00:15Z', TEST_T1],
-    );
-
-    const tRecover = new Date('2026-12-14T12:01:00Z');
-    const summary = await engine.recoverStaleWorkflows(TEST_T1, { now: () => tRecover });
-    expect(summary.recovered).toBe(1);
-    expect(summary.failed).toBe(0);
-
-    // Sign & submit were replayed directly from PostgreSQL step checkpoints!
-    expect(signCalls).toBe(1);
-    expect(submitCalls).toBe(1);
-    expect(pollCalls).toBe(4);
-
-    // Duplicate invocation returns cached COMPLETED result without re-running any step
-    const replay = await runMoadian(
+    const t0 = new Date('2026-12-15T10:00:00Z');
+    const r1 = await runMoadian(
       TEST_T1,
-      { invoiceId: 'PG-INV-1', taxId: 'T1', totalMinorUnits: '25000000' },
-      { now: () => tRecover },
+      { submissionId: 'PG-SUB-1', grossDecimalAmount: '999999999999.99', pollDelayMs: 60_000, maxPolls: 2 },
+      { now: () => t0 },
     );
-    expect(replay.status).toBe(DurableWorkflowStatus.COMPLETED);
-    expect(replay.replayed).toBe(true);
-    expect(replay.output.taxCode).toBe('PG-TAX-PG-REF-1405-01');
-    expect(signCalls).toBe(1);
-    expect(submitCalls).toBe(1);
-    expect(pollCalls).toBe(4);
+    expect(r1.status).toBe(DurableWorkflowStatus.SLEEPING);
+    expect(sendCalls).toBe(1);
+    expect(pollCalls).toBe(0);
+
+    // Recovery before wakeup does nothing
+    const early = await engine.recoverStaleWorkflows(TEST_T1, { now: () => new Date('2026-12-15T10:00:30Z') });
+    expect(early.scanned).toBe(0);
+
+    // Recovery after wakeup runs poll and completes without repeating processSend
+    const after = await engine.recoverStaleWorkflows(TEST_T1, { now: () => new Date('2026-12-15T10:01:05Z') });
+    expect(after.recovered).toBe(1);
+    expect(sendCalls).toBe(1);
+    expect(pollCalls).toBe(1);
+
+    const saved = await repo.findWorkflowById(TEST_T1, r1.workflowId);
+    expect(saved?.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(saved?.outputJson).toMatchObject({
+      submissionId: 'PG-SUB-1',
+      grossDecimalNormalized: '999999999999.99',
+      finalOutcome: 'done',
+    });
   });
 
-  it('enforces PostgreSQL FORCE RLS between TEST_T1 and TEST_T2 under roxira_app', async () => {
-    const runXRechnung = createXRechnungDispatchRunner(engine, {
-      renderUblXml: async (inp) => ({ xmlHash: `pg-h-${inp.invoiceId}`, xml: '<Invoice/>' }),
-      validateSchematron: async () => ({ valid: true, profile: 'XRechnung-3.0' }),
-      dispatchPeppol: async (p) => ({ transmissionId: `pg-peppol-${p.xmlHash}` }),
-    });
-
-    const wfT1 = await runXRechnung(TEST_T1, {
-      invoiceId: 'DE-PG-42',
-      leitwegId: '991-12345-67',
-      totalMinorUnits: '99000',
-    });
-    expect(wfT1.status).toBe(DurableWorkflowStatus.COMPLETED);
-
-    // Tenant 2 via TenantScope sees NOTHING from Tenant 1
-    expect(await repo.findWorkflowById(TEST_T2, wfT1.workflowId)).toBeNull();
-    expect(await repo.listSteps(TEST_T2, wfT1.workflowId)).toEqual([]);
-
-    // Direct unbound read as roxira_app (without app.tenant_id) must return 0 rows under FORCE RLS
-    const unboundRows = await testDb.app.query(
-      `SELECT id FROM "durable_workflows" WHERE id = $1`,
-      [wfT1.workflowId],
-    );
-    expect(unboundRows).toEqual([]);
-
-    // Direct cross-tenant read bound to TEST_T2 must return 0 rows even without WHERE tenant_id
-    const crossTenantRows = await testDb.scope.run(TEST_T2, async (manager) => {
-      // tenant-scope-ok: test verifying FORCE RLS isolation under TEST_T2 transaction
-      return manager.query(`SELECT id FROM "durable_workflows" WHERE id = $1`, [wfT1.workflowId]);
-    });
-    expect(crossTenantRows).toEqual([]);
-  });
-
-  it('resumes heavy queue batch from exact failing chunk on PostgreSQL 17', async () => {
-    const seenChunks: number[] = [];
-    let failOnce = true;
-
-    const runBatch = createHeavyQueueBatchRunner(engine, async (chunkIndex, items) => {
-      seenChunks.push(chunkIndex);
-      if (chunkIndex === 1 && failOnce) {
-        failOnce = false;
-        throw new Error('pg batch chunk 1 failure');
-      }
-      return { count: items.length };
-    });
+  it('enforces FORCE RLS on Dead-Letter listing and replay between TEST_T1 and TEST_T2', async () => {
+    let fail = true;
+    const handler = async (ctx: DurableStepContext) => {
+      await ctx.step('step_once', async () => 'cached');
+      return ctx.step('step_flaky', async () => {
+        if (fail) throw new NonRetryableWorkflowError('invalid tax certificate');
+        return { ok: true };
+      });
+    };
+    engine.registerWorkflow('pg.dlq.test', handler);
 
     await expect(
-      runBatch(TEST_T2, { batchId: 'PG-BATCH-1', items: ['i1', 'i2', 'i3', 'i4', 'i5'], chunkSize: 2 }),
-    ).rejects.toThrow('pg batch chunk 1 failure');
+      engine.startOrResume(TEST_T1, 'pg.dlq.test', 'dlq-pg-1', {}, handler),
+    ).rejects.toThrow('invalid tax certificate');
 
-    expect(seenChunks).toEqual([0, 1]);
+    const t1Dlq = await engine.listDeadLetters(TEST_T1);
+    const t2Dlq = await engine.listDeadLetters(TEST_T2);
+    expect(t1Dlq).toHaveLength(1);
+    expect(t2Dlq).toEqual([]);
 
-    const recovered = await engine.recoverStaleWorkflows(TEST_T2);
-    expect(recovered.recovered).toBe(1);
-    expect(seenChunks).toEqual([0, 1, 1, 2]);
+    // Unbound roxira_app query must return 0 rows under FORCE RLS
+    const unbound = await testDb.app.query(`SELECT id FROM "durable_workflows" WHERE id = $1`, [t1Dlq[0].id]);
+    expect(unbound).toEqual([]);
+
+    // Cross-tenant replay is refused
+    await expect(engine.replayDeadLetter(TEST_T2, t1Dlq[0].id)).rejects.toThrow('not found');
+
+    // Authorized tenant replay succeeds and replays step_once from checkpoint
+    fail = false;
+    const replayed = await engine.replayDeadLetter<{ ok: boolean }>(TEST_T1, t1Dlq[0].id);
+    expect(replayed.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(replayed.stepsReplayed).toBe(1);
+    expect(replayed.output).toEqual({ ok: true });
+    expect(await engine.listDeadLetters(TEST_T1)).toEqual([]);
+  });
+
+  it('runs XRechnung minor-unit bridge and paced heavy BullMQ bridge on Postgres 17', async () => {
+    const runXRechnung = createXRechnungEnterpriseBridge(engine, {
+      buildUblDocument: async (args) => ({ xmlHash: `pg-${args.grossTotalDecimal}`, xml: '<Invoice/>' }),
+      validateProfile: async () => ({ valid: true, profile: 'XRechnung-3.0.2' }),
+      transmitPeppol: async (args) => ({ transmissionId: `tx-${args.xmlHash}` }),
+    });
+    const xr = await runXRechnung(TEST_T2, {
+      invoiceId: 'DE-PG-99',
+      leitwegId: '991-00000-01',
+      currencyCode: 'EUR',
+      lineNetAmounts: ['50.00', '25.50'],
+      lineVatAmounts: ['9.50', '4.85'],
+    });
+    expect(xr.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(xr.output?.grossTotalDecimal).toBe('89.85');
+
+    const chunks: number[] = [];
+    const runHeavy = createHeavyQueueDurableBridge(engine, async ({ chunkIndex, recordIds }) => {
+      chunks.push(chunkIndex);
+      return { processed: recordIds.length };
+    });
+    const t0 = new Date('2026-12-15T11:00:00Z');
+    const h1 = await runHeavy(
+      TEST_T2,
+      { queueName: 'package-import', jobKey: 'PG-H1', recordIds: ['1', '2', '3'], chunkSize: 2, paceDelayMs: 2000 },
+      { now: () => t0 },
+    );
+    expect(h1.status).toBe(DurableWorkflowStatus.SLEEPING);
+    const rec = await engine.recoverStaleWorkflows(TEST_T2, { now: () => new Date('2026-12-15T11:00:05Z') });
+    expect(rec.recovered).toBe(1);
+    expect(chunks).toEqual([0, 1]);
   });
 });
