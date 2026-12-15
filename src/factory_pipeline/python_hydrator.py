@@ -99,10 +99,18 @@ def find_healthy_local_venv(
     *,
     extra_candidates: tuple[str, ...] = (),
     env: Mapping[str, str] | None = None,
+    include_worktree_venv: bool = False,
 ) -> Path | None:
-    """Find an existing virtualenv containing python, pytest, and ruff."""
+    """Find an existing host virtualenv containing python, pytest, and ruff.
+
+    Skips `worktree_dir / ".venv"` by default so a stale or failed worktree venv
+    is never mistakenly returned as a healthy fallback.
+    """
     env = os.environ if env is None else env
-    candidates: list[Path] = [worktree_dir / ".venv"]
+    worktree_venv_resolved = (worktree_dir / ".venv").resolve()
+    candidates: list[Path] = []
+    if include_worktree_venv:
+        candidates.append(worktree_dir / ".venv")
     env_override = (env.get("ROXIRA_PY_VENV") or env.get("LOCAL_CI_VENV") or "").strip()
     if env_override:
         candidates.append(Path(env_override))
@@ -113,7 +121,10 @@ def find_healthy_local_venv(
 
     seen: set[str] = set()
     for cand in candidates:
-        key = str(cand)
+        resolved = cand.resolve()
+        if not include_worktree_venv and resolved == worktree_venv_resolved:
+            continue
+        key = str(resolved)
         if key in seen:
             continue
         seen.add(key)
@@ -219,7 +230,7 @@ def hydrate_python_worktree(
                     )
 
     # 3. Zero-network local cache venv fallback (e.g. /home/mahanfilms/venvs/roxira)
-    local_venv = find_healthy_local_venv(worktree_dir, env=env_map)
+    local_venv = find_healthy_local_venv(worktree_dir, env=env_map, include_worktree_venv=False)
     if local_venv is not None:
         return HydrateResult(
             ok=True,

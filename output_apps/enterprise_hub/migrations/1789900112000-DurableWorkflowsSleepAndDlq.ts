@@ -119,16 +119,21 @@ export class DurableWorkflowsSleepAndDlq1789900112000 implements MigrationInterf
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`SET LOCAL lock_timeout = '3s'`);
-    await queryRunner.query(`DROP POLICY IF EXISTS "durable_workflow_steps_tenant_isolation" ON "durable_workflow_steps"`);
-    await queryRunner.query(`ALTER TABLE IF EXISTS "durable_workflow_steps" NO FORCE ROW LEVEL SECURITY`);
-    await queryRunner.query(`ALTER TABLE IF EXISTS "durable_workflow_steps" DISABLE ROW LEVEL SECURITY`);
-    await queryRunner.query(`DROP POLICY IF EXISTS "durable_workflows_tenant_isolation" ON "durable_workflows"`);
-    await queryRunner.query(`ALTER TABLE IF EXISTS "durable_workflows" NO FORCE ROW LEVEL SECURITY`);
-    await queryRunner.query(`ALTER TABLE IF EXISTS "durable_workflows" DISABLE ROW LEVEL SECURITY`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "idx_durable_workflow_steps_workflow"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "durable_workflow_steps"`);
     await queryRunner.query(`DROP INDEX IF EXISTS "idx_durable_workflows_sleep_dlq"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "idx_durable_workflows_recovery"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "durable_workflows"`);
+    await queryRunner.query(`
+      ALTER TABLE IF EXISTS "durable_workflows"
+        DROP CONSTRAINT IF EXISTS "durable_workflows_status_check"
+    `);
+    await queryRunner.query(`
+      ALTER TABLE IF EXISTS "durable_workflows"
+        ADD CONSTRAINT "durable_workflows_status_check"
+        CHECK ("status" IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'))
+    `);
+    await queryRunner.query(`
+      ALTER TABLE IF EXISTS "durable_workflows"
+        DROP COLUMN IF EXISTS "dead_letter_reason",
+        DROP COLUMN IF EXISTS "dead_lettered_at",
+        DROP COLUMN IF EXISTS "wakeup_at"
+    `);
   }
 }
