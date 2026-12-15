@@ -9,7 +9,7 @@ export const BENIGN_CONSOLE_ERRORS: RegExp[] = [
   /net::ERR_ABORTED/i,
   /Download the React DevTools/i,
   /Failed to load resource: net::ERR_CONNECTION_REFUSED/i,
-  "The Content Security Policy directive 'upgrade-insecure-requests' is ignored when delivered in a report-only policy.",
+  /The Content Security Policy directive 'upgrade-insecure-requests' is ignored when delivered in a report-only policy\./i,
 ];
 
 export const SESSION_STORAGE_KEY = 'roxira.auth.session';
