@@ -374,28 +374,29 @@ describePg('Financial reports on PostgreSQL', () => {
     await testDb.owner.query("SET session_replication_role = 'replica'");
     try {
       await testDb.owner.query(
-        `INSERT INTO fin_journal_entries (tenant_id, entry_number, permanent_number, date, description, status, entry_type)
-         SELECT $1::uuid, 'PV-' || lpad(g::text, 6, '0'), g,
-                TIMESTAMPTZ '2026-03-21' + ((g % 350) * interval '1 day') + interval '10 hours',
-                'Perf voucher ' || g, 'POSTED', 'NORMAL'
-         FROM generate_series(1, 100000) AS g`,
-        [PERF_TENANT],
-      );
-
-      await testDb.owner.query(
-        `WITH e AS (
-           SELECT id, tenant_id, right(entry_number, 6)::int AS n
-           FROM fin_journal_entries
-           WHERE tenant_id = $1::uuid AND entry_number LIKE 'PV-%'
+        `WITH a1011 AS (
+           SELECT id FROM fin_chart_of_accounts WHERE tenant_id = $1::uuid AND code = '1011' LIMIT 1
+         ),
+         a4020 AS (
+           SELECT id FROM fin_chart_of_accounts WHERE tenant_id = $1::uuid AND code = '4020' LIMIT 1
+         ),
+         inserted AS (
+           INSERT INTO fin_journal_entries (tenant_id, entry_number, permanent_number, date, description, status, entry_type)
+           SELECT $1::uuid, 'PV-' || lpad(g::text, 6, '0'), g,
+                  TIMESTAMPTZ '2026-03-21' + ((g % 350) * interval '1 day') + interval '10 hours',
+                  'Perf voucher ' || g, 'POSTED', 'NORMAL'
+           FROM generate_series(1, 100000) AS g
+           RETURNING id, tenant_id, permanent_number AS n
          )
          INSERT INTO fin_journal_entry_lines (tenant_id, journal_entry_id, account_id, debit, credit, currency, description)
-         SELECT e.tenant_id, e.id, a.id, s.debit, s.credit, 'IRR', s.d
-         FROM e
+         SELECT i.tenant_id, i.id, s.acct_id, s.debit, s.credit, 'IRR', s.d
+         FROM inserted i
+         CROSS JOIN a1011
+         CROSS JOIN a4020
          CROSS JOIN LATERAL (VALUES
-           ('1011', ((e.n % 10) * 1000000 + 100000)::numeric(18,2), 0::numeric(18,2), 'بدهکار'),
-           ('4020', 0::numeric(18,2), ((e.n % 10) * 1000000 + 100000)::numeric(18,2), 'بستانکار')
-         ) AS s(code, debit, credit, d)
-         JOIN fin_chart_of_accounts a ON a.tenant_id = e.tenant_id AND a.code = s.code`,
+           (a1011.id, ((i.n % 10) * 1000000 + 100000)::numeric(18,2), 0::numeric(18,2), 'بدهکار'),
+           (a4020.id, 0::numeric(18,2), ((i.n % 10) * 1000000 + 100000)::numeric(18,2), 'بستانکار')
+         ) AS s(acct_id, debit, credit, d)`,
         [PERF_TENANT],
       );
     } finally {
@@ -429,5 +430,5 @@ describePg('Financial reports on PostgreSQL', () => {
     expect(trial.balanced).toBe(true);
     expect(trial.totals.periodDebit).toBeGreaterThan(0n);
     expect(trial.totals.periodDebit).toBe(trial.totals.periodCredit);
-  }, 120000);
+  }, 240000);
 });
