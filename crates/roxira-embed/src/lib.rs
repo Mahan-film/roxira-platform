@@ -489,8 +489,7 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
         match reader.read_line(&mut hdr) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let trimmed = hdr.trim_end_matches(&['
-', '
+                let trimmed = hdr.trim_end_matches(&['', '
 '][..]);
                 if trimmed.is_empty() {
                     break;
