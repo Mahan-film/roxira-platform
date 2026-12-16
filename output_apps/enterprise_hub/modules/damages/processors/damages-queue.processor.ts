@@ -1,24 +1,25 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { CreateDamageCalculationDto } from '../dto/create-damage-calculation.dto';
 import { DamagesService } from '../services/damages.service';
 import { DAMAGES_BULK_JOB_NAME, DAMAGES_QUEUE_NAME } from '../constants/damages.constants';
+import { DurableWorkflowEngine } from '../../durable_workflows/services/durable-workflow.engine';
+import { isDurableWorkflowsBridgeEnabled, executeDamagesBatchDurably } from '../../durable_workflows/bridges';
 
 interface BulkDamageJobPayload {
   tenantId: string;
   items: CreateDamageCalculationDto[];
 }
 
-/**
- * Worker مصرف‌کننده صف Redis/BullMQ برای پردازش دسته‌ای محاسبات
- * خسارت تاخیر تادیه، بدون بلاک کردن رشته اصلی HTTP (Rule #5 - AGENTS.md).
- */
 @Processor(DAMAGES_QUEUE_NAME)
 export class DamagesQueueProcessor extends WorkerHost {
   private readonly logger = new Logger(DamagesQueueProcessor.name);
 
-  constructor(private readonly damagesService: DamagesService) {
+  constructor(
+    private readonly damagesService: DamagesService,
+    @Optional() private readonly durableEngine?: DurableWorkflowEngine,
+  ) {
     super();
   }
 
@@ -28,14 +29,30 @@ export class DamagesQueueProcessor extends WorkerHost {
       return { processed: 0, failed: 0 };
     }
 
-    const { tenantId, items } = job.data;
+    const { tenantId, items } = job.data ?? ({} as BulkDamageJobPayload);
 
-    // Fail-closed: بدون شناسه مستأجر معتبر هرگز رکوردی ثبت نمی‌شود (§4.4).
     if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
       this.logger.error(
         'Bulk damages job rejected: payload is missing a valid tenantId.',
       );
       return { processed: 0, failed: 0 };
+    }
+    const cleanTenantId = tenantId.trim();
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return { processed: 0, failed: 0 };
+    }
+
+    if (isDurableWorkflowsBridgeEnabled() && this.durableEngine) {
+      const durRes = await executeDamagesBatchDurably(
+        {
+          engine: this.durableEngine,
+          calculateOne: (t, it) => this.damagesService.calculateAndPersist(t, it),
+        },
+        cleanTenantId,
+        { batchKey: String(job.id ?? `${cleanTenantId}:${items.length}`), items },
+      );
+      if (durRes.output) return durRes.output;
     }
 
     let processed = 0;
@@ -43,7 +60,7 @@ export class DamagesQueueProcessor extends WorkerHost {
 
     for (const item of items) {
       try {
-        await this.damagesService.calculateAndPersist(tenantId, item);
+        await this.damagesService.calculateAndPersist(cleanTenantId, item);
         processed += 1;
       } catch (error) {
         failed += 1;
