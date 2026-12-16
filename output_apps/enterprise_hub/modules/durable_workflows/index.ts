@@ -16,3 +16,4 @@ export * from './step-budget.policy';
 export * from './event-waiter.policy';
 export * from './dlq-replay.service';
 export * from './bridges/compliance';
+export * from './repositories/durable-workflow-compensations.repository';

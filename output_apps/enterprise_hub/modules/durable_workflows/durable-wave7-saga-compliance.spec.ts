@@ -11,6 +11,7 @@ import { PersistedCompensationRecord, SagaCompensationEngine } from './compensat
 import { DlqBatchReplayService } from './dlq-replay.service';
 import { DurableWorkflowStatus } from './durable-workflow.types';
 import { resolveEventWaitState } from './event-waiter.policy';
+import { DurableWorkflowCompensationsRepository } from './repositories/durable-workflow-compensations.repository';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
 import { AgentStepBudgetExceededError, AgentStepBudgetTracker } from './step-budget.policy';
@@ -163,9 +164,10 @@ function buildEngine() {
       return cb(m);
     },
   };
-  const repo = new DurableWorkflowsRepository(new TenantScope(ds as unknown as DataSource));
+  const tenantScope = new TenantScope(ds as unknown as DataSource);
+  const repo = new DurableWorkflowsRepository(tenantScope);
   const engine = new DurableWorkflowEngine(repo);
-  return { engine, repo };
+  return { engine, repo, tenantScope };
 }
 
 describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/MY Bridges', () => {
@@ -216,7 +218,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
   });
 
   it('supports dryRun: true default and filtered replay in DlqBatchReplayService', async () => {
-    const { engine, repo } = buildEngine();
+    const { engine, repo, tenantScope } = buildEngine();
     engine.registerWorkflow('compliance.ir.moadian', async () => {
       throw new Error('ERR_CERT_EXPIRED');
     });
@@ -226,7 +228,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
       }, { maxAttempts: 1 }),
     ).rejects.toThrow('ERR_CERT_EXPIRED');
 
-    const svc = new DlqBatchReplayService(repo);
+    const svc = new DlqBatchReplayService(repo, tenantScope);
     const preview = await svc.replayBatch({ tenantId: T1, errorCode: 'ERR_CERT_EXPIRED' });
     expect(preview.dryRun).toBe(true);
     expect(preview.matchedCount).toBe(1);
@@ -298,5 +300,137 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
       lhdnUuid: rMy.lhdnUuid,
     }, 'void-my');
     expect(cancelledMy).toEqual(['MY-UUID-7']);
+  });
+
+  it('enforces TenantScope binding and cross-tenant isolation in DurableWorkflowCompensationsRepository and DlqBatchReplayService', async () => {
+    const T2 = '22222222-2222-4222-8222-222222222222';
+    type Row = {
+      tenant_id: string;
+      workflow_id: string;
+      step_key: string;
+      step_order: number;
+      status: 'REGISTERED' | 'COMPENSATED' | 'COMPENSATION_FAILED';
+      error_message: string | null;
+    };
+    const rows: Row[] = [];
+    const boundTenants: string[] = [];
+
+    const rlsDataSource = {
+      transaction: async <T>(cb: (m: unknown) => Promise<T>): Promise<T> => {
+        let activeTenant = '';
+        const manager = {
+          queryRunner: { data: {} as Record<string, unknown> },
+          query: async (sql: string, params: unknown[] = []) => {
+            if (sql.includes("set_config('app.tenant_id'")) {
+              activeTenant = String(params[0] ?? '');
+              boundTenants.push(activeTenant);
+              return [];
+            }
+            if (sql.includes('INSERT INTO "durable_workflow_compensations"')) {
+              const [tid, wid, sKey, order, status, errMsg] = params as [
+                string,
+                string,
+                string,
+                number,
+                Row['status'],
+                string | null,
+              ];
+              if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on insert');
+              const existing = rows.find((r) => r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey);
+              if (existing) {
+                existing.step_order = order;
+                existing.status = status;
+                existing.error_message = errMsg;
+              } else {
+                rows.push({
+                  tenant_id: tid,
+                  workflow_id: wid,
+                  step_key: sKey,
+                  step_order: order,
+                  status,
+                  error_message: errMsg,
+                });
+              }
+              return [];
+            }
+            if (sql.includes('UPDATE "durable_workflow_compensations"')) {
+              const [tid, wid, sKey, status, errMsg] = params as [
+                string,
+                string,
+                string,
+                Row['status'],
+                string | null,
+              ];
+              const target = rows.find(
+                (r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey,
+              );
+              if (target) {
+                target.status = status;
+                target.error_message = errMsg;
+              }
+              return [];
+            }
+            if (sql.includes('FROM "durable_workflow_compensations"')) {
+              const [tid, wid] = params as [string, string];
+              return rows
+                .filter((r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid)
+                .sort((a, b) => a.step_order - b.step_order);
+            }
+            return [];
+          },
+        };
+        return cb(manager);
+      },
+    };
+
+    const scope = new TenantScope(rlsDataSource as unknown as DataSource);
+    const compRepo = new DurableWorkflowCompensationsRepository(scope);
+    const runSpy = jest.spyOn(scope, 'run');
+
+    const saga = new SagaCompensationEngine(compRepo, scope);
+    await saga.registerDurable(T1, 'wf-rls-1', 'ir_send_packet', async () => undefined);
+    expect(runSpy).toHaveBeenCalledWith(T1, expect.any(Function));
+    expect(boundTenants).toContain(T1);
+
+    const t1Loaded = await compRepo.loadForWorkflow(T1, 'wf-rls-1');
+    const t2Loaded = await compRepo.loadForWorkflow(T2, 'wf-rls-1');
+    expect(t1Loaded).toHaveLength(1);
+    expect(t2Loaded).toHaveLength(0);
+
+    const report = await saga.rollbackAll(T1, 'wf-rls-1', 'test-rls-rollback');
+    expect(report.phaseStatus).toBe('COMPENSATED');
+    expect((await compRepo.loadForWorkflow(T1, 'wf-rls-1'))[0].status).toBe('COMPENSATED');
+
+    // Verify Iran Moadian adapter rolls back exactly once (no double rollback) when poll fails
+    const { engine } = buildEngine();
+    const rollbacks: string[] = [];
+    const irFail = createIranMoadianAdapter(engine, {
+      sendPacket: async () => ({ fiscalReference: 'IR-REF-FAIL' }),
+      pollReceipt: async () => {
+        throw new Error('POLL_TIMEOUT');
+      },
+      rollbackSubmission: async (_doc, reason) => {
+        rollbacks.push(reason);
+      },
+      compensationStore: compRepo,
+      tenantScope: scope,
+    });
+    await expect(
+      irFail.submitDocument(T1, {
+        invoiceId: 'INV-IR-FAIL',
+        taxId22: '9999999999999999999999',
+        pattern: 1,
+        grossDecimal: '50000',
+      }),
+    ).rejects.toThrow('POLL_TIMEOUT');
+    expect(rollbacks).toHaveLength(1);
+    expect((await compRepo.loadForWorkflow(T1, 'INV-IR-FAIL'))[0]?.status).toBe('COMPENSATED');
+
+    // Verify invalid inputs rejected cleanly in isWithinMyInvoisCancelWindow & event-waiter policy
+    expect(() => isWithinMyInvoisCancelWindow('not-a-date', Date.now(), 72)).toThrow('Invalid MyInvois issuedAtIso');
+    expect(() => isWithinMyInvoisCancelWindow('2026-12-10T10:00:00Z', Number.NaN, 72)).toThrow('Invalid MyInvois nowMs');
+    expect(
+      resolveEventWaitState({ eventKey: 'open-wait', priority: 'normal', onTimeout: 'fail' }, 1_000, null),
+    ).toEqual({ action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: 'normal' });
   });
 });

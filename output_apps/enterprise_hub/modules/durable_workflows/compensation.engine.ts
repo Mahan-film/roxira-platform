@@ -1,3 +1,5 @@
+import { EntityManager } from 'typeorm';
+import { TenantScope } from '../access/services/tenant-scope';
 import { DurableWorkflowStatus } from './durable-workflow.types';
 
 export type CompensationPhaseStatus = 'NONE' | 'COMPENSATED' | 'COMPENSATION_FAILED';
@@ -11,17 +13,26 @@ export type PersistedCompensationRecord = {
   errorMessage?: string;
 };
 
-/** Implementations writing to tenant-scoped tables must enforce RLS via TenantScope (app.tenant_id). */
+/**
+ * Persistence contract for Saga compensations.
+ * @internal Implementations touching tenant-scoped tables MUST enforce PostgreSQL FORCE RLS
+ * via TenantScope (set_config('app.tenant_id', $1, true)).
+ */
 export type CompensationPersistenceStore = {
-  saveRegistered: (rec: PersistedCompensationRecord) => Promise<void>;
+  saveRegistered: (rec: PersistedCompensationRecord, manager?: EntityManager) => Promise<void>;
   markStatus: (
     tenantId: string,
     workflowId: string,
     stepKey: string,
     status: 'COMPENSATED' | 'COMPENSATION_FAILED',
     errorMessage?: string,
+    manager?: EntityManager,
   ) => Promise<void>;
-  loadForWorkflow: (tenantId: string, workflowId: string) => Promise<PersistedCompensationRecord[]>;
+  loadForWorkflow: (
+    tenantId: string,
+    workflowId: string,
+    manager?: EntityManager,
+  ) => Promise<PersistedCompensationRecord[]>;
 };
 
 export type RegisteredCompensation = {
@@ -48,15 +59,29 @@ export type CompensationReport = {
   records: CompensationExecutionRecord[];
 };
 
+/**
+ * Per-workflow stateful Saga compensation runner.
+ * Instantiate per workflow execution (not as a NestJS singleton) and pass
+ * DurableWorkflowCompensationsRepository + TenantScope for crash-safe RLS-enforced persistence.
+ */
 export class SagaCompensationEngine {
   private readonly entries: RegisteredCompensation[] = [];
   private readonly compensatedKeys = new Set<string>();
   private readonly fallbackHandlers = new Map<string, () => Promise<void>>();
   private readonly store?: CompensationPersistenceStore;
+  private readonly tenantScope?: TenantScope;
   private seq = 0;
 
-  constructor(store?: CompensationPersistenceStore) {
+  constructor(store?: CompensationPersistenceStore, tenantScope?: TenantScope) {
     this.store = store;
+    this.tenantScope = tenantScope;
+  }
+
+  private async runScoped<T>(tenantId: string, fn: (manager?: EntityManager) => Promise<T>): Promise<T> {
+    if (this.tenantScope) {
+      return this.tenantScope.run(tenantId, (manager) => fn(manager));
+    }
+    return fn(undefined);
   }
 
   register(stepKey: string, compensate: () => Promise<void>, metadata?: Record<string, unknown>): void {
@@ -75,10 +100,14 @@ export class SagaCompensationEngine {
     this.fallbackHandlers.set(stepKey, compensate);
     this.entries.push({ stepKey, order, compensate, metadata });
     if (this.store) {
-      await this.store.saveRegistered({ workflowId, tenantId, stepKey, order, status: 'REGISTERED' });
+      const store = this.store;
+      await this.runScoped(tenantId, (manager) =>
+        store.saveRegistered({ workflowId, tenantId, stepKey, order, status: 'REGISTERED' }, manager),
+      );
     }
   }
 
+  /** Returns in-memory registered entries for the current process instance. */
   listRegistered(): ReadonlyArray<RegisteredCompensation> {
     return [...this.entries];
   }
@@ -90,7 +119,8 @@ export class SagaCompensationEngine {
     onEscalateDlq?: (reason: string) => Promise<void>,
   ): Promise<CompensationReport> {
     if (this.store) {
-      const prior = await this.store.loadForWorkflow(tenantId, workflowId);
+      const store = this.store;
+      const prior = await this.runScoped(tenantId, (manager) => store.loadForWorkflow(tenantId, workflowId, manager));
       for (const p of prior) {
         if (p.status === 'COMPENSATED') {
           this.compensatedKeys.add(p.stepKey);
@@ -117,12 +147,22 @@ export class SagaCompensationEngine {
       try {
         await item.compensate();
         this.compensatedKeys.add(item.stepKey);
-        if (this.store) await this.store.markStatus(tenantId, workflowId, item.stepKey, 'COMPENSATED');
+        if (this.store) {
+          const store = this.store;
+          await this.runScoped(tenantId, (manager) =>
+            store.markStatus(tenantId, workflowId, item.stepKey, 'COMPENSATED', undefined, manager),
+          );
+        }
         records.push({ stepKey: item.stepKey, order: item.order, status: 'COMPENSATED' });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         failedDetails.push(`${item.stepKey}: ${msg}`);
-        if (this.store) await this.store.markStatus(tenantId, workflowId, item.stepKey, 'COMPENSATION_FAILED', msg);
+        if (this.store) {
+          const store = this.store;
+          await this.runScoped(tenantId, (manager) =>
+            store.markStatus(tenantId, workflowId, item.stepKey, 'COMPENSATION_FAILED', msg, manager),
+          );
+        }
         records.push({ stepKey: item.stepKey, order: item.order, status: 'COMPENSATION_FAILED', errorMessage: msg });
       }
     }
@@ -131,7 +171,7 @@ export class SagaCompensationEngine {
     let dlqEscalated = false;
     let dlqReason: string | undefined;
     if (anyFailed && onEscalateDlq) {
-      dlqReason = `[${DurableWorkflowStatus.DEAD_LETTER}] Saga compensation failed for ${workflowId} (${triggerReason}): ${failedDetails.join('; ')}`;
+      dlqReason = `${DurableWorkflowStatus.DEAD_LETTER}: Saga compensation failed for ${workflowId} (${triggerReason}): ${failedDetails.join('; ')}`;
       await onEscalateDlq(dlqReason);
       dlqEscalated = true;
     }

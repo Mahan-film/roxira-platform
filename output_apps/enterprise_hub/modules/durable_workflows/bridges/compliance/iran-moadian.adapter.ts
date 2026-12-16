@@ -1,3 +1,4 @@
+import { TenantScope } from '../../../access/services/tenant-scope';
 import { CompensationPersistenceStore, SagaCompensationEngine } from '../../compensation.engine';
 import { DurableWorkflowResult } from '../../durable-workflow.types';
 import { DurableWorkflowEngine } from '../../services/durable-workflow.engine';
@@ -24,23 +25,18 @@ export function createIranMoadianAdapter(
     pollReceipt: (taxId22: string) => Promise<'accepted' | 'pending'>;
     rollbackSubmission?: (doc: IranMoadianDocument, reason: string) => Promise<void>;
     compensationStore?: CompensationPersistenceStore;
+    tenantScope?: TenantScope;
   },
 ): CountryComplianceAdapter<IranMoadianDocument, IranMoadianResult> {
   return {
     jurisdiction: 'IR',
     standardName: 'Iran Tax Administration (Moadian)',
     submitDocument: async (tenantId: string, doc: IranMoadianDocument): Promise<IranMoadianResult> => {
-      const saga = new SagaCompensationEngine(ops.compensationStore);
-      let stepSucceeded = false;
-      if (ops.rollbackSubmission) {
-        saga.register('ir_send_packet', async () => {
-          if (stepSucceeded) await ops.rollbackSubmission!(doc, `compensate:${doc.taxId22}`);
-        });
-        saga.register('ir_poll_receipt', async () => {
-          if (stepSucceeded) await ops.rollbackSubmission!(doc, `compensate-poll:${doc.taxId22}`);
-        });
-      }
-      const res: DurableWorkflowResult<IranMoadianResult> = await runDurableWorkflowWithRetry<
+      const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
+      let compensationRegistered = false;
+      let res: DurableWorkflowResult<IranMoadianResult>;
+      try {
+        res = await runDurableWorkflowWithRetry<
         IranMoadianDocument,
         IranMoadianResult
       >(
@@ -51,7 +47,12 @@ export function createIranMoadianAdapter(
         doc,
         async (ctx, input) => {
           const sent = await ctx.step('ir_send_packet', () => ops.sendPacket(input, ctx.attemptCount));
-          stepSucceeded = true;
+          if (ops.rollbackSubmission && !compensationRegistered) {
+            compensationRegistered = true;
+            await saga.registerDurable(ctx.tenantId, input.invoiceId, 'ir_send_packet', async () => {
+              await ops.rollbackSubmission!(input, `compensate:${input.taxId22}:${sent.fiscalReference}`);
+            });
+          }
           const receipt = await ctx.step('ir_poll_receipt', () => ops.pollReceipt(input.taxId22));
           return {
             jurisdiction: 'IR',
@@ -65,8 +66,17 @@ export function createIranMoadianAdapter(
         },
         { maxAttempts: 3 },
       );
+      } catch (err) {
+        if (ops.rollbackSubmission && compensationRegistered) {
+          const reason = err instanceof Error ? err.message : String(err);
+          await saga.rollbackAll(tenantId, doc.invoiceId, `workflow-error:${reason}`);
+        }
+        throw err;
+      }
       if (res.output) return res.output;
-      if (ops.rollbackSubmission) await saga.rollbackAll(tenantId, doc.invoiceId, 'workflow-incomplete');
+      if (ops.rollbackSubmission && compensationRegistered) {
+        await saga.rollbackAll(tenantId, doc.invoiceId, 'workflow-incomplete');
+      }
       return {
         jurisdiction: 'IR',
         tenantId,
@@ -78,8 +88,10 @@ export function createIranMoadianAdapter(
     },
     compensateDocument: ops.rollbackSubmission
       ? async (tenantId: string, doc: IranMoadianDocument, reason: string): Promise<void> => {
-          const saga = new SagaCompensationEngine(ops.compensationStore);
-          saga.register('ir_rollback', () => ops.rollbackSubmission!(doc, reason));
+          const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
+          await saga.registerDurable(tenantId, doc.invoiceId, 'ir_rollback', () =>
+            ops.rollbackSubmission!(doc, reason),
+          );
           await saga.rollbackAll(tenantId, doc.invoiceId, reason);
         }
       : undefined,

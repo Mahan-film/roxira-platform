@@ -36,8 +36,16 @@ export class CreateDurableWorkflowCompensations1789900114000 implements Migratio
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE IF EXISTS "durable_workflow_compensations"`);
-    await queryRunner.query(`DROP POLICY IF EXISTS "tenant_isolation_durable_workflow_compensations" ON "durable_workflow_compensations"`);
+    await queryRunner.query(
+      `DROP POLICY IF EXISTS "tenant_isolation_durable_workflow_compensations" ON "durable_workflow_compensations"`,
+    );
+    await queryRunner.query(
+      `ALTER TABLE IF EXISTS "durable_workflow_compensations" NO FORCE ROW LEVEL SECURITY`,
+    );
+    await queryRunner.query(
+      `ALTER TABLE IF EXISTS "durable_workflow_compensations" DISABLE ROW LEVEL SECURITY`,
+    );
     await queryRunner.query(`DROP INDEX IF EXISTS "IDX_durable_wf_comp_tenant_workflow"`);
+    await queryRunner.query(`DROP TABLE IF EXISTS "durable_workflow_compensations"`);
   }
 }
