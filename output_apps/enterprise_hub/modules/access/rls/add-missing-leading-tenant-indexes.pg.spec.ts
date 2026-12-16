@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { QueryRunner } from 'typeorm';
-import { AddMissingLeadingTenantIndexes1789900150000 } from './1789900150000-AddMissingLeadingTenantIndexes';
-import { createTestDatabase, describePg, TestDatabaseContext } from '../test/support/test-pg';
+import { AddMissingLeadingTenantIndexes1789900150000 } from '../../../migrations/1789900150000-AddMissingLeadingTenantIndexes';
+import { createTestDatabase, describePg, TestDatabaseContext } from '../../../test/support/test-pg';
 
 const EXPECTED_TABLES = [
   'bulk_import_rows',
@@ -52,7 +52,7 @@ describe('AddMissingLeadingTenantIndexes1789900150000 (metadata & SQL contract)'
       expect(downQueries.some((q) => q.includes('DROP INDEX CONCURRENTLY IF EXISTS') && q.includes(idx))).toBe(true);
     }
     for (const tbl of EXPECTED_TABLES) {
-      expect(upQueries.some((q) => q.includes(`"${tbl}" ("tenant_id"`) || q.includes(`"${tbl}" ("tenant_id"`))).toBe(true);
+      expect(upQueries.some((q) => q.includes(`"${tbl}" ("tenant_id"`))).toBe(true);
     }
   });
 });
@@ -65,28 +65,11 @@ describePg('AddMissingLeadingTenantIndexes1789900150000 (live PostgreSQL verific
   });
 
   afterAll(async () => {
-    const anyCtx = ctx as unknown as {
-      dataSource?: { destroy?: () => Promise<void> };
-      ds?: { destroy?: () => Promise<void> };
-      cleanup?: () => Promise<void>;
-    };
-    if (typeof anyCtx?.cleanup === 'function') {
-      await anyCtx.cleanup();
-    } else if (anyCtx?.dataSource && typeof anyCtx.dataSource.destroy === 'function') {
-      await anyCtx.dataSource.destroy();
-    } else if (anyCtx?.ds && typeof anyCtx.ds.destroy === 'function') {
-      await anyCtx.ds.destroy();
-    }
+    await ctx?.cleanup();
   });
 
   it('verifies all 5 FORCE RLS tables have a valid leading tenant_id B-tree index in pg_indexes', async () => {
-    const anyCtx = ctx as unknown as {
-      dataSource?: { query: (sql: string, params?: unknown[]) => Promise<Array<{ tablename: string; indexname: string; indexdef: string }>> };
-      ds?: { query: (sql: string, params?: unknown[]) => Promise<Array<{ tablename: string; indexname: string; indexdef: string }>> };
-      query?: (sql: string, params?: unknown[]) => Promise<Array<{ tablename: string; indexname: string; indexdef: string }>>;
-    };
-    const runner = anyCtx.dataSource ?? anyCtx.ds ?? anyCtx;
-    const rows = await runner.query!(
+    const rows = await ctx.rawQuery<{ tablename: string; indexname: string; indexdef: string }>(
       `SELECT tablename, indexname, indexdef
        FROM pg_indexes
        WHERE schemaname = 'public'
@@ -98,7 +81,7 @@ describePg('AddMissingLeadingTenantIndexes1789900150000 (live PostgreSQL verific
 
     expect(rows).toHaveLength(5);
     for (const row of rows) {
-      expect(row.indexdef).toMatch(/USING btree \(tenant_id/);
+      expect(row.indexdef).toMatch(/USING btree \(tenant_id\b/);
     }
   });
 });
