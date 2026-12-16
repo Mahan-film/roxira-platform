@@ -27,7 +27,13 @@ export async function runDurableWorkflowWithRetry<TInput extends Record<string, 
   options: StartWorkflowOptions = {},
 ): Promise<DurableWorkflowResult<TOutput>> {
   if (!engine.getRegisteredWorkflowNames().includes(workflowName)) {
-    engine.registerWorkflow(workflowName, handler);
+    try {
+      engine.registerWorkflow(workflowName, handler);
+    } catch (err) {
+      if (!engine.getRegisteredWorkflowNames().includes(workflowName)) {
+        throw err;
+      }
+    }
   }
   const maxAttempts = options.maxAttempts ?? 3;
   let lastError: unknown;

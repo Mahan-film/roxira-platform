@@ -47,7 +47,7 @@ export async function executeDamagesBatchDurably(
       let failed = 0;
       for (let idx = 0; idx < input.items.length; idx += 1) {
         const item = input.items[idx];
-        const stepName = `damage_item_${idx}`;
+        const stepName = `damage_item_${String((item as unknown as Record<string, unknown>)?.contractReferenceNumber ?? (item as unknown as Record<string, unknown>)?.id ?? JSON.stringify(item)).trim()}`;
         const ok = await ctx.step(stepName, async () => {
           try {
             await deps.calculateOne(ctx.tenantId, item);
