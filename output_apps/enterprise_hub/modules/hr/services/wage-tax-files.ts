@@ -51,15 +51,36 @@ export const WAGE_TAX_UNVERIFIED: ReadonlyArray<string> = [
   'اقلام WP که هنوز ذخیره نمی‌شوند: محل خدمت، نوع استخدام، مدرک تحصیلی، ملیت، تلفن، نشانی؛ تشخیص تغییر مشخصات هم ساخته نشده',
 ];
 
-const WP_COLUMNS = [
+export const WP_COLUMN_COUNT = 23;
+export const WH_COLUMN_COUNT = 39;
+
+export const WP_COLUMNS = [
   'national_id',
   'first_name',
   'last_name',
   'father_name',
   'birth_date',
+  'id_number',
+  'gender',
+  'nationality_code',
+  'marital_status',
+  'education_level',
+  'employment_type',
+  'employment_date',
+  'workplace_code',
+  'job_title',
+  'phone',
+  'mobile',
+  'postal_code',
+  'address',
+  'email',
+  'employee_status',
+  'tax_exemption_code',
+  'change_type',
+  'notes',
 ] as const;
 
-const WH_COLUMNS = [
+export const WH_COLUMNS = [
   'national_id',
   'list_type',
   'period',
@@ -73,15 +94,44 @@ const WH_COLUMNS = [
   'employee_insurance',
   'taxable_income',
   'income_tax',
+  'ytd_work_months',
+  'start_date',
+  'end_date',
+  'employment_status',
+  'payment_type',
+  'currency_code',
+  'fx_rate',
+  'housing_allowance',
+  'food_allowance',
+  'family_allowance',
+  'marital_allowance',
+  'seniority_pay',
+  'mission_pay',
+  'shift_pay',
+  'other_continuous_cash',
+  'other_non_continuous_cash',
+  'backpay_gross',
+  'backpay_tax',
+  'performance_bonus',
+  'welfare_tax_10pct',
+  'overtime_tax_10pct',
+  'other_tax_exempt',
+  'employer_insurance',
+  'supplementary_insurance',
+  'ytd_taxable_income',
+  'ytd_tax_paid',
 ] as const;
 
-const cell = (value: string | number): string => {
+/** Sanitize ASCII ',' to Persian '،' and neutralize formula triggers (= + - @ \t \r). */
+export const sanitizeWageTaxCell = (value: string | number): string => {
   if (typeof value === 'number') return String(value);
-  const text = String(value ?? '');
+  const text = String(value ?? '').replace(/,/g, '،');
   const plainNumber = /^-?\d+(\.\d+)?$/.test(text);
   const safe = !plainNumber && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  return /["\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
+
+const cell = sanitizeWageTaxCell;
 
 const csv = (columns: ReadonlyArray<string>, rows: (string | number)[][]): string =>
   [columns.join(','), ...rows.map((row) => row.map(cell).join(','))]
@@ -109,7 +159,14 @@ export function buildWageTaxFiles(
       WP_COLUMNS,
       people
         .filter((p) => p.isNew)
-        .map((p) => [p.nationalId, p.firstName, p.lastName, p.fatherName ?? '', p.birthDate]),
+        .map((p) => [
+          p.nationalId,
+          p.firstName,
+          p.lastName,
+          p.fatherName ?? '',
+          p.birthDate,
+          '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
+        ]),
     ),
     whFileName: `WH-${period}-working.csv`,
     whFile: csv(
@@ -128,6 +185,9 @@ export function buildWageTaxFiles(
         p.employeeInsurance,
         p.taxableIncome,
         p.incomeTax,
+        0, '', '', '', '', 'IRR', 1,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
       ]),
     ),
     uploadReady: WAGE_TAX_UNVERIFIED.length === 0,
