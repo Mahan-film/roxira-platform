@@ -1,6 +1,6 @@
 [package]
 name = "roxira-ops"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license.workspace = true
 description = "Fast, zero-secret Rust ops CLI for Roxira preflight, parallel probes, cutover/burnin-plan, host-budget, stream scrub-log, guard-scan, and license enforcement"
@@ -10,5 +10,6 @@ clap = { version = "4.5", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["macros", "rt-multi-thread", "net", "time"] }

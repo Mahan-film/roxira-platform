@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod backup;
 mod budget;
 mod burnin;
 mod guard;
 mod host;
+mod rls;
 mod scrub;
 mod timeutil;
 use clap::{Parser, Subcommand};
@@ -137,6 +139,26 @@ enum Commands {
         json: bool,
     },
     /// Aggregate 3-lane ledgers, PR #1803 required artifacts, and Hour-Zero cutover/rollback sequence
+    BackupVerify {
+        #[arg(long, default_value = "/srv/data/backups")]
+        backup_dir: PathBuf,
+        #[arg(long, default_value_t = 26)]
+        max_age_hours: u64,
+        #[arg(long, default_value_t = false)]
+        pg_restore: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    RlsAudit {
+        #[arg(long)]
+        input: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        live_psql: bool,
+        #[arg(long, default_value_t = false)]
+        allow_missing_indexes: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     BurninPlan {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -594,6 +616,95 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Commands::BackupVerify {
+            backup_dir,
+            max_age_hours,
+            pg_restore,
+            json,
+        } => {
+            let report = match tokio::task::spawn_blocking(move || {
+                backup::verify_backup_dir(&backup_dir, max_age_hours, pg_restore)
+            })
+            .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!(
+                        "backup-verify task error: {}",
+                        scrub::scrub_line(&err.to_string(), &mut scrub::ScrubState::default())
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "backup-verify ok={} pg_dump={} qdrant_snapshots={} newest_age_h={:?}",
+                    report.ok,
+                    report.pg_dump_found,
+                    report.qdrant_snapshots,
+                    report.newest_age_hours
+                );
+            }
+            return if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Commands::RlsAudit {
+            input,
+            live_psql,
+            allow_missing_indexes,
+            json,
+        } => {
+            let loaded = match tokio::task::spawn_blocking(move || {
+                rls::load_rls_snapshot(input.as_deref(), live_psql)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => Err(format!("rls-audit task error: {err}")),
+            };
+            match loaded {
+                Ok(snap) => {
+                    let report = rls::audit_rls_snapshot(&snap, !allow_missing_indexes);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report)
+                                .unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "rls-audit ok={} rls_ok={} indexes_ok={} tables={}/{} missing_idx={}",
+                            report.ok,
+                            report.rls_ok,
+                            report.indexes_ok,
+                            report.rls_and_force_rls_compliant,
+                            report.total_tenant_tables,
+                            report.missing_leading_tenant_id_index_tables.len()
+                        );
+                    }
+                    return if report.ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    };
+                }
+                Err(err) => {
+                    eprintln!(
+                        "rls-audit error: {}",
+                        scrub::scrub_line(&err, &mut scrub::ScrubState::default())
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Commands::BurninPlan { repo, strict, json } => {
             let now_secs = timeutil::now_unix_secs();
             let unlock_secs = timeutil::parse_rfc3339_utc(BURNIN_UNLOCK_RFC3339).unwrap_or(0);
@@ -821,5 +932,176 @@ mod tests {
         );
         let load = host::parse_proc_loadavg("0.42 0.31 0.25 1/412 9981");
         assert!((load.load_1m - 0.42).abs() < 1e-6 && (load.load_15m - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rls_audit_detects_missing_tenant_index_fixture() {
+        let snap = rls::RlsCatalogSnapshot {
+            role: rls::RoleAuditInfo {
+                role_name: "roxira_app".to_string(),
+                rolsuper: false,
+                rolbypassrls: false,
+            },
+            tables: vec![
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "journal_entries".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "ledger_lines".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "billing".into(),
+                    table: "invoices".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "billing".into(),
+                    table: "payments".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "audit".into(),
+                    table: "audit_logs".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "tenants".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: true,
+                    roxira_app_has_maintain: false,
+                },
+            ],
+        };
+        let strict_rep = rls::audit_rls_snapshot(&snap, true);
+        assert!(strict_rep.rls_ok);
+        assert!(!strict_rep.indexes_ok);
+        assert!(!strict_rep.ok);
+        assert_eq!(strict_rep.total_tenant_tables, 6);
+        assert_eq!(strict_rep.rls_and_force_rls_compliant, 6);
+        assert_eq!(strict_rep.missing_leading_tenant_id_index_tables.len(), 5);
+
+        let relaxed_rep = rls::audit_rls_snapshot(&snap, false);
+        assert!(relaxed_rep.ok);
+    }
+
+    #[test]
+    fn rls_parse_tsv_fails_closed_when_role_missing() {
+        let tsv = "TABLE\tpublic\torders\ttrue\ttrue\ttrue\tfalse\n";
+        assert!(rls::parse_tsv_snapshot(tsv).is_err());
+    }
+
+    #[test]
+    fn backup_verify_validates_pgdmp_and_rejects_path_traversal() {
+        let base = std::env::temp_dir().join(format!("roxira_bkp_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("pg_dump_latest.pgdump"),
+            b"PGDMP\x01\x0e\x00dummy-archive-payload",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("legal_corpus.snapshot"),
+            b"qdrant-snapshot-payload",
+        )
+        .unwrap();
+
+        let rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(rep.pg_dump_found);
+        assert!(rep.pg_dump_pgdmp_magic);
+        assert_eq!(rep.qdrant_snapshots, 1);
+        assert!(rep.ok);
+
+        std::fs::write(
+            base.join("manifest.sha256"),
+            "0000000000000000000000000000000000000000000000000000000000000000  ../../etc/passwd\n",
+        )
+        .unwrap();
+        let bad_rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(!bad_rep.sha256_manifest_ok);
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.errors.iter().any(|e| e.contains("path traversal")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rls_audit_reports_maintain_informational_without_failing_rls_ok() {
+        let snap = rls::RlsCatalogSnapshot {
+            role: rls::RoleAuditInfo {
+                role_name: "roxira_app".to_string(),
+                rolsuper: false,
+                rolbypassrls: false,
+            },
+            tables: vec![rls::RlsTableEntry {
+                schema: "public".into(),
+                table: "tenants".into(),
+                rls_enabled: true,
+                force_rls: true,
+                has_leading_tenant_id_btree_index: true,
+                roxira_app_has_maintain: true,
+            }],
+        };
+        let rep = rls::audit_rls_snapshot(&snap, true);
+        assert!(rep.rls_ok);
+        assert!(rep.indexes_ok);
+        assert!(rep.ok);
+        assert_eq!(rep.maintain_privileged_tables, vec!["public.tenants"]);
+    }
+
+    #[test]
+    fn rls_live_sql_uses_ordinality_for_int2vector_and_valid_indexes() {
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("unnest(i.indkey) WITH ORDINALITY"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("u.ord = 1"));
+        assert!(!rls::LIVE_RLS_AUDIT_SQL.contains("i.indkey[0]"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("i.indisvalid"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("i.indisready"));
+    }
+
+    #[test]
+    fn backup_verify_rejects_duplicate_and_conflicting_sha256_entries() {
+        let base = std::env::temp_dir().join(format!("roxira_bkp_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dump_bytes = b"PGDMP\x01\x0e\x00dummy-archive-payload";
+        std::fs::write(base.join("pg_dump_latest.dump"), dump_bytes).unwrap();
+        std::fs::write(
+            base.join("01.sha256"),
+            "1111111111111111111111111111111111111111111111111111111111111111  pg_dump_latest.dump\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("02.sha256"),
+            "2222222222222222222222222222222222222222222222222222222222222222  ./pg_dump_latest.dump\n",
+        )
+        .unwrap();
+        let rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(!rep.sha256_manifest_ok);
+        assert!(!rep.ok);
+        assert!(rep
+            .errors
+            .iter()
+            .any(|e| e.contains("conflicting duplicate sha256 manifest entry")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
