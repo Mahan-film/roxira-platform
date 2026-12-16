@@ -1,0 +1,153 @@
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RlsTableEntry {
+    pub schema: String,
+    pub table: String,
+    pub rls_enabled: bool,
+    pub force_rls: bool,
+    pub has_leading_tenant_id_btree_index: bool,
+    #[serde(default)]
+    pub roxira_app_has_maintain: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RoleAuditInfo {
+    pub role_name: String,
+    pub rolsuper: bool,
+    pub rolbypassrls: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RlsCatalogSnapshot {
+    pub role: RoleAuditInfo,
+    pub tables: Vec<RlsTableEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RlsAuditReport {
+    pub total_tenant_tables: usize,
+    pub rls_and_force_rls_compliant: usize,
+    pub non_rls_tables: Vec<String>,
+    pub missing_leading_tenant_id_index_tables: Vec<String>,
+    pub maintain_privileged_tables: Vec<String>,
+    pub role_name: String,
+    pub rolsuper: bool,
+    pub rolbypassrls: bool,
+    pub ok: bool,
+}
+
+pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot) -> RlsAuditReport {
+    let mut non_rls_tables = Vec::new();
+    let mut missing_index_tables = Vec::new();
+    let mut maintain_tables = Vec::new();
+    let mut compliant_rls = 0usize;
+    for t in &snapshot.tables {
+        let label = format!("{}.{}", t.schema, t.table);
+        if t.rls_enabled && t.force_rls {
+            compliant_rls += 1;
+        } else {
+            non_rls_tables.push(label.clone());
+        }
+        if !t.has_leading_tenant_id_btree_index {
+            missing_index_tables.push(label.clone());
+        }
+        if t.roxira_app_has_maintain {
+            maintain_tables.push(label);
+        }
+    }
+    let ok = !snapshot.role.rolsuper
+        && !snapshot.role.rolbypassrls
+        && non_rls_tables.is_empty()
+        && maintain_tables.is_empty();
+    RlsAuditReport {
+        total_tenant_tables: snapshot.tables.len(),
+        rls_and_force_rls_compliant: compliant_rls,
+        non_rls_tables,
+        missing_leading_tenant_id_index_tables: missing_index_tables,
+        maintain_privileged_tables: maintain_tables,
+        role_name: snapshot.role.role_name.clone(),
+        rolsuper: snapshot.role.rolsuper,
+        rolbypassrls: snapshot.role.rolbypassrls,
+        ok,
+    }
+}
+
+pub fn parse_tsv_snapshot(tsv: &str) -> Result<RlsCatalogSnapshot, String> {
+    let mut role: Option<RoleAuditInfo> = None;
+    let mut tables = Vec::new();
+    for (lineno, raw) in tsv.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        match cols.first().copied() {
+            Some("ROLE") if cols.len() >= 4 => {
+                role = Some(RoleAuditInfo {
+                    role_name: cols[1].trim().to_string(),
+                    rolsuper: cols[2].trim().eq_ignore_ascii_case("true") || cols[2].trim() == "t",
+                    rolbypassrls: cols[3].trim().eq_ignore_ascii_case("true")
+                        || cols[3].trim() == "t",
+                });
+            }
+            Some("TABLE") if cols.len() >= 6 => {
+                let maintain = cols
+                    .get(6)
+                    .map(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "t")
+                    .unwrap_or(false);
+                tables.push(RlsTableEntry {
+                    schema: cols[1].trim().to_string(),
+                    table: cols[2].trim().to_string(),
+                    rls_enabled: cols[3].trim().eq_ignore_ascii_case("true")
+                        || cols[3].trim() == "t",
+                    force_rls: cols[4].trim().eq_ignore_ascii_case("true") || cols[4].trim() == "t",
+                    has_leading_tenant_id_btree_index: cols[5].trim().eq_ignore_ascii_case("true")
+                        || cols[5].trim() == "t",
+                    roxira_app_has_maintain: maintain,
+                });
+            }
+            _ => return Err(format!("invalid TSV snapshot row at line {}", lineno + 1)),
+        }
+    }
+    Ok(RlsCatalogSnapshot {
+        role: role.unwrap_or(RoleAuditInfo {
+            role_name: "roxira_app".to_string(),
+            rolsuper: false,
+            rolbypassrls: false,
+        }),
+        tables,
+    })
+}
+
+pub fn load_rls_snapshot(
+    input_path: Option<&Path>,
+    live_psql: bool,
+) -> Result<RlsCatalogSnapshot, String> {
+    if let Some(p) = input_path {
+        let content = fs::read_to_string(p).map_err(|e| format!("failed reading snapshot: {e}"))?;
+        if content.trim_start().starts_with('{') {
+            serde_json::from_str::<RlsCatalogSnapshot>(&content)
+                .map_err(|e| format!("invalid JSON RLS snapshot: {e}"))
+        } else {
+            parse_tsv_snapshot(&content)
+        }
+    } else if live_psql {
+        let sql = "SELECT 'ROLE\t' || rolname || '\t' || rolsuper || '\t' || rolbypassrls FROM pg_roles WHERE rolname = 'roxira_app' UNION ALL SELECT 'TABLE\t' || n.nspname || '\t' || c.relname || '\t' || c.relrowsecurity || '\t' || c.relforcerowsecurity || '\t' || EXISTS (SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid JOIN pg_am am ON am.oid = idx.relam JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE i.indrelid = c.oid AND am.amname = 'btree' AND a.attname = 'tenant_id') || '\t' || has_table_privilege('roxira_app', c.oid, 'MAINTAIN') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname = 'public' AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped);";
+        let out = Command::new("psql")
+            .args(["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql])
+            .output()
+            .map_err(|e| format!("failed executing read-only psql audit: {e}"))?;
+        if !out.status.success() {
+            return Err("psql read-only audit returned non-zero status".to_string());
+        }
+        parse_tsv_snapshot(&String::from_utf8_lossy(&out.stdout))
+    } else {
+        Err("either --input <path> or --live-psql is required for rls-audit".to_string())
+    }
+}

@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod backup;
 mod budget;
 mod burnin;
 mod guard;
 mod host;
+mod rls;
 mod scrub;
 mod timeutil;
 use clap::{Parser, Subcommand};
@@ -137,6 +139,24 @@ enum Commands {
         json: bool,
     },
     /// Aggregate 3-lane ledgers, PR #1803 required artifacts, and Hour-Zero cutover/rollback sequence
+    BackupVerify {
+        #[arg(long, default_value = "/srv/data/backups")]
+        backup_dir: PathBuf,
+        #[arg(long, default_value_t = 26)]
+        max_age_hours: u64,
+        #[arg(long, default_value_t = false)]
+        pg_restore: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    RlsAudit {
+        #[arg(long)]
+        input: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        live_psql: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     BurninPlan {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -594,6 +614,65 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Commands::BackupVerify {
+            backup_dir,
+            max_age_hours,
+            pg_restore,
+            json,
+        } => {
+            let report = backup::verify_backup_dir(&backup_dir, max_age_hours, pg_restore);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "backup-verify ok={} pg_dump={} qdrant_snapshots={} newest_age_h={:?}",
+                    report.ok,
+                    report.pg_dump_found,
+                    report.qdrant_snapshots,
+                    report.newest_age_hours
+                );
+            }
+            return if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Commands::RlsAudit {
+            input,
+            live_psql,
+            json,
+        } => match rls::load_rls_snapshot(input.as_deref(), live_psql) {
+            Ok(snap) => {
+                let report = rls::audit_rls_snapshot(&snap);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!(
+                        "rls-audit ok={} tables={}/{} missing_idx={}",
+                        report.ok,
+                        report.rls_and_force_rls_compliant,
+                        report.total_tenant_tables,
+                        report.missing_leading_tenant_id_index_tables.len()
+                    );
+                }
+                return if report.ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+            Err(err) => {
+                eprintln!("rls-audit error: {}", backup::scrub_sensitive_text(&err));
+                return ExitCode::FAILURE;
+            }
+        },
         Commands::BurninPlan { repo, strict, json } => {
             let now_secs = timeutil::now_unix_secs();
             let unlock_secs = timeutil::parse_rfc3339_utc(BURNIN_UNLOCK_RFC3339).unwrap_or(0);
@@ -821,5 +900,94 @@ mod tests {
         );
         let load = host::parse_proc_loadavg("0.42 0.31 0.25 1/412 9981");
         assert!((load.load_1m - 0.42).abs() < 1e-6 && (load.load_15m - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rls_audit_detects_missing_tenant_index_fixture() {
+        let snap = rls::RlsCatalogSnapshot {
+            role: rls::RoleAuditInfo {
+                role_name: "roxira_app".to_string(),
+                rolsuper: false,
+                rolbypassrls: false,
+            },
+            tables: vec![
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "journal_entries".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "ledger_lines".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "invoices".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "payments".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "audit_logs".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: false,
+                    roxira_app_has_maintain: false,
+                },
+                rls::RlsTableEntry {
+                    schema: "public".into(),
+                    table: "tenants".into(),
+                    rls_enabled: true,
+                    force_rls: true,
+                    has_leading_tenant_id_btree_index: true,
+                    roxira_app_has_maintain: false,
+                },
+            ],
+        };
+        let rep = rls::audit_rls_snapshot(&snap);
+        assert!(rep.ok);
+        assert_eq!(rep.total_tenant_tables, 6);
+        assert_eq!(rep.rls_and_force_rls_compliant, 6);
+        assert_eq!(rep.missing_leading_tenant_id_index_tables.len(), 5);
+    }
+
+    #[test]
+    fn backup_verify_validates_pgdmp_and_qdrant_snapshot() {
+        let base = std::env::temp_dir().join(format!("roxira_bkp_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("pg_dump_latest.dump"),
+            b"PGDMP\x01\x0e\x00dummy-archive-payload",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("legal_corpus.snapshot"),
+            b"qdrant-snapshot-payload",
+        )
+        .unwrap();
+        let rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(rep.pg_dump_found);
+        assert!(rep.pg_dump_pgdmp_magic);
+        assert_eq!(rep.qdrant_snapshots, 1);
+        assert!(rep.ok);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
