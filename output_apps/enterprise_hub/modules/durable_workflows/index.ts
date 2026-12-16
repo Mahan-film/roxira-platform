@@ -10,3 +10,4 @@ export * from './services/durable-workflow-scheduler.service';
 export * from './adapters/critical-workflows';
 export * from './adapters/enterprise-bridges';
 export * from './durable-workflows.module';
+export * from './bridges';
