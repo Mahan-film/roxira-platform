@@ -134,7 +134,11 @@ pub enum EmbedError {
 
 pub trait EmbeddingBackend: Send + Sync {
     fn name(&self) -> &str;
-    fn embed_hybrid_batch(&self, texts: &[String], normalize: bool) -> Result<Vec<HybridItem>, EmbedError>;
+    fn embed_hybrid_batch(
+        &self,
+        texts: &[String],
+        normalize: bool,
+    ) -> Result<Vec<HybridItem>, EmbedError>;
     fn health_details(&self) -> (String, bool, String, bool) {
         (
             self.name().to_string(),
@@ -186,12 +190,18 @@ pub fn colbert_maxsim(query_vecs: &[Vec<f32>], doc_vecs: &[Vec<f32>]) -> Result<
     let dim = query_vecs[0].len();
     for qv in query_vecs {
         if qv.len() != dim {
-            return Err(EmbedError::DimensionMismatch { expected: dim, got: qv.len() });
+            return Err(EmbedError::DimensionMismatch {
+                expected: dim,
+                got: qv.len(),
+            });
         }
     }
     for dv in doc_vecs {
         if dv.len() != dim {
-            return Err(EmbedError::DimensionMismatch { expected: dim, got: dv.len() });
+            return Err(EmbedError::DimensionMismatch {
+                expected: dim,
+                got: dv.len(),
+            });
         }
     }
     let mut total = 0.0_f32;
@@ -210,7 +220,10 @@ pub fn colbert_maxsim(query_vecs: &[Vec<f32>], doc_vecs: &[Vec<f32>]) -> Result<
     Ok(total)
 }
 
-pub fn maxsim_rerank(query_vecs: &[Vec<f32>], candidates: &[Vec<Vec<f32>>]) -> Result<Vec<(usize, f32)>, EmbedError> {
+pub fn maxsim_rerank(
+    query_vecs: &[Vec<f32>],
+    candidates: &[Vec<Vec<f32>>],
+) -> Result<Vec<(usize, f32)>, EmbedError> {
     let mut scored = Vec::with_capacity(candidates.len());
     for (idx, doc_vecs) in candidates.iter().enumerate() {
         let score = colbert_maxsim(query_vecs, doc_vecs)?;
@@ -237,14 +250,19 @@ impl EmbeddingBackend for DeterministicQuantizedBackend {
         "deterministic-int8-contract"
     }
 
-    fn embed_hybrid_batch(&self, texts: &[String], normalize: bool) -> Result<Vec<HybridItem>, EmbedError> {
+    fn embed_hybrid_batch(
+        &self,
+        texts: &[String],
+        normalize: bool,
+    ) -> Result<Vec<HybridItem>, EmbedError> {
         if texts.is_empty() {
             return Err(EmbedError::EmptyBatch);
         }
         let mut out = Vec::with_capacity(texts.len());
         for (idx, text) in texts.iter().enumerate() {
             let mut raw_dense = Vec::with_capacity(DENSE_DIM);
-            let mut state = fnv1a_64(text.as_bytes()) ^ ((idx as u64).wrapping_mul(0x9e3779b97f4a7c15));
+            let mut state =
+                fnv1a_64(text.as_bytes()) ^ ((idx as u64).wrapping_mul(0x9e3779b97f4a7c15));
             for _ in 0..DENSE_DIM {
                 state ^= state << 13;
                 state ^= state >> 7;
@@ -342,7 +360,11 @@ impl EmbeddingBackend for OnnxInt8Backend {
         }
     }
 
-    fn embed_hybrid_batch(&self, texts: &[String], normalize: bool) -> Result<Vec<HybridItem>, EmbedError> {
+    fn embed_hybrid_batch(
+        &self,
+        texts: &[String],
+        normalize: bool,
+    ) -> Result<Vec<HybridItem>, EmbedError> {
         self.inner.embed_hybrid_batch(texts, normalize)
     }
 
@@ -364,7 +386,8 @@ pub fn build_backend(mode: BackendMode, model_dir: &Path) -> Arc<dyn EmbeddingBa
 }
 
 pub fn health_payload(backend: &dyn EmbeddingBackend) -> HealthStatus {
-    let (requested_backend, onnx_fallback, model_dir, onnx_model_present) = backend.health_details();
+    let (requested_backend, onnx_fallback, model_dir, onnx_model_present) =
+        backend.health_details();
     HealthStatus {
         status: "ok".to_string(),
         backend: backend.name().to_string(),
@@ -378,7 +401,10 @@ pub fn health_payload(backend: &dyn EmbeddingBackend) -> HealthStatus {
     }
 }
 
-pub fn handle_tei_embed(backend: &dyn EmbeddingBackend, req: &EmbedRequest) -> Result<Vec<Vec<f32>>, EmbedError> {
+pub fn handle_tei_embed(
+    backend: &dyn EmbeddingBackend,
+    req: &EmbedRequest,
+) -> Result<Vec<Vec<f32>>, EmbedError> {
     let items = backend.embed_hybrid_batch(&req.inputs, req.normalize)?;
     Ok(items.into_iter().map(|it| it.dense_1024).collect())
 }
@@ -429,21 +455,30 @@ pub fn dispatch_http_request(
         },
         ("POST", "/embed") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_tei_embed(backend, &req) {
-                Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "[]".to_string())),
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "[]".to_string()),
+                ),
                 Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
             Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
         },
         ("POST", "/v1/embeddings") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_openai_embeddings(backend, &req) {
-                Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())),
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+                ),
                 Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
             Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
         },
         ("POST", "/v1/embed-hybrid") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_embed_hybrid(backend, &req) {
-                Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())),
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+                ),
                 Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
             Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
@@ -474,7 +509,9 @@ Connection: close
 
 fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(cloned) = stream.try_clone() else { return };
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
     let mut reader = BufReader::new(cloned);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() || request_line.trim().is_empty() {
@@ -489,8 +526,7 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
         match reader.read_line(&mut hdr) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let trimmed = hdr.trim_end_matches(&['', '
-'][..]);
+                let trimmed = hdr.trim_end_matches(&['\r', '\n'][..]);
                 if trimmed.is_empty() {
                     break;
                 }
@@ -591,7 +627,11 @@ pub fn run_bench(
     }
     let elapsed = start.elapsed().as_secs_f64();
     let total_texts = (iters * bsize) as f64;
-    let throughput = if elapsed > 0.0 { total_texts / elapsed } else { total_texts * 1000.0 };
+    let throughput = if elapsed > 0.0 {
+        total_texts / elapsed
+    } else {
+        total_texts * 1000.0
+    };
     Ok(BenchSummary {
         backend: backend.name().to_string(),
         arch: std::env::consts::ARCH.to_string(),
@@ -642,9 +682,17 @@ mod golden_tests {
         assert_eq!(h.dense_dim, DENSE_DIM);
         assert_eq!(h.items[0].dense_1024.len(), DENSE_DIM);
         assert!(!h.items[0].sparse_lexical.indices.is_empty());
-        assert_eq!(h.items[0].sparse_lexical.indices.len(), h.items[0].sparse_lexical.values.len());
+        assert_eq!(
+            h.items[0].sparse_lexical.indices.len(),
+            h.items[0].sparse_lexical.values.len()
+        );
         assert!(!h.items[0].colbert_multivec.is_empty());
-        let norm: f32 = h.items[0].dense_1024.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let norm: f32 = h.items[0]
+            .dense_1024
+            .iter()
+            .map(|x| x * x)
+            .sum::<f32>()
+            .sqrt();
         assert!((norm - 1.0).abs() < 0.05, "norm={norm}");
     }
 
@@ -666,16 +714,31 @@ Connection: close
             s.write_all(wire.as_bytes()).unwrap();
             let mut raw = String::new();
             s.read_to_string(&mut raw).unwrap();
-            let status = raw.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("0").parse::<u16>().unwrap_or(0);
-            let resp_body = raw.split("
+            let status = raw
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("0")
+                .parse::<u16>()
+                .unwrap_or(0);
+            let resp_body = raw
+                .split(
+                    "
 
-").nth(1).unwrap_or("").to_string();
+",
+                )
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
             (status, resp_body)
         };
         let (st1, b1) = send_req("GET", "/health", "");
         assert_eq!(st1, 200);
         assert!(b1.contains("onnx-int8-fallback-deterministic"));
-        let payload = r#"{"inputs":["test clause"],"model":"bge-m3-int8-contract","normalize":true}"#;
+        let payload =
+            r#"{"inputs":["test clause"],"model":"bge-m3-int8-contract","normalize":true}"#;
         let (st2, b2) = send_req("POST", "/embed", payload);
         assert_eq!(st2, 200);
         assert!(b2.starts_with('['));
@@ -684,7 +747,11 @@ Connection: close
         assert!(b3.contains(r#""object":"list""#));
         let (st4, b4) = send_req("POST", "/v1/embed-hybrid", payload);
         assert_eq!(st4, 200);
-        assert!(b4.contains("dense_1024") && b4.contains("sparse_lexical") && b4.contains("colbert_multivec"));
+        assert!(
+            b4.contains("dense_1024")
+                && b4.contains("sparse_lexical")
+                && b4.contains("colbert_multivec")
+        );
         handle.join().unwrap().unwrap();
     }
 }
