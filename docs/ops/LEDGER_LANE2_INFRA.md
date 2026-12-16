@@ -102,3 +102,12 @@ curl -fsS --noproxy '*' http://127.0.0.1:4000/health/liveliness
 | `roxira-chunker v0.2.0` | Pure-Rust SHA-256, `audit-corpus` (gaps, duplicates, truncated, `repealed_articles`, qualified headers), `export-qdrant-jsonl` (RFC 4122 UUIDv5 + optional staged legal/temporal metadata) | `DONE` |
 | `roxira-ops v0.3.0` | Dual Linux+macOS `host.rs`, `burnin-plan` (aligned with PR #1803 10 artifacts & 3-stage reverse rollback), `host-budget` (dual-run RAM delta & risk level), `scrub-log` (JWT, Cloudflare Tunnel, Roxira env/JSON keys, DSN, PEM + MB/s bench) | `DONE` |
 | Cross-Arch & Compliance | Verified on both macOS `arm64` and Linux `x86_64` (`fmt`, `clippy -D warnings`, `18/18` tests, `cargo-deny`, `gitleaks`, `#![forbid(unsafe_code)]`, Burn-in lock `2026-12-16T14:07:26Z` intact) | `DONE` |
+
+## Wave 4 — Isolated Bifrost v2.9.1 Container Rehearsal (`agent/mahan/lane2-wave4-bifrost-rehearsal`)
+
+| Verification / Fix | Measured Evidence (`roxira-ci` `x86_64`, Docker 29.1.3) | Status |
+| --- | --- | --- |
+| Offline cold boot & `/health` | `1.338s` cold boot (`READY=1`, `db_pings: ok`), zero DNS timeout behind `nftables` | `DONE` |
+| Drop-in LiteLLM header & 429 failover | `Authorization: Bearer sk-bf-...` -> `200 OK` (`1ms`); 20-req burst **`20/20`** (`MOCK_STATS ok=21, fail429=10`) | `DONE` |
+| Real loaded RSS memory | **`72.43 MiB / 256 MiB`** (`28.29%` of cap, `cpu=0.01%`) | `DONE` |
+| Pre-cutover bugs fixed | Named volume `bifrost_data:/app/data` (fixes `UID 1000:0` vs `1002:1002`), `0644` non-secret JSONs, `framework.pricing` `file://` seeds, `APP_HOST=0.0.0.0`, `rehearse_bifrost_local.py` (`--dry-run` default) | `DONE` |

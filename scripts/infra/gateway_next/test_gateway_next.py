@@ -1,6 +1,7 @@
 """Offline & isolated loopback tests for scripts/infra/gateway_next/."""
 from __future__ import annotations
 
+import unittest
 import datetime as dt
 import json
 import pathlib
@@ -51,33 +52,102 @@ def test_rust_ci_workflow_actions_are_sha_pinned() -> None:
         assert re.search(r"@[0-9a-f]{40}\b", ln), f"Unpinned action: {ln}"
 
 
-def test_render_bifrost_dry_run_and_apply_zero_secret_leak(tmp_path: pathlib.Path, capsys) -> None:
+def test_render_bifrost_dry_run_and_apply_zero_secret_leak(tmp_path: pathlib.Path, capsys, monkeypatch) -> None:
+    for var in (
+        "BIFROST_HTTP_PROXY",
+        "BIFROST_HTTPS_PROXY",
+        "BIFROST_NO_PROXY",
+        "KEYPOOL_HTTP_PROXY",
+        "KEYPOOL_HTTPS_PROXY",
+        "KEYPOOL_NO_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
     env_p = tmp_path / "test.env"
     secret_a = _fake_secret("groq", "testkey")
     secret_b = _fake_secret("zai", "testkey")
     setup_tok = _fake_secret("setup", "tok")
+    vk_mac = _fake_secret("vk", "macagents")
     env_p.write_text(
-        f"GROQ_API_KEY={secret_a}\nZAI_API_KEY={secret_b}\nBIFROST_SETUP_TOKEN={setup_tok}\n",
+        f"GROQ_API_KEY={secret_a}\nZAI_API_KEY={secret_b}\n"
+        f"LLM_GATEWAY_KEY_MAC_AGENTS={vk_mac}\nBIFROST_SETUP_TOKEN={setup_tok}\n",
         encoding="utf-8",
     )
     out_dir = tmp_path / "gen"
 
     assert rb.main(["--env-file", str(env_p), "--out-dir", str(out_dir), "--json"]) == 0
     out = capsys.readouterr().out
-    for s in (secret_a, secret_b, setup_tok):
+    for s in (secret_a, secret_b, setup_tok, vk_mac):
         assert s not in out
-    assert json.loads(out)["setup_token_present"] is True
+    dry_report = json.loads(out)
+    assert dry_report["setup_token_present"] is True
+    assert dry_report["virtual_keys"] >= 3
+    assert dry_report["active_virtual_keys"] == 1
+    assert dry_report["proxy_configured"] is False
     assert not out_dir.exists()
 
     assert rb.main(["--env-file", str(env_p), "--out-dir", str(out_dir), "--apply", "--json"]) == 0
     out2 = capsys.readouterr().out
-    for s in (secret_a, secret_b, setup_tok):
+    for s in (secret_a, secret_b, setup_tok, vk_mac):
         assert s not in out2
     cfg_text = (out_dir / "bifrost-config.json").read_text(encoding="utf-8")
-    assert secret_a not in cfg_text and setup_tok not in cfg_text
+    for s in (secret_a, secret_b, setup_tok, vk_mac):
+        assert s not in cfg_text
     assert "env.GROQ_API_KEY" in cfg_text
+    assert "env.LLM_GATEWAY_KEY_MAC_AGENTS" in cfg_text
+
+    cfg = json.loads(cfg_text)
+    groq_keys = cfg["providers"]["groq"]["keys"]
+    assert groq_keys and groq_keys[0]["models"]
+    assert "openai/gpt-oss-120b" in groq_keys[0]["models"]
+    assert cfg["providers"]["groq"]["network_config"]["base_url"].startswith("https://")
+    zai_keys = cfg["providers"]["zai"]["keys"]
+    assert "glm-4.7-flash" in zai_keys[0]["models"]
+
+    vks = {vk["name"]: vk for vk in cfg["governance"]["virtual_keys"]}
+    assert {"mac-agents", "laptop-mahansudo-srv", "box-lanes"}.issubset(vks.keys())
+    assert vks["mac-agents"]["value"] == "env.LLM_GATEWAY_KEY_MAC_AGENTS"
+    assert vks["mac-agents"]["budgets"] == [{"max_limit": 3.0, "reset_duration": "1d"}]
+    mac_prov_map = {pc["provider"]: pc for pc in vks["mac-agents"]["provider_configs"]}
+    assert "groq" in mac_prov_map and "openai/gpt-oss-120b" in mac_prov_map["groq"]["allowed_models"]
+    assert "zai" in mac_prov_map and "glm-4.7-flash" in mac_prov_map["zai"]["allowed_models"]
+
+    env_text = (out_dir / "bifrost.env").read_text(encoding="utf-8")
+    assert f"LLM_GATEWAY_KEY_MAC_AGENTS={vk_mac}" in env_text
+    assert "HTTP_PROXY=" not in env_text
     assert stat.S_IMODE((out_dir / "bifrost.env").stat().st_mode) == 0o600
     assert (out_dir / "data").is_dir()
+
+
+def test_render_bifrost_optional_proxy_env_and_validation(tmp_path: pathlib.Path, capsys, monkeypatch) -> None:
+    proxy_secret = _fake_secret("prx", "cred")
+    proxy_url = f"http://proxyuser:{proxy_secret}@127.0.0.1:20171"
+    monkeypatch.setenv("HTTP_PROXY", proxy_url)
+    monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+    env_p = tmp_path / "proxy.env"
+    env_p.write_text(f"GROQ_API_KEY={_fake_secret('groq', 'px')}\n", encoding="utf-8")
+    out_dir = tmp_path / "gen_proxy"
+
+    assert rb.main(["--env-file", str(env_p), "--out-dir", str(out_dir), "--apply", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert proxy_secret not in out and proxy_url not in out
+    assert json.loads(out)["proxy_configured"] is True
+    assert proxy_secret not in (out_dir / "bifrost-config.json").read_text(encoding="utf-8")
+
+    env_text = (out_dir / "bifrost.env").read_text(encoding="utf-8")
+    assert f"HTTP_PROXY={proxy_url}" in env_text
+    assert f"HTTPS_PROXY={proxy_url}" in env_text
+    assert "NO_PROXY=localhost,127.0.0.1," in env_text
+    assert "no_proxy=localhost,127.0.0.1," in env_text
+
+    try:
+        rb.resolve_bifrost_proxy_env({"HTTP_PROXY": f"http://u:{proxy_secret}@bad host:20171"}, {})
+        raise AssertionError("expected ValueError for invalid proxy URL")
+    except ValueError as exc:
+        assert proxy_secret not in str(exc)
 
 
 def test_mock_openai_provider_completions_and_fault_injection() -> None:
@@ -177,3 +247,42 @@ def test_replay_canary_failover_matrix_and_secret_redaction(capsys) -> None:
     assert '"unavailable_503"' in out
     assert '"canary_timeout"' in out
     assert "| Failover Scenario |" in out
+
+
+class TestWave4BifrostRehearsal(unittest.TestCase):
+    def test_rehearsal_dry_run_contract_and_port_4000_guard(self) -> None:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import rehearse_bifrost_local as reh
+        rep = reh.run_dry_run(port=14010, requests_count=20, concurrency=5)
+        self.assertTrue(rep["overall_ok"])
+        self.assertTrue(rep["live_port_4000_untouched"])
+        self.assertTrue(rep["zero_real_secrets"])
+        self.assertEqual(len(rep["offline_seeds"]), 3)
+        self.assertIn("fail-key", reh.REHEARSAL_FAIL_KEY)
+        self.assertIn('"fail-key"', reh.MOCK_PY)
+        cfg = reh.build_rehearsal_config("http://mock-openai:18081")
+        key_vals = [k["value"] for k in cfg["providers"]["openai"]["keys"]]
+        self.assertIn("env.REHEARSAL_FAIL_KEY", key_vals)
+        with self.assertRaises(ValueError):
+            reh.run_dry_run(port=4000, requests_count=5, concurrency=1)
+
+    def test_compose_uses_named_volume_and_offline_seeds(self) -> None:
+        compose = (pathlib.Path(__file__).resolve().parent / "docker-compose.bifrost.yml").read_text(encoding="utf-8")
+        self.assertIn("bifrost_data:/app/data", compose)
+        self.assertIn("APP_HOST=0.0.0.0", compose)
+        self.assertIn("host.docker.internal:host-gateway", compose)
+        self.assertIn("env_file", compose)
+        self.assertIn("bifrost_data:/app/data", compose)
+        self.assertNotIn("HTTP_PROXY=", compose)
+        self.assertIn("/app/data/pricing.json:ro", compose)
+        self.assertIn("/app/data/model_parameters.json:ro", compose)
+        self.assertIn("/app/data/mcp_library.json:ro", compose)
+
+    def test_review_desk_fixes_wave45(self) -> None:
+        compose = (pathlib.Path(__file__).resolve().parent / "docker-compose.bifrost.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(compose, r"(?m)^\s*-\s*(?:HTTP_PROXY|HTTPS_PROXY|http_proxy|https_proxy|NO_PROXY|no_proxy)(?:=|$)")
+        reh_src = (pathlib.Path(__file__).resolve().parent / "rehearse_bifrost_local.py").read_text(encoding="utf-8")
+        self.assertIn("uuid.uuid4().hex[:6]", reh_src)
+        self.assertIn("--mock-image", reh_src)
+        render_src = (pathlib.Path(__file__).resolve().parent / "render_bifrost.py").read_text(encoding="utf-8")
+        self.assertIn("req_url_vars", render_src)

@@ -1,5 +1,5 @@
 # Next-gen AI Gateway (Bifrost v2.9.1, Apache-2.0) running side-by-side with LiteLLM on 127.0.0.1:4010
-# Memory budget: 256m (vs ~372m-1024m for LiteLLM + keypool_db).
+# Memory budget: 256m (verified 72.43 MiB loaded RSS vs ~372m-1024m for LiteLLM + keypool_db).
 # Multi-arch OCI index pinned by verified SHA-256 digest (x86_64 + arm64 portable).
 # Do NOT replace port 4000 until Burn-In lock (2026-12-16T14:07:26Z) clears and cutover_bifrost.py passes.
 services:
@@ -15,18 +15,25 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - ./generated/bifrost.env
     environment:
+      - APP_HOST=0.0.0.0
       - APP_PORT=8080
-      - NO_PROXY=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
-      - no_proxy=localhost,127.0.0.1,::1,host.docker.internal,roxira_qdrant_prod,roxira_postgres_prod,roxira_redis_prod,roxira_valkey_prod,roxira_app_prod
     volumes:
-      - ./generated/data:/app/data
+      - bifrost_data:/app/data
       - ./generated/bifrost-config.json:/app/data/config.json:ro
+      - ./generated/pricing.json:/app/data/pricing.json:ro
+      - ./generated/model_parameters.json:/app/data/model_parameters.json:ro
+      - ./generated/mcp_library.json:/app/data/mcp_library.json:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  bifrost_data:
