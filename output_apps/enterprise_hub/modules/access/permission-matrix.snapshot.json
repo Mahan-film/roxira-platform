@@ -2180,6 +2180,9 @@
   "GET /enterprise-hub/ops/durable-workflows/dlq (DurableWorkflowsAdminController.listDeadLetters)": {
     "policy": "platformAdmin"
   },
+  "GET /enterprise-hub/ops/durable-workflows/metrics (DurableWorkflowsAdminController.getQueueMetrics)": {
+    "policy": "platformAdmin"
+  },
   "GET /enterprise-hub/ops/error-events/ (OpsErrorsController.list)": {
     "policy": "platformAdmin"
   },

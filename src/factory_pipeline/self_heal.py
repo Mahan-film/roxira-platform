@@ -121,9 +121,11 @@ def build_heal_prompt(
     max_rounds: int,
     failure_output: str,
     changed_files: list[str],
+    audit_feedback: str = "",
 ) -> str:
     """Construct a focused follow-up prompt instructing the agent to fix CI/quality failures."""
-    trimmed = (failure_output or "").strip()
+    parts = [p for p in ((failure_output or "").strip(), (audit_feedback or "").strip()) if p]
+    trimmed = "\n\n".join(parts)
     if len(trimmed) > MAX_ERROR_CONTEXT_CHARS:
         trimmed = "...[truncated]...\n" + trimmed[-MAX_ERROR_CONTEXT_CHARS:]
     files_block = "\n".join(f"- {f}" for f in changed_files[:40]) or "- (none)"

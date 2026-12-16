@@ -7,6 +7,7 @@ import { DurableWorkflowStepEntity } from './entities/durable-workflow-step.enti
 import { DurableWorkflowEntity } from './entities/durable-workflow.entity';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
+import { DurableWorkflowSchedulerService } from './services/durable-workflow-scheduler.service';
 
 /**
  * PostgreSQL-backed Durable Workflow Engine (DBOS Transact pattern, MIT).
@@ -21,7 +22,7 @@ import { DurableWorkflowEngine } from './services/durable-workflow.engine';
     ]),
   ],
   controllers: [DurableWorkflowsAdminController],
-  providers: [TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine],
-  exports: [DurableWorkflowsRepository, DurableWorkflowEngine],
+  providers: [TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
+  exports: [DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
 })
 export class DurableWorkflowsModule {}
