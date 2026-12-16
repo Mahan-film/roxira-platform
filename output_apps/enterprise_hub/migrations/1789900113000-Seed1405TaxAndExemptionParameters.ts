@@ -36,8 +36,8 @@ const ROWS: ReadonlyArray<[key: string, value: number | string, source: string]>
   ],
 ];
 
-export class Seed1405TaxAndExemptionParameters1789900099100 implements MigrationInterface {
-  name = 'Seed1405TaxAndExemptionParameters1789900099100';
+export class Seed1405TaxAndExemptionParameters1789900113000 implements MigrationInterface {
+  name = 'Seed1405TaxAndExemptionParameters1789900113000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`ALTER TABLE "statutory_parameters" NO FORCE ROW LEVEL SECURITY`);

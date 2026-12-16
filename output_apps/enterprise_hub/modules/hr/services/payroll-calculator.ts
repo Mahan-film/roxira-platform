@@ -244,6 +244,7 @@ export function separateStatutoryAllowances(params: {
         ? safeRialInt(divideHalfUp(BigInt(foodAllowance) * BigInt(absenceDays), BigInt(basis)))
         : 0),
   );
+  // Both paid amounts and PayrollYearRates statutory caps are in whole rials (rial() rounds to integer rials, not ×100 minor units).
   const housingExempt = Math.min(housingPaid, rial(nonNegative(rates.housingAllowance)));
   const foodExempt = Math.min(foodPaid, rial(nonNegative(rates.foodAllowance)));
   const eligibleChildren = hasChildOverride ? Math.max(childrenCount, 1) : childrenCount;
@@ -284,6 +285,7 @@ export function cumulativeBandTax(
   months: number,
   brackets: ReadonlyArray<AnnualTaxBracket>,
 ): number {
+  // cumulativeIncome and AnnualTaxBracket.upTo are both in whole rials, so minorScale is 1n.
   const due = evaluateWageTaxBracketsBigInt(
     BigInt(rial(cumulativeIncome)),
     months,
