@@ -1,4 +1,4 @@
-import { SagaCompensationEngine } from '../../compensation.engine';
+import { CompensationPersistenceStore, SagaCompensationEngine } from '../../compensation.engine';
 import { DurableWorkflowResult } from '../../durable-workflow.types';
 import { DurableWorkflowEngine } from '../../services/durable-workflow.engine';
 import { runDurableWorkflowWithRetry } from '../bridge-flag.util';
@@ -23,17 +23,21 @@ export function createIranMoadianAdapter(
     sendPacket: (doc: IranMoadianDocument, attempt: number) => Promise<{ fiscalReference: string }>;
     pollReceipt: (taxId22: string) => Promise<'accepted' | 'pending'>;
     rollbackSubmission?: (doc: IranMoadianDocument, reason: string) => Promise<void>;
+    compensationStore?: CompensationPersistenceStore;
   },
 ): CountryComplianceAdapter<IranMoadianDocument, IranMoadianResult> {
   return {
     jurisdiction: 'IR',
     standardName: 'Iran Tax Administration (Moadian)',
     submitDocument: async (tenantId: string, doc: IranMoadianDocument): Promise<IranMoadianResult> => {
-      const saga = new SagaCompensationEngine();
+      const saga = new SagaCompensationEngine(ops.compensationStore);
       let stepSucceeded = false;
       if (ops.rollbackSubmission) {
         saga.register('ir_send_packet', async () => {
           if (stepSucceeded) await ops.rollbackSubmission!(doc, `compensate:${doc.taxId22}`);
+        });
+        saga.register('ir_poll_receipt', async () => {
+          if (stepSucceeded) await ops.rollbackSubmission!(doc, `compensate-poll:${doc.taxId22}`);
         });
       }
       const res: DurableWorkflowResult<IranMoadianResult> = await runDurableWorkflowWithRetry<
@@ -74,7 +78,7 @@ export function createIranMoadianAdapter(
     },
     compensateDocument: ops.rollbackSubmission
       ? async (tenantId: string, doc: IranMoadianDocument, reason: string): Promise<void> => {
-          const saga = new SagaCompensationEngine();
+          const saga = new SagaCompensationEngine(ops.compensationStore);
           saga.register('ir_rollback', () => ops.rollbackSubmission!(doc, reason));
           await saga.rollbackAll(tenantId, doc.invoiceId, reason);
         }

@@ -1,4 +1,4 @@
-import { SagaCompensationEngine } from '../../compensation.engine';
+import { CompensationPersistenceStore, SagaCompensationEngine } from '../../compensation.engine';
 import { DurableWorkflowResult } from '../../durable-workflow.types';
 import { DurableWorkflowEngine } from '../../services/durable-workflow.engine';
 import { runDurableWorkflowWithRetry } from '../bridge-flag.util';
@@ -24,13 +24,14 @@ export function createGermanyEn16931Adapter(
     signCloudTse: (doc: GermanyEn16931Document) => Promise<{ tseSignatureCounter: string }>;
     transmitPeppol: (doc: GermanyEn16931Document, tseCounter: string) => Promise<{ peppolTransmissionId: string }>;
     cancelPeppolTransmission?: (peppolTransmissionId: string, reason: string) => Promise<void>;
+    compensationStore?: CompensationPersistenceStore;
   },
 ): CountryComplianceAdapter<GermanyEn16931Document, GermanyEn16931Result> {
   return {
     jurisdiction: 'DE',
     standardName: 'EN 16931 (XRechnung / ZUGFeRD + Peppol + Cloud TSE)',
     submitDocument: async (tenantId: string, doc: GermanyEn16931Document): Promise<GermanyEn16931Result> => {
-      const saga = new SagaCompensationEngine();
+      const saga = new SagaCompensationEngine(ops.compensationStore);
       let transmittedId = '';
       if (ops.cancelPeppolTransmission) {
         saga.register('de_peppol_send', async () => {
@@ -79,9 +80,8 @@ export function createGermanyEn16931Adapter(
     },
     compensateDocument: ops.cancelPeppolTransmission
       ? async (tenantId: string, doc: GermanyEn16931Document, reason: string): Promise<void> => {
-          const txId = doc.peppolTransmissionId ?? '';
-          if (!txId) throw new Error(`Missing peppolTransmissionId for Germany EN16931 document ${doc.invoiceNumber}`);
-          const saga = new SagaCompensationEngine();
+          const txId = (doc.peppolTransmissionId ?? doc.invoiceNumber).trim();
+          const saga = new SagaCompensationEngine(ops.compensationStore);
           saga.register('de_cancel_peppol', () => ops.cancelPeppolTransmission!(txId, reason));
           await saga.rollbackAll(tenantId, doc.invoiceNumber, reason);
         }

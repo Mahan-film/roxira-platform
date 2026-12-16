@@ -25,6 +25,6 @@ import { DurableWorkflowSchedulerService } from './services/durable-workflow-sch
   controllers: [DurableWorkflowsAdminController],
   providers: [
     SagaCompensationEngine,TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
-  exports: [DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
+  exports: [SagaCompensationEngine, DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
 })
 export class DurableWorkflowsModule {}

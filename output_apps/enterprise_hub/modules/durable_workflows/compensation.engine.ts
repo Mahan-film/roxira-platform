@@ -11,6 +11,7 @@ export type PersistedCompensationRecord = {
   errorMessage?: string;
 };
 
+/** Implementations writing to tenant-scoped tables must enforce RLS via TenantScope (app.tenant_id). */
 export type CompensationPersistenceStore = {
   saveRegistered: (rec: PersistedCompensationRecord) => Promise<void>;
   markStatus: (
@@ -50,6 +51,7 @@ export type CompensationReport = {
 export class SagaCompensationEngine {
   private readonly entries: RegisteredCompensation[] = [];
   private readonly compensatedKeys = new Set<string>();
+  private readonly fallbackHandlers = new Map<string, () => Promise<void>>();
   private readonly store?: CompensationPersistenceStore;
   private seq = 0;
 
@@ -58,6 +60,7 @@ export class SagaCompensationEngine {
   }
 
   register(stepKey: string, compensate: () => Promise<void>, metadata?: Record<string, unknown>): void {
+    this.fallbackHandlers.set(stepKey, compensate);
     this.entries.push({ stepKey, order: this.seq++, compensate, metadata });
   }
 
@@ -69,6 +72,7 @@ export class SagaCompensationEngine {
     metadata?: Record<string, unknown>,
   ): Promise<void> {
     const order = this.seq++;
+    this.fallbackHandlers.set(stepKey, compensate);
     this.entries.push({ stepKey, order, compensate, metadata });
     if (this.store) {
       await this.store.saveRegistered({ workflowId, tenantId, stepKey, order, status: 'REGISTERED' });
@@ -88,7 +92,14 @@ export class SagaCompensationEngine {
     if (this.store) {
       const prior = await this.store.loadForWorkflow(tenantId, workflowId);
       for (const p of prior) {
-        if (p.status === 'COMPENSATED') this.compensatedKeys.add(p.stepKey);
+        if (p.status === 'COMPENSATED') {
+          this.compensatedKeys.add(p.stepKey);
+        } else if (!this.entries.some((e) => e.stepKey === p.stepKey)) {
+          const handler = this.fallbackHandlers.get(p.stepKey);
+          if (handler) {
+            this.entries.push({ stepKey: p.stepKey, order: p.order, compensate: handler });
+          }
+        }
       }
     }
     if (this.entries.length === 0) {

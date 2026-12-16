@@ -93,12 +93,25 @@ export class AgentStepBudgetTracker {
   }
 
   recordCompletion(opts: { activeStepDurationMs?: number; externalCall?: boolean; tokensUsed?: number } = {}): void {
+    const addedTokens = opts.tokensUsed && opts.tokensUsed > 0 ? opts.tokensUsed : 0;
+    const projectedTokens = this.tokensUsed + addedTokens;
+    if (projectedTokens > this.limits.maxTokenBudget) {
+      const projectedUsage: StepBudgetUsage = {
+        stepsExecuted: this.stepsExecuted + 1,
+        activeElapsedMs: this.activeElapsedMs + Math.max(0, opts.activeStepDurationMs ?? 0),
+        externalCallsUsed: this.externalCallsUsed + (opts.externalCall ? 1 : 0),
+        tokensUsed: projectedTokens,
+      };
+      throw new AgentStepBudgetExceededError(
+        'BUDGET_EXCEEDED_TOKENS',
+        projectedUsage,
+        this.limits,
+        `tenant=${this.tenantId} tokensUsed=${projectedTokens} > maxTokenBudget=${this.limits.maxTokenBudget}`,
+      );
+    }
     this.stepsExecuted += 1;
     this.activeElapsedMs += Math.max(0, opts.activeStepDurationMs ?? 0);
     if (opts.externalCall) this.externalCallsUsed += 1;
-    if (opts.tokensUsed && opts.tokensUsed > 0) this.tokensUsed += opts.tokensUsed;
-    if (this.tokensUsed > this.limits.maxTokenBudget) {
-      throw new AgentStepBudgetExceededError('BUDGET_EXCEEDED_TOKENS', this.usage(), this.limits, `tenant=${this.tenantId} tokensUsed=${this.tokensUsed} > maxTokenBudget=${this.limits.maxTokenBudget}`);
-    }
+    this.tokensUsed = projectedTokens;
   }
 }
