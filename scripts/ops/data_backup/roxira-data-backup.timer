@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Roxira Daily Data Backup at 03:15 UTC
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+Unit=roxira-data-backup.service
+
+[Install]
+WantedBy=timers.target

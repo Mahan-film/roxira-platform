@@ -1,0 +1,10 @@
+[Unit]
+Description=Roxira Daily PostgreSQL & Qdrant Data Backup
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/roxira_platform/scripts/ops/data_backup/roxira_data_backup.py --apply --json
+StandardOutput=journal
+StandardError=journal
