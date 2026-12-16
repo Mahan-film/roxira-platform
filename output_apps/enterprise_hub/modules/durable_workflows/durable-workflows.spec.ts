@@ -36,6 +36,7 @@ interface StoredWorkflowRow {
   lease_owner: string | null;
   lease_expires_at: string | null;
   wakeup_at: string | null;
+  waiting_event_key: string | null;
   dead_lettered_at: string | null;
   dead_letter_reason: string | null;
   started_at: string | null;
@@ -114,6 +115,7 @@ class InMemoryRlsPostgres {
                   lease_owner: null,
                   lease_expires_at: null,
                   wakeup_at: null,
+                  waiting_event_key: null,
                   dead_lettered_at: null,
                   dead_letter_reason: null,
                   started_at: null,

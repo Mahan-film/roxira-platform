@@ -2,6 +2,7 @@ export enum DurableWorkflowStatus {
   PENDING = 'PENDING',
   RUNNING = 'RUNNING',
   SLEEPING = 'SLEEPING',
+  WAITING_EVENT = 'WAITING_EVENT',
   COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
   DEAD_LETTER = 'DEAD_LETTER',
@@ -28,6 +29,7 @@ export interface DurableWorkflowRecord {
   leaseOwner: string | null;
   leaseExpiresAt: Date | null;
   wakeupAt: Date | null;
+  waitingEventKey: string | null;
   deadLetteredAt: Date | null;
   deadLetterReason: string | null;
   startedAt: Date | null;
@@ -50,6 +52,16 @@ export interface DurableWorkflowStepRecord {
   completedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface DurableWorkflowEventRecord {
+  id: string;
+  tenantId: string;
+  workflowId: string;
+  eventKey: string;
+  payloadJson: unknown;
+  consumedAt: Date | null;
+  createdAt: Date;
 }
 
 export interface StartWorkflowOptions {
@@ -75,12 +87,12 @@ export interface DurableStepContext {
     fn: () => Promise<T>,
     options?: StepExecutionOptions,
   ): Promise<T>;
-  /**
-   * Durable sleep persisted in PostgreSQL (`wakeup_at`). Releases the worker immediately
-   * when the target wakeup timestamp is in the future; resumes on recovery without
-   * re-executing prior completed steps.
-   */
   sleep(sleepKey: string, durationMs: number): Promise<void>;
+  /**
+   * Durable recv: suspends workflow in `WAITING_EVENT` until `emitWorkflowEvent()`
+   * delivers `eventKey` for this workflow & tenant (or `timeoutMs` expires).
+   */
+  waitForEvent<TPayload = unknown>(eventKey: string, timeoutMs?: number): Promise<TPayload>;
 }
 
 export type DurableWorkflowHandler<TInput = Record<string, unknown>, TOutput = unknown> = (
@@ -96,6 +108,23 @@ export interface DurableWorkflowResult<TOutput = unknown> {
   stepsExecuted: number;
   stepsReplayed: number;
   wakeupAt?: Date | null;
+  waitingEventKey?: string | null;
+}
+
+export interface EmitEventOptions {
+  autoResume?: boolean;
+  leaseOwner?: string;
+  leaseTtlMs?: number;
+  now?: () => Date;
+}
+
+export interface EmitEventResult<TOutput = unknown> {
+  eventId: string;
+  workflowId: string;
+  eventKey: string;
+  delivered: boolean;
+  resumed: boolean;
+  result?: DurableWorkflowResult<TOutput>;
 }
 
 export interface RecoverWorkflowsOptions {
@@ -109,6 +138,7 @@ export interface RecoverySummary {
   scanned: number;
   recovered: number;
   sleeping: number;
+  waitingEvent: number;
   deadLettered: number;
   failed: number;
   skippedUnregistered: number;
@@ -127,10 +157,16 @@ export interface ReplayDeadLetterOptions {
   now?: () => Date;
 }
 
-/** Throw inside a step/workflow to move immediately to DEAD_LETTER without further retries. */
 export class NonRetryableWorkflowError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'NonRetryableWorkflowError';
+  }
+}
+
+export class WorkflowEventTimeoutError extends Error {
+  constructor(readonly eventKey: string, message?: string) {
+    super(message ?? `Timed out waiting for durable workflow event "${eventKey}"`);
+    this.name = 'WorkflowEventTimeoutError';
   }
 }

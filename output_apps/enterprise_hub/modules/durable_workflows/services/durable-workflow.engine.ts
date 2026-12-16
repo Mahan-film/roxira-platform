@@ -7,12 +7,16 @@ import {
   DurableWorkflowRecord,
   DurableWorkflowResult,
   DurableWorkflowStatus,
+  DurableWorkflowStepRecord,
+  EmitEventOptions,
+  EmitEventResult,
   NonRetryableWorkflowError,
   RecoverWorkflowsOptions,
   RecoverySummary,
   ReplayDeadLetterOptions,
   StartWorkflowOptions,
   StepExecutionOptions,
+  WorkflowEventTimeoutError,
 } from '../durable-workflow.types';
 import { DurableWorkflowsRepository } from '../repositories/durable-workflows.repository';
 
@@ -24,6 +28,16 @@ class DurableSleepSuspend extends Error {
   constructor(readonly wakeupAt: Date) {
     super(`Workflow suspended until ${wakeupAt.toISOString()}`);
     this.name = 'DurableSleepSuspend';
+  }
+}
+
+class DurableEventSuspend extends Error {
+  constructor(
+    readonly eventKey: string,
+    readonly wakeupAt: Date | null,
+  ) {
+    super(`Workflow waiting for event "${eventKey}"`);
+    this.name = 'DurableEventSuspend';
   }
 }
 
@@ -46,6 +60,14 @@ export class DurableWorkflowEngine {
     handler: DurableWorkflowHandler<TInput, TOutput>,
   ): void {
     this.handlers.set(workflowName, handler as DurableWorkflowHandler<Record<string, unknown>, unknown>);
+  }
+
+  async getWorkflow(tenantId: string, workflowId: string): Promise<DurableWorkflowRecord | null> {
+    return this.repository.findWorkflowById(tenantId, workflowId);
+  }
+
+  async listWorkflowSteps(tenantId: string, workflowId: string): Promise<DurableWorkflowStepRecord[]> {
+    return this.repository.listSteps(tenantId, workflowId);
   }
 
   async startOrResume<TInput extends Record<string, unknown>, TOutput>(
@@ -92,11 +114,90 @@ export class DurableWorkflowEngine {
       };
     }
 
+    if (wf.status === DurableWorkflowStatus.WAITING_EVENT && wf.waitingEventKey) {
+      const arrived = await this.repository.findWorkflowEvent(tenantId, wf.id, wf.waitingEventKey);
+      const timedOut = wf.wakeupAt !== null && wf.wakeupAt <= nowFn();
+      if (!arrived && !timedOut) {
+        return {
+          workflowId: wf.id,
+          status: DurableWorkflowStatus.WAITING_EVENT,
+          output: null,
+          replayed: false,
+          stepsExecuted: 0,
+          stepsReplayed: 0,
+          wakeupAt: wf.wakeupAt,
+          waitingEventKey: wf.waitingEventKey,
+        };
+      }
+    }
+
     if (wf.status === DurableWorkflowStatus.DEAD_LETTER) {
       throw new Error(`Workflow ${wf.id} is in DEAD_LETTER; call replayDeadLetter() to re-run`);
     }
 
     return this.executeWorkflow(wf, handler, { leaseOwner, leaseTtlMs, now: nowFn });
+  }
+
+  /**
+   * Deliver an external event/webhook payload to a tenant-scoped workflow.
+   * Persists idempotently under `TenantScope` + FORCE RLS and optionally resumes
+   * the waiting workflow immediately if its handler is registered.
+   */
+  async emitWorkflowEvent<TOutput = unknown>(
+    tenantId: string,
+    workflowId: string,
+    eventKey: string,
+    payload: unknown,
+    options: EmitEventOptions = {},
+  ): Promise<EmitEventResult<TOutput>> {
+    const nowFn = options.now ?? (() => new Date());
+    const wf = await this.repository.findWorkflowById(tenantId, workflowId);
+    if (!wf) {
+      throw new Error(`Workflow ${workflowId} not found for tenant ${tenantId}`);
+    }
+
+    const evt = await this.repository.recordWorkflowEvent(
+      tenantId,
+      workflowId,
+      eventKey,
+      payload,
+      nowFn(),
+    );
+
+    const autoResume = options.autoResume ?? true;
+    const handler = this.handlers.get(wf.workflowName);
+    if (
+      autoResume &&
+      handler &&
+      wf.status === DurableWorkflowStatus.WAITING_EVENT &&
+      wf.waitingEventKey === eventKey
+    ) {
+      const result = await this.executeWorkflow<Record<string, unknown>, TOutput>(
+        wf,
+        handler as DurableWorkflowHandler<Record<string, unknown>, TOutput>,
+        {
+          leaseOwner: options.leaseOwner ?? DEFAULT_WORKER_ID,
+          leaseTtlMs: options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+          now: nowFn,
+        },
+      );
+      return {
+        eventId: evt.id,
+        workflowId,
+        eventKey,
+        delivered: true,
+        resumed: true,
+        result,
+      };
+    }
+
+    return {
+      eventId: evt.id,
+      workflowId,
+      eventKey,
+      delivered: true,
+      resumed: false,
+    };
   }
 
   async listDeadLetters(
@@ -161,6 +262,7 @@ export class DurableWorkflowEngine {
       scanned: candidates.length,
       recovered: 0,
       sleeping: 0,
+      waitingEvent: 0,
       deadLettered: 0,
       failed: 0,
       skippedUnregistered: 0,
@@ -177,6 +279,8 @@ export class DurableWorkflowEngine {
         const res = await this.executeWorkflow(wf, handler, { leaseOwner, leaseTtlMs, now: nowFn });
         if (res.status === DurableWorkflowStatus.SLEEPING) {
           summary.sleeping += 1;
+        } else if (res.status === DurableWorkflowStatus.WAITING_EVENT) {
+          summary.waitingEvent += 1;
         } else {
           summary.recovered += 1;
         }
@@ -230,6 +334,18 @@ export class DurableWorkflowEngine {
           stepsExecuted: 0,
           stepsReplayed: 0,
           wakeupAt: latest.wakeupAt,
+        };
+      }
+      if (latest?.status === DurableWorkflowStatus.WAITING_EVENT) {
+        return {
+          workflowId: latest.id,
+          status: DurableWorkflowStatus.WAITING_EVENT,
+          output: null,
+          replayed: false,
+          stepsExecuted: 0,
+          stepsReplayed: 0,
+          wakeupAt: latest.wakeupAt,
+          waitingEventKey: latest.waitingEventKey,
         };
       }
       throw new Error(`Could not claim lease for durable workflow ${workflow.id}`);
@@ -335,6 +451,84 @@ export class DurableWorkflowEngine {
         await this.repository.markWorkflowSleeping(claimed.tenantId, claimed.id, target, now);
         throw new DurableSleepSuspend(target);
       },
+      waitForEvent: async <TPayload = unknown>(
+        eventKey: string,
+        timeoutMs?: number,
+      ): Promise<TPayload> => {
+        const currentIndex = stepCounter++;
+        const recvStepKey = `event:${eventKey}`;
+        const deadlineStepKey = `event_deadline:${eventKey}`;
+        const now = runtime.now();
+
+        const cached = await this.repository.findStep(claimed.tenantId, claimed.id, recvStepKey);
+        if (cached && cached.status === DurableStepStatus.COMPLETED) {
+          stepsReplayed += 1;
+          return cached.outputJson as TPayload;
+        }
+
+        const arrived = await this.repository.findWorkflowEvent(
+          claimed.tenantId,
+          claimed.id,
+          eventKey,
+        );
+        if (arrived) {
+          await this.repository.markEventConsumed(claimed.tenantId, claimed.id, eventKey, now);
+          await this.repository.recordStepSuccess(
+            claimed.tenantId,
+            claimed.id,
+            recvStepKey,
+            currentIndex,
+            arrived.payloadJson,
+            now,
+          );
+          stepsExecuted += 1;
+          return arrived.payloadJson as TPayload;
+        }
+
+        let deadline: Date | null = null;
+        if (timeoutMs !== undefined && timeoutMs !== null) {
+          const existingDeadline = await this.repository.findStep(
+            claimed.tenantId,
+            claimed.id,
+            deadlineStepKey,
+          );
+          if (existingDeadline && existingDeadline.status === DurableStepStatus.COMPLETED) {
+            const meta = existingDeadline.outputJson as { deadlineAt?: string } | null;
+            deadline = meta?.deadlineAt ? new Date(meta.deadlineAt) : null;
+          } else {
+            deadline = new Date(now.getTime() + Math.max(0, Math.floor(timeoutMs)));
+            await this.repository.recordStepSuccess(
+              claimed.tenantId,
+              claimed.id,
+              deadlineStepKey,
+              currentIndex,
+              { deadlineAt: deadline.toISOString() },
+              now,
+            );
+          }
+          if (deadline && deadline.getTime() <= now.getTime()) {
+            const timeoutErr = new WorkflowEventTimeoutError(eventKey);
+            await this.repository.recordStepFailure(
+              claimed.tenantId,
+              claimed.id,
+              recvStepKey,
+              currentIndex,
+              timeoutErr.message,
+              now,
+            );
+            throw timeoutErr;
+          }
+        }
+
+        await this.repository.markWorkflowWaitingEvent(
+          claimed.tenantId,
+          claimed.id,
+          eventKey,
+          deadline,
+          now,
+        );
+        throw new DurableEventSuspend(eventKey, deadline);
+      },
     };
 
     try {
@@ -365,9 +559,25 @@ export class DurableWorkflowEngine {
           wakeupAt: err.wakeupAt,
         };
       }
+      if (err instanceof DurableEventSuspend) {
+        return {
+          workflowId: claimed.id,
+          status: DurableWorkflowStatus.WAITING_EVENT,
+          output: null,
+          replayed: false,
+          stepsExecuted,
+          stepsReplayed,
+          wakeupAt: err.wakeupAt,
+          waitingEventKey: err.eventKey,
+        };
+      }
       const errMsg = errorMessageOf(err);
       const exhausted = claimed.attemptCount >= claimed.maxAttempts;
-      if (err instanceof NonRetryableWorkflowError || exhausted) {
+      if (
+        err instanceof NonRetryableWorkflowError ||
+        err instanceof WorkflowEventTimeoutError ||
+        exhausted
+      ) {
         await this.repository.markWorkflowDeadLetter(
           claimed.tenantId,
           claimed.id,

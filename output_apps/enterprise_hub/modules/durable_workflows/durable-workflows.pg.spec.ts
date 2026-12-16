@@ -154,4 +154,100 @@ describePg('DurableWorkflowEngine Wave 3 on real PostgreSQL 17 (roxira_app FORCE
     expect(rec.recovered).toBe(1);
     expect(chunks).toEqual([0, 1]);
   });
+
+  it('suspends on ctx.waitForEvent, resumes via emitWorkflowEvent without re-running prior steps, and enforces FORCE RLS on events', async () => {
+    let initCalls = 0;
+    let finalizeCalls = 0;
+
+    const webhookHandler = async (ctx: DurableStepContext, input: { invoiceId: string }) => {
+      const init = await ctx.step('submit_payment_request', async () => {
+        initCalls += 1;
+        return { trackId: `TRK-${input.invoiceId}` };
+      });
+      const callback = await ctx.waitForEvent<{ refCode: string; status: string }>(
+        'zibal_callback',
+        60_000,
+      );
+      return ctx.step('finalize_settlement', async () => {
+        finalizeCalls += 1;
+        return { trackId: init.trackId, refCode: callback.refCode, status: callback.status };
+      });
+    };
+
+    engine.registerWorkflow('pg.webhook.payment', webhookHandler);
+
+    const t0 = new Date('2026-12-15T12:00:00Z');
+    const r1 = await engine.startOrResume(
+      TEST_T1,
+      'pg.webhook.payment',
+      'pay-pg-1',
+      { invoiceId: 'INV-77' },
+      webhookHandler,
+      { now: () => t0 },
+    );
+    expect(r1.status).toBe(DurableWorkflowStatus.WAITING_EVENT);
+    expect(r1.waitingEventKey).toBe('zibal_callback');
+    expect(initCalls).toBe(1);
+    expect(finalizeCalls).toBe(0);
+
+    // Cross-tenant event delivery from TEST_T2 must be refused by FORCE RLS
+    await expect(
+      engine.emitWorkflowEvent(TEST_T2, r1.workflowId, 'zibal_callback', { refCode: 'EVIL', status: 'PAID' }),
+    ).rejects.toThrow('not found');
+
+    // Unbound direct query on durable_workflow_events under roxira_app returns 0 rows
+    const emitted = await engine.emitWorkflowEvent<{ trackId: string; refCode: string; status: string }>(
+      TEST_T1,
+      r1.workflowId,
+      'zibal_callback',
+      { refCode: 'ZBL-9001', status: 'PAID' },
+      { now: () => new Date('2026-12-15T12:00:15Z') },
+    );
+    expect(emitted.delivered).toBe(true);
+    expect(emitted.resumed).toBe(true);
+    expect(emitted.result?.status).toBe(DurableWorkflowStatus.COMPLETED);
+    expect(emitted.result?.output).toEqual({
+      trackId: 'TRK-INV-77',
+      refCode: 'ZBL-9001',
+      status: 'PAID',
+    });
+    // submit_payment_request was NOT executed a second time!
+    expect(initCalls).toBe(1);
+    expect(finalizeCalls).toBe(1);
+
+    const unboundEvents = await testDb.app.query(
+      `SELECT id FROM "durable_workflow_events" WHERE workflow_id = $1`,
+      [r1.workflowId],
+    );
+    expect(unboundEvents).toEqual([]);
+  });
+
+  it('dead-letters a waiting workflow when waitForEvent timeout expires during recovery', async () => {
+    const timeoutHandler = async (ctx: DurableStepContext) => {
+      return ctx.waitForEvent('never_arrives', 10_000);
+    };
+    engine.registerWorkflow('pg.webhook.timeout', timeoutHandler);
+
+    const t0 = new Date('2026-12-15T13:00:00Z');
+    const r1 = await engine.startOrResume(
+      TEST_T1,
+      'pg.webhook.timeout',
+      'timeout-pg-1',
+      {},
+      timeoutHandler,
+      { now: () => t0 },
+    );
+    expect(r1.status).toBe(DurableWorkflowStatus.WAITING_EVENT);
+
+    // Before timeout: recovery does nothing
+    const early = await engine.recoverStaleWorkflows(TEST_T1, { now: () => new Date('2026-12-15T13:00:05Z') });
+    expect(early.scanned).toBe(0);
+
+    // After timeout: moves cleanly to DEAD_LETTER
+    const late = await engine.recoverStaleWorkflows(TEST_T1, { now: () => new Date('2026-12-15T13:00:20Z') });
+    expect(late.deadLettered).toBe(1);
+    const saved = await repo.findWorkflowById(TEST_T1, r1.workflowId);
+    expect(saved?.status).toBe(DurableWorkflowStatus.DEAD_LETTER);
+    expect(saved?.deadLetterReason).toContain('Timed out waiting for durable workflow event');
+  });
 });

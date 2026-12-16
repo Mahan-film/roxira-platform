@@ -2174,6 +2174,12 @@
     "partner_advisor": true,
     "legacy_member": true
   },
+  "GET /enterprise-hub/ops/durable-workflows/:workflowId/steps (DurableWorkflowsAdminController.getWorkflowSteps)": {
+    "policy": "platformAdmin"
+  },
+  "GET /enterprise-hub/ops/durable-workflows/dlq (DurableWorkflowsAdminController.listDeadLetters)": {
+    "policy": "platformAdmin"
+  },
   "GET /enterprise-hub/ops/error-events/ (OpsErrorsController.list)": {
     "policy": "platformAdmin"
   },
@@ -5248,6 +5254,15 @@
     "read_only": true,
     "partner_advisor": true,
     "legacy_member": true
+  },
+  "POST /enterprise-hub/ops/durable-workflows/:workflowId/cancel (DurableWorkflowsAdminController.cancelWorkflow)": {
+    "policy": "platformAdmin"
+  },
+  "POST /enterprise-hub/ops/durable-workflows/:workflowId/events (DurableWorkflowsAdminController.emitEvent)": {
+    "policy": "platformAdmin"
+  },
+  "POST /enterprise-hub/ops/durable-workflows/:workflowId/replay (DurableWorkflowsAdminController.replayDeadLetter)": {
+    "policy": "platformAdmin"
   },
   "POST /enterprise-hub/parties/ (PartiesController.create)": {
     "policy": "crm:create",

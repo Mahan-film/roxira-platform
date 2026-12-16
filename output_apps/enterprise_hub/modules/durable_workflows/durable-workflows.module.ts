@@ -1,17 +1,26 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TenantScope } from '../access/services/tenant-scope';
-import { DurableWorkflowEntity } from './entities/durable-workflow.entity';
+import { DurableWorkflowsAdminController } from './controllers/durable-workflows-admin.controller';
+import { DurableWorkflowEventEntity } from './entities/durable-workflow-event.entity';
 import { DurableWorkflowStepEntity } from './entities/durable-workflow-step.entity';
+import { DurableWorkflowEntity } from './entities/durable-workflow.entity';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
 
 /**
- * Isolated PostgreSQL-backed Durable Workflow Engine (DBOS Transact pattern, MIT).
- * Keeps zero coupling to app.module.ts until promoted via a dedicated wiring PR.
+ * PostgreSQL-backed Durable Workflow Engine (DBOS Transact pattern, MIT).
+ * Includes durable sleep, durable recv/events, multi-tenant DLQ/replay, and Admin API.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([DurableWorkflowEntity, DurableWorkflowStepEntity])],
+  imports: [
+    TypeOrmModule.forFeature([
+      DurableWorkflowEntity,
+      DurableWorkflowStepEntity,
+      DurableWorkflowEventEntity,
+    ]),
+  ],
+  controllers: [DurableWorkflowsAdminController],
   providers: [TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine],
   exports: [DurableWorkflowsRepository, DurableWorkflowEngine],
 })
