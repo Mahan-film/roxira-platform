@@ -338,9 +338,13 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
               if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on insert');
               const existing = rows.find((r) => r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey);
               if (existing) {
-                existing.step_order = order;
-                existing.status = status;
-                existing.error_message = errMsg;
+                if (existing.status !== 'COMPENSATED') {
+                  existing.step_order = order;
+                }
+                if (existing.status !== 'COMPENSATED' && existing.status !== 'COMPENSATION_FAILED') {
+                  existing.status = status;
+                  existing.error_message = errMsg;
+                }
               } else {
                 rows.push({
                   tenant_id: tid,
@@ -354,6 +358,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
               return [];
             }
             if (sql.includes('UPDATE "durable_workflow_compensations"')) {
+              expect(sql).toContain('WHERE "tenant_id" = $1');
               const [tid, wid, sKey, status, errMsg] = params as [
                 string,
                 string,
@@ -361,6 +366,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
                 Row['status'],
                 string | null,
               ];
+              if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on update');
               const target = rows.find(
                 (r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey,
               );
@@ -371,7 +377,9 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
               return [];
             }
             if (sql.includes('FROM "durable_workflow_compensations"')) {
+              expect(sql).toContain('WHERE "tenant_id" = $1');
               const [tid, wid] = params as [string, string];
+              if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on select');
               return rows
                 .filter((r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid)
                 .sort((a, b) => a.step_order - b.step_order);
@@ -432,5 +440,51 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
     expect(
       resolveEventWaitState({ eventKey: 'open-wait', priority: 'normal', onTimeout: 'fail' }, 1_000, null),
     ).toEqual({ action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: 'normal' });
+    expect(
+      resolveEventWaitState(
+        { eventKey: 'inf-wait', priority: 'high', deadlineAtMs: Number.POSITIVE_INFINITY, onTimeout: 'fail' },
+        1_000,
+        null,
+      ),
+    ).toEqual({ action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: 'high' });
+    expect(
+      resolveEventWaitState(
+        { eventKey: 'nan-wait', priority: 'low', deadlineAtMs: Number.NaN, onTimeout: 'fail' },
+        1_000,
+        null,
+      ),
+    ).toMatchObject({ action: 'timeout-fail' });
+
+    // ON CONFLICT in saveRegistered must NOT regress COMPENSATED back to REGISTERED
+    await compRepo.saveRegistered({
+      workflowId: 'wf-rls-1',
+      tenantId: T1,
+      stepKey: 'ir_send_packet',
+      order: 9,
+      status: 'REGISTERED',
+    });
+    expect((await compRepo.loadForWorkflow(T1, 'wf-rls-1'))[0].status).toBe('COMPENSATED');
+
+    // SagaCompensationEngine deduplicates repeated registrations for the same stepKey on retry
+    const retryExecuted: string[] = [];
+    const retrySaga = new SagaCompensationEngine();
+    retrySaga.register('de_peppol_send', async () => { retryExecuted.push('attempt-1'); });
+    retrySaga.register('de_peppol_send', async () => { retryExecuted.push('attempt-2'); });
+    expect(retrySaga.listRegistered()).toHaveLength(1);
+    const retryRep = await retrySaga.rollbackAll(T1, 'wf-retry-dedup', 'retry-test');
+    expect(retryRep.phaseStatus).toBe('COMPENSATED');
+    expect(retryExecuted).toEqual(['attempt-2']);
+
+    // recordCompletion checks maxDurationMs before mutating internal counters
+    const durTracker = new AgentStepBudgetTracker(T1, { maxDurationMs: 100 });
+    expect(() => durTracker.recordCompletion({ activeStepDurationMs: 150 })).toThrow(AgentStepBudgetExceededError);
+    expect(durTracker.usage().stepsExecuted).toBe(0);
+    expect(durTracker.usage().activeElapsedMs).toBe(0);
+
+    // DlqBatchReplayService rejects mismatched or empty callerTenantId
+    const { repo: dlqRepo, tenantScope: dlqScope } = buildEngine();
+    const dlqSvc = new DlqBatchReplayService(dlqRepo, dlqScope);
+    await expect(dlqSvc.replayBatch({ tenantId: T1, callerTenantId: T2 })).rejects.toThrow('Tenant mismatch');
+    await expect(dlqSvc.replayBatch({ tenantId: T1, callerTenantId: '' })).rejects.toThrow('Tenant mismatch');
   });
 });

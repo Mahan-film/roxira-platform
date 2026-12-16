@@ -4,7 +4,7 @@ export type EventTimeoutStrategy = 'fail' | 'compensate' | 'fallback';
 export type EventWaitPolicy<TFallback = unknown> = {
   eventKey: string;
   priority: EventWaitPriority;
-  /** Optional epoch ms deadline; omit for an unbounded wait with no deadline. */
+  /** Optional epoch ms deadline; omit or pass Infinity for an unbounded wait with no deadline. */
   deadlineAtMs?: number;
   onTimeout: EventTimeoutStrategy;
   fallbackValue?: TFallback;
@@ -29,6 +29,12 @@ export function compareEventPriority(a: EventWaitPriority, b: EventWaitPriority)
   return PRIORITY_WEIGHT[b] - PRIORITY_WEIGHT[a];
 }
 
+function formatDeadlineSafe(deadlineAtMs: number): string {
+  if (!Number.isFinite(deadlineAtMs)) return 'no deadline';
+  const date = new Date(deadlineAtMs);
+  return Number.isNaN(date.getTime()) ? String(deadlineAtMs) : date.toISOString();
+}
+
 export function resolveEventWaitState<TPayload, TFallback>(
   policy: EventWaitPolicy<TFallback>,
   nowMs: number,
@@ -37,7 +43,7 @@ export function resolveEventWaitState<TPayload, TFallback>(
   if (arrivedPayload !== null && arrivedPayload !== undefined) {
     return { action: 'arrived', payload: arrivedPayload };
   }
-  if (policy.deadlineAtMs === undefined) {
+  if (policy.deadlineAtMs === undefined || policy.deadlineAtMs === Number.POSITIVE_INFINITY) {
     return { action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: policy.priority };
   }
   if (!Number.isFinite(policy.deadlineAtMs)) {
@@ -50,8 +56,8 @@ export function resolveEventWaitState<TPayload, TFallback>(
   if (remaining > 0) {
     return { action: 'wait', remainingMs: remaining, priority: policy.priority };
   }
-  const deadlineIso = new Date(policy.deadlineAtMs).toISOString();
-  const reason = `Event "${policy.eventKey}" (priority=${policy.priority}) exceeded deadline ${deadlineIso}`;
+  const deadlineLabel = formatDeadlineSafe(policy.deadlineAtMs);
+  const reason = `Event "${policy.eventKey}" (priority=${policy.priority}) exceeded deadline ${deadlineLabel}`;
   if (policy.onTimeout === 'fallback') return { action: 'timeout-fallback', value: policy.fallbackValue as TFallback };
   if (policy.onTimeout === 'compensate') return { action: 'timeout-compensate', reason };
   return { action: 'timeout-fail', reason };

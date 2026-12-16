@@ -61,11 +61,11 @@ export type CompensationReport = {
 
 /**
  * Per-workflow stateful Saga compensation runner.
- * Instantiate per workflow execution (not as a NestJS singleton) and pass
- * DurableWorkflowCompensationsRepository + TenantScope for crash-safe RLS-enforced persistence.
+ * Keyed uniquely by `stepKey` (matching the DB unique constraint on tenant_id, workflow_id, step_key)
+ * so retries supersede prior registrations instead of accumulating duplicate/stale entries.
  */
 export class SagaCompensationEngine {
-  private readonly entries: RegisteredCompensation[] = [];
+  private readonly entriesByKey = new Map<string, RegisteredCompensation>();
   private readonly compensatedKeys = new Set<string>();
   private readonly fallbackHandlers = new Map<string, () => Promise<void>>();
   private readonly store?: CompensationPersistenceStore;
@@ -85,8 +85,9 @@ export class SagaCompensationEngine {
   }
 
   register(stepKey: string, compensate: () => Promise<void>, metadata?: Record<string, unknown>): void {
+    const order = this.seq++;
     this.fallbackHandlers.set(stepKey, compensate);
-    this.entries.push({ stepKey, order: this.seq++, compensate, metadata });
+    this.entriesByKey.set(stepKey, { stepKey, order, compensate, metadata });
   }
 
   async registerDurable(
@@ -98,7 +99,7 @@ export class SagaCompensationEngine {
   ): Promise<void> {
     const order = this.seq++;
     this.fallbackHandlers.set(stepKey, compensate);
-    this.entries.push({ stepKey, order, compensate, metadata });
+    this.entriesByKey.set(stepKey, { stepKey, order, compensate, metadata });
     if (this.store) {
       const store = this.store;
       await this.runScoped(tenantId, (manager) =>
@@ -107,9 +108,9 @@ export class SagaCompensationEngine {
     }
   }
 
-  /** Returns in-memory registered entries for the current process instance. */
+  /** Returns in-memory registered entries for the current process instance in registration order. */
   listRegistered(): ReadonlyArray<RegisteredCompensation> {
-    return [...this.entries];
+    return [...this.entriesByKey.values()].sort((a, b) => a.order - b.order);
   }
 
   async rollbackAll(
@@ -124,20 +125,23 @@ export class SagaCompensationEngine {
       for (const p of prior) {
         if (p.status === 'COMPENSATED') {
           this.compensatedKeys.add(p.stepKey);
-        } else if (!this.entries.some((e) => e.stepKey === p.stepKey)) {
+          continue;
+        }
+        // Re-hydrate REGISTERED or COMPENSATION_FAILED entries across restarts using latest bound handler
+        if (!this.entriesByKey.has(p.stepKey)) {
           const handler = this.fallbackHandlers.get(p.stepKey);
           if (handler) {
-            this.entries.push({ stepKey: p.stepKey, order: p.order, compensate: handler });
+            this.entriesByKey.set(p.stepKey, { stepKey: p.stepKey, order: p.order, compensate: handler });
           }
         }
       }
     }
-    if (this.entries.length === 0) {
+    if (this.entriesByKey.size === 0) {
       return { workflowId, tenantId, phaseStatus: 'NONE', triggerReason, dlqEscalated: false, records: [] };
     }
     const records: CompensationExecutionRecord[] = [];
     const failedDetails: string[] = [];
-    const reversed = [...this.entries].sort((a, b) => b.order - a.order);
+    const reversed = [...this.entriesByKey.values()].sort((a, b) => b.order - a.order);
 
     for (const item of reversed) {
       if (this.compensatedKeys.has(item.stepKey)) {

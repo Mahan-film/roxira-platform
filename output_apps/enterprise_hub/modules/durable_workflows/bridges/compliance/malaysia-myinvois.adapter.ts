@@ -52,7 +52,9 @@ export function createMalaysiaMyInvoisAdapter(
     submitBatch: (doc: MalaysiaMyInvoisDocument) => Promise<{ lhdnUuid: string; accepted: boolean }>;
     cancelWithinWindow?: (lhdnUuid: string, reason: string) => Promise<void>;
     nowMs?: () => number;
+    /** Durable TenantScope-backed store (pass DurableWorkflowCompensationsRepository in production). */
     compensationStore?: CompensationPersistenceStore;
+    /** Explicit TenantScope for RLS-enforced compensation persistence. */
     tenantScope?: TenantScope;
   },
 ): CountryComplianceAdapter<MalaysiaMyInvoisDocument, MalaysiaMyInvoisResult> {
@@ -62,65 +64,56 @@ export function createMalaysiaMyInvoisAdapter(
     submitDocument: async (tenantId: string, doc: MalaysiaMyInvoisDocument): Promise<MalaysiaMyInvoisResult> => {
       const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
       const nowFn = ops.nowMs ?? (() => Date.now());
-      let resolvedUuid = '';
-      let compensationRegistered = false;
+      let lastResolvedUuid = '';
       let res: DurableWorkflowResult<MalaysiaMyInvoisResult>;
       try {
-        res = await runDurableWorkflowWithRetry<
-        MalaysiaMyInvoisDocument,
-        MalaysiaMyInvoisResult
-      >(
-        engine,
-        tenantId,
-        'compliance.my.myinvois',
-        `my-myinvois:${doc.documentCode}:${doc.tin}`,
-        doc,
-        async (ctx, input) => {
-          const submitted = await ctx.step('my_lhdn_submit', () => ops.submitBatch(input));
-          resolvedUuid = submitted.lhdnUuid;
-          if (ops.cancelWithinWindow && resolvedUuid && !compensationRegistered) {
-            compensationRegistered = true;
-            const boundUuid = resolvedUuid;
-            await saga.registerDurable(ctx.tenantId, input.documentCode, 'my_lhdn_submit', async () => {
-              const inWindow = isWithinMyInvoisCancelWindow(
-                input.issuedAtIso,
-                nowFn(),
-                input.cancellationWindowHours ?? 72,
-              );
-              if (!inWindow) {
-                throw new Error(
-                  `MyInvois document ${input.documentCode} is outside the 72-hour cancellation window`,
-                );
-              }
-              await ops.cancelWithinWindow!(boundUuid, `void-within-72h:${input.documentCode}`);
-            });
-          }
-          const inWindow = isWithinMyInvoisCancelWindow(
-            input.issuedAtIso,
-            nowFn(),
-            input.cancellationWindowHours ?? 72,
-          );
-          return {
-            jurisdiction: 'MY',
-            tenantId: ctx.tenantId,
-            documentId: input.documentCode,
-            accepted: submitted.accepted,
-            referenceCode: submitted.lhdnUuid,
-            lhdnUuid: submitted.lhdnUuid,
-            within72hCancelWindow: inWindow,
-          };
-        },
-        { maxAttempts: 3 },
-      );
+        res = await runDurableWorkflowWithRetry<MalaysiaMyInvoisDocument, MalaysiaMyInvoisResult>(
+          engine,
+          tenantId,
+          'compliance.my.myinvois',
+          `my-myinvois:${doc.documentCode}:${doc.tin}`,
+          doc,
+          async (ctx, input) => {
+            const submitted = await ctx.step('my_lhdn_submit', () => ops.submitBatch(input));
+            const boundUuid = submitted.lhdnUuid;
+            const boundDocCode = input.documentCode;
+            const boundIssuedAt = input.issuedAtIso;
+            const boundWindowHours = input.cancellationWindowHours ?? 72;
+            lastResolvedUuid = boundUuid;
+            if (ops.cancelWithinWindow && boundUuid) {
+              // Supersedes any prior entry for 'my_lhdn_submit' cleanly on retry
+              await saga.registerDurable(ctx.tenantId, boundDocCode, 'my_lhdn_submit', async () => {
+                const inWindow = isWithinMyInvoisCancelWindow(boundIssuedAt, nowFn(), boundWindowHours);
+                if (!inWindow) {
+                  throw new Error(
+                    `MyInvois document ${boundDocCode} is outside the 72-hour cancellation window`,
+                  );
+                }
+                await ops.cancelWithinWindow!(boundUuid, `void-within-72h:${boundDocCode}`);
+              });
+            }
+            const inWindow = isWithinMyInvoisCancelWindow(boundIssuedAt, nowFn(), boundWindowHours);
+            return {
+              jurisdiction: 'MY',
+              tenantId: ctx.tenantId,
+              documentId: boundDocCode,
+              accepted: submitted.accepted,
+              referenceCode: boundUuid,
+              lhdnUuid: boundUuid,
+              within72hCancelWindow: inWindow,
+            };
+          },
+          { maxAttempts: 3 },
+        );
       } catch (err) {
-        if (ops.cancelWithinWindow && compensationRegistered) {
+        if (ops.cancelWithinWindow && saga.listRegistered().length > 0) {
           const reason = err instanceof Error ? err.message : String(err);
           await saga.rollbackAll(tenantId, doc.documentCode, `workflow-error:${reason}`);
         }
         throw err;
       }
       if (res.output) return res.output;
-      if (ops.cancelWithinWindow && compensationRegistered) {
+      if (ops.cancelWithinWindow && saga.listRegistered().length > 0) {
         await saga.rollbackAll(tenantId, doc.documentCode, 'incomplete-workflow');
       }
       return {
@@ -129,30 +122,29 @@ export function createMalaysiaMyInvoisAdapter(
         documentId: doc.documentCode,
         accepted: false,
         referenceCode: doc.documentCode,
-        lhdnUuid: resolvedUuid,
+        lhdnUuid: lastResolvedUuid,
         within72hCancelWindow: false,
       };
     },
     compensateDocument: ops.cancelWithinWindow
       ? async (tenantId: string, doc: MalaysiaMyInvoisDocument, reason: string): Promise<void> => {
           const uuid = (doc.lhdnUuid ?? '').trim();
+          const docCode = doc.documentCode;
+          const issuedAtIso = doc.issuedAtIso;
+          const windowHours = doc.cancellationWindowHours ?? 72;
           const nowFn = ops.nowMs ?? (() => Date.now());
           const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
-          await saga.registerDurable(tenantId, doc.documentCode, 'my_cancel_72h', async () => {
+          await saga.registerDurable(tenantId, docCode, 'my_cancel_72h', async () => {
             if (!uuid) {
-              throw new Error(`Missing lhdnUuid for MyInvois document ${doc.documentCode}`);
+              throw new Error(`Missing lhdnUuid for MyInvois document ${docCode}`);
             }
-            const inWindow = isWithinMyInvoisCancelWindow(
-              doc.issuedAtIso,
-              nowFn(),
-              doc.cancellationWindowHours ?? 72,
-            );
+            const inWindow = isWithinMyInvoisCancelWindow(issuedAtIso, nowFn(), windowHours);
             if (!inWindow) {
-              throw new Error(`MyInvois document ${doc.documentCode} is outside the 72-hour cancellation window`);
+              throw new Error(`MyInvois document ${docCode} is outside the 72-hour cancellation window`);
             }
             await ops.cancelWithinWindow!(uuid, reason);
           });
-          await saga.rollbackAll(tenantId, doc.documentCode, reason);
+          await saga.rollbackAll(tenantId, docCode, reason);
         }
       : undefined,
   };

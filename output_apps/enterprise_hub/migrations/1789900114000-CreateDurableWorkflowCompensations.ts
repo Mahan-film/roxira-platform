@@ -33,6 +33,15 @@ export class CreateDurableWorkflowCompensations1789900114000 implements Migratio
       USING ("tenant_id" = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
       WITH CHECK ("tenant_id" = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     `);
+    await queryRunner.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'roxira_app') THEN
+          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "durable_workflow_compensations" TO roxira_app;
+        END IF;
+      END
+      $$;
+    `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

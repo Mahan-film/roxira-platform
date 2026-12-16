@@ -72,77 +72,67 @@ export class AgentStepBudgetTracker {
     };
   }
 
-  /** Pre-step gate: callers MUST invoke before executing a step with side effects. */
-  assertBeforeStep(opts: { activeStepDurationMs?: number; externalCall?: boolean; estimatedTokens?: number } = {}): void {
-    const nextSteps = this.stepsExecuted + 1;
-    const nextActiveMs = this.activeElapsedMs + Math.max(0, opts.activeStepDurationMs ?? 0);
-    const nextCalls = this.externalCallsUsed + (opts.externalCall ? 1 : 0);
-    const nextTokens = this.tokensUsed + Math.max(0, opts.estimatedTokens ?? 0);
-    const projected: StepBudgetUsage = {
-      stepsExecuted: nextSteps,
-      activeElapsedMs: nextActiveMs,
-      externalCallsUsed: nextCalls,
-      tokensUsed: nextTokens,
-    };
-    if (nextSteps > this.limits.maxSteps) {
+  private assertProjected(projected: StepBudgetUsage): void {
+    if (projected.stepsExecuted > this.limits.maxSteps) {
       throw new AgentStepBudgetExceededError(
         'BUDGET_EXCEEDED_STEPS',
         projected,
         this.limits,
-        `tenant=${this.tenantId} steps=${nextSteps} > maxSteps=${this.limits.maxSteps}`,
+        `tenant=${this.tenantId} steps=${projected.stepsExecuted} > maxSteps=${this.limits.maxSteps}`,
       );
     }
-    if (nextActiveMs > this.limits.maxDurationMs) {
+    if (projected.activeElapsedMs > this.limits.maxDurationMs) {
       throw new AgentStepBudgetExceededError(
         'BUDGET_EXCEEDED_DURATION',
         projected,
         this.limits,
-        `tenant=${this.tenantId} activeElapsedMs=${nextActiveMs} > maxDurationMs=${this.limits.maxDurationMs}`,
+        `tenant=${this.tenantId} activeElapsedMs=${projected.activeElapsedMs} > maxDurationMs=${this.limits.maxDurationMs}`,
       );
     }
-    if (nextCalls > this.limits.maxExternalCalls) {
+    if (projected.externalCallsUsed > this.limits.maxExternalCalls) {
       throw new AgentStepBudgetExceededError(
         'BUDGET_EXCEEDED_EXTERNAL_CALLS',
         projected,
         this.limits,
-        `tenant=${this.tenantId} externalCalls=${nextCalls} > maxExternalCalls=${this.limits.maxExternalCalls}`,
+        `tenant=${this.tenantId} externalCalls=${projected.externalCallsUsed} > maxExternalCalls=${this.limits.maxExternalCalls}`,
       );
     }
-    if (nextTokens > this.limits.maxTokenBudget) {
+    if (projected.tokensUsed > this.limits.maxTokenBudget) {
       throw new AgentStepBudgetExceededError(
         'BUDGET_EXCEEDED_TOKENS',
         projected,
         this.limits,
-        `tenant=${this.tenantId} tokens=${nextTokens} > maxTokenBudget=${this.limits.maxTokenBudget}`,
+        `tenant=${this.tenantId} tokens=${projected.tokensUsed} > maxTokenBudget=${this.limits.maxTokenBudget}`,
       );
     }
   }
 
+  /** Pre-step gate: callers MUST invoke before executing a step with side effects. */
+  assertBeforeStep(opts: { activeStepDurationMs?: number; externalCall?: boolean; estimatedTokens?: number } = {}): void {
+    const projected: StepBudgetUsage = {
+      stepsExecuted: this.stepsExecuted + 1,
+      activeElapsedMs: this.activeElapsedMs + Math.max(0, opts.activeStepDurationMs ?? 0),
+      externalCallsUsed: this.externalCallsUsed + (opts.externalCall ? 1 : 0),
+      tokensUsed: this.tokensUsed + Math.max(0, opts.estimatedTokens ?? 0),
+    };
+    this.assertProjected(projected);
+  }
+
   /**
-   * Post-step accounting safety net: validates actual token usage BEFORE mutating internal counters,
-   * so throwing AgentStepBudgetExceededError never leaves counters in a corrupted over-budget state.
+   * Post-step accounting safety net: validates ALL projected limits BEFORE mutating internal counters,
+   * so throwing AgentStepBudgetExceededError never leaves counters in an over-budget state.
    */
   recordCompletion(opts: { activeStepDurationMs?: number; externalCall?: boolean; tokensUsed?: number } = {}): void {
-    const addedDuration = Math.max(0, opts.activeStepDurationMs ?? 0);
-    const addedTokens = opts.tokensUsed && opts.tokensUsed > 0 ? opts.tokensUsed : 0;
-    const projectedTokens = this.tokensUsed + addedTokens;
-    if (projectedTokens > this.limits.maxTokenBudget) {
-      const projectedUsage: StepBudgetUsage = {
-        stepsExecuted: this.stepsExecuted + 1,
-        activeElapsedMs: this.activeElapsedMs + addedDuration,
-        externalCallsUsed: this.externalCallsUsed + (opts.externalCall ? 1 : 0),
-        tokensUsed: projectedTokens,
-      };
-      throw new AgentStepBudgetExceededError(
-        'BUDGET_EXCEEDED_TOKENS',
-        projectedUsage,
-        this.limits,
-        `tenant=${this.tenantId} tokensUsed=${projectedTokens} > maxTokenBudget=${this.limits.maxTokenBudget}`,
-      );
-    }
-    this.stepsExecuted += 1;
-    this.activeElapsedMs += addedDuration;
-    if (opts.externalCall) this.externalCallsUsed += 1;
-    this.tokensUsed = projectedTokens;
+    const projected: StepBudgetUsage = {
+      stepsExecuted: this.stepsExecuted + 1,
+      activeElapsedMs: this.activeElapsedMs + Math.max(0, opts.activeStepDurationMs ?? 0),
+      externalCallsUsed: this.externalCallsUsed + (opts.externalCall ? 1 : 0),
+      tokensUsed: this.tokensUsed + (opts.tokensUsed && opts.tokensUsed > 0 ? opts.tokensUsed : 0),
+    };
+    this.assertProjected(projected);
+    this.stepsExecuted = projected.stepsExecuted;
+    this.activeElapsedMs = projected.activeElapsedMs;
+    this.externalCallsUsed = projected.externalCallsUsed;
+    this.tokensUsed = projected.tokensUsed;
   }
 }

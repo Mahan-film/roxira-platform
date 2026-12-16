@@ -43,7 +43,8 @@ export class DlqBatchReplayService {
   ) {}
 
   async replayBatch(filter: DlqBatchFilter): Promise<DlqBatchReplayReport> {
-    if (filter.callerTenantId && filter.callerTenantId !== filter.tenantId) {
+    // HTTP controllers MUST pass authenticated callerTenantId; reject empty or mismatched values.
+    if (filter.callerTenantId !== undefined && filter.callerTenantId !== filter.tenantId) {
       throw new ForbiddenException('Tenant mismatch for batch DLQ replay');
     }
     const dryRun = filter.dryRun ?? true;

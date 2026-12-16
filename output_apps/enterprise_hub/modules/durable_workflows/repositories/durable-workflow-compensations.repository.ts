@@ -29,9 +29,21 @@ export class DurableWorkflowCompensationsRepository implements CompensationPersi
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT ("tenant_id", "workflow_id", "step_key")
          DO UPDATE SET
-           "step_order" = EXCLUDED."step_order",
-           "status" = EXCLUDED."status",
-           "error_message" = EXCLUDED."error_message",
+           "step_order" = CASE
+             WHEN "durable_workflow_compensations"."status" = 'COMPENSATED'
+               THEN "durable_workflow_compensations"."step_order"
+             ELSE EXCLUDED."step_order"
+           END,
+           "status" = CASE
+             WHEN "durable_workflow_compensations"."status" IN ('COMPENSATED', 'COMPENSATION_FAILED')
+               THEN "durable_workflow_compensations"."status"
+             ELSE EXCLUDED."status"
+           END,
+           "error_message" = CASE
+             WHEN "durable_workflow_compensations"."status" IN ('COMPENSATED', 'COMPENSATION_FAILED')
+               THEN "durable_workflow_compensations"."error_message"
+             ELSE EXCLUDED."error_message"
+           END,
            "updated_at" = now()`,
         [rec.tenantId, rec.workflowId, rec.stepKey, rec.order, rec.status, rec.errorMessage ?? null],
       );
