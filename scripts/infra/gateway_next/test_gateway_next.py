@@ -106,7 +106,8 @@ def test_render_bifrost_dry_run_and_apply_zero_secret_leak(tmp_path: pathlib.Pat
     groq_keys = cfg["providers"]["groq"]["keys"]
     assert groq_keys and groq_keys[0]["models"]
     assert "openai/gpt-oss-120b" in groq_keys[0]["models"]
-    assert cfg["providers"]["groq"]["network_config"]["base_url"].startswith("https://")
+    assert "base_url" not in cfg["providers"]["groq"]["network_config"]
+    assert "custom_provider_config" not in cfg["providers"]["groq"]
     zai_keys = cfg["providers"]["zai"]["keys"]
     assert "glm-4.7-flash" in zai_keys[0]["models"]
 
@@ -307,4 +308,7 @@ def test_render_bifrost_openrouter_free_uses_key_pool_slot_and_base_url() -> Non
     or_cfg = cfg["providers"]["openrouter-free"]
     assert or_cfg["keys"][0]["name"] == or_slots[0]
     assert or_cfg["keys"][0]["value"] == f"env.{or_slots[0]}"
-    assert or_cfg["network_config"]["base_url"].startswith("https://openrouter.ai/")
+    assert or_cfg["network_config"]["base_url"] == "https://openrouter.ai/api"
+    assert not or_cfg["network_config"]["base_url"].endswith("/v1")
+    assert or_cfg["custom_provider_config"]["base_provider_type"] == "openai"
+    assert "base_url" not in cfg["providers"]["groq"]["network_config"]
