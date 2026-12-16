@@ -62,9 +62,9 @@ fn sha256_hex_bytes(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, word_bytes) in chunk.chunks_exact(4).enumerate() {
+        for (i, word_bytes) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([word_bytes[0], word_bytes[1], word_bytes[2], word_bytes[3]]);
         }
         for i in 16..64 {
@@ -189,7 +189,7 @@ pub fn verify_backup_dir(
             let ts = mtime_sec.unwrap_or(0.0);
             if newest_pg_dump
                 .as_ref()
-                .map_or(true, |(_, prev_ts, _)| ts >= *prev_ts)
+                .is_none_or(|(_, prev_ts, _)| ts >= *prev_ts)
             {
                 newest_pg_dump = Some((path.clone(), ts, meta.len()));
             }
