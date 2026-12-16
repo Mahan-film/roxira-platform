@@ -20,13 +20,13 @@ const EXPECTED_INDEXES = [
 ] as const;
 
 describe('AddMissingLeadingTenantIndexes1789900150000 (metadata & SQL contract)', () => {
-  it('disables TypeORM transaction wrapper for CONCURRENTLY index creation', () => {
+  it('uses TypeORM default transaction mode with bounded lock/statement timeouts', () => {
     const migration = new AddMissingLeadingTenantIndexes1789900150000();
-    expect(migration.transaction).toBe(false);
     expect(migration.name).toBe('AddMissingLeadingTenantIndexes1789900150000');
+    expect('transaction' in migration).toBe(false);
   });
 
-  it('emits 5 idempotent CREATE INDEX CONCURRENTLY statements in up() and DROP in down()', async () => {
+  it('emits bounded timeouts and 5 idempotent CREATE/DROP INDEX statements', async () => {
     const migration = new AddMissingLeadingTenantIndexes1789900150000();
     const upQueries: string[] = [];
     const downQueries: string[] = [];
@@ -44,12 +44,14 @@ describe('AddMissingLeadingTenantIndexes1789900150000 (metadata & SQL contract)'
     await migration.up(mockUpRunner);
     await migration.down(mockDownRunner);
 
-    expect(upQueries).toHaveLength(5);
-    expect(downQueries).toHaveLength(5);
+    expect(upQueries).toHaveLength(7);
+    expect(downQueries).toHaveLength(7);
+    expect(upQueries[0]).toContain("SET LOCAL lock_timeout = '5s'");
+    expect(upQueries[1]).toContain("SET LOCAL statement_timeout = '30s'");
 
     for (const idx of EXPECTED_INDEXES) {
-      expect(upQueries.some((q) => q.includes('CREATE INDEX CONCURRENTLY IF NOT EXISTS') && q.includes(idx))).toBe(true);
-      expect(downQueries.some((q) => q.includes('DROP INDEX CONCURRENTLY IF EXISTS') && q.includes(idx))).toBe(true);
+      expect(upQueries.some((q) => q.includes('CREATE INDEX IF NOT EXISTS') && q.includes(idx))).toBe(true);
+      expect(downQueries.some((q) => q.includes('DROP INDEX IF EXISTS') && q.includes(idx))).toBe(true);
     }
     for (const tbl of EXPECTED_TABLES) {
       expect(upQueries.some((q) => q.includes(`"${tbl}" ("tenant_id"`))).toBe(true);
