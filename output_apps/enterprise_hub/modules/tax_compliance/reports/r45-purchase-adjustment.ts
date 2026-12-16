@@ -31,6 +31,7 @@ function parseOptionalMinor(raw: string | undefined, label: string): bigint {
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
     throw new BadRequestException(`${label} باید عدد غیرمنفی معتبر باشد.`);
   }
+  // toMinor(string) delegates to parseMinor(), scaling decimal strings by MONEY_SCALE (2).
   return toMinor(trimmed);
 }
 
