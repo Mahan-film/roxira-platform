@@ -13,6 +13,7 @@ import { DurableWorkflowStatus } from '../durable-workflow.types';
 @Unique('uq_durable_workflows_tenant_name_idem', ['tenantId', 'workflowName', 'idempotencyKey'])
 @Index('idx_durable_workflows_recovery', ['tenantId', 'status', 'leaseExpiresAt'])
 @Index('idx_durable_workflows_sleep_dlq', ['tenantId', 'status', 'wakeupAt'])
+@Index('idx_durable_workflows_waiting_event', ['tenantId', 'status', 'waitingEventKey', 'wakeupAt'])
 export class DurableWorkflowEntity {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -52,6 +53,9 @@ export class DurableWorkflowEntity {
 
   @Column({ name: 'wakeup_at', type: 'timestamptz', nullable: true })
   wakeupAt!: Date | null;
+
+  @Column({ name: 'waiting_event_key', type: 'text', nullable: true })
+  waitingEventKey!: string | null;
 
   @Column({ name: 'dead_lettered_at', type: 'timestamptz', nullable: true })
   deadLetteredAt!: Date | null;

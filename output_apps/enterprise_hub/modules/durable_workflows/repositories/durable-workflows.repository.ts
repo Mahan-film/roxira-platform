@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import {
   DeadLetterListOptions,
   DurableStepStatus,
+  DurableWorkflowEventRecord,
   DurableWorkflowRecord,
   DurableWorkflowStatus,
   DurableWorkflowStepRecord,
@@ -24,6 +25,7 @@ interface RawWorkflowRow {
   lease_owner: string | null;
   lease_expires_at: Date | string | null;
   wakeup_at: Date | string | null;
+  waiting_event_key: string | null;
   dead_lettered_at: Date | string | null;
   dead_letter_reason: string | null;
   started_at: Date | string | null;
@@ -48,17 +50,28 @@ interface RawStepRow {
   updated_at: Date | string;
 }
 
+interface RawEventRow {
+  id: string;
+  tenant_id: string;
+  workflow_id: string;
+  event_key: string;
+  payload_json: unknown;
+  consumed_at: Date | string | null;
+  created_at: Date | string;
+}
+
 const WF_COLUMNS = `id, tenant_id, workflow_name, idempotency_key, status, input_json,
   output_json, error_message, attempt_count, max_attempts,
-  lease_owner, lease_expires_at, wakeup_at, dead_lettered_at, dead_letter_reason,
+  lease_owner, lease_expires_at, wakeup_at, waiting_event_key, dead_lettered_at, dead_letter_reason,
   started_at, completed_at, created_at, updated_at`;
 
 const STEP_COLUMNS = `id, tenant_id, workflow_id, step_key, step_index, status,
   output_json, error_message, attempt_count, started_at, completed_at, created_at, updated_at`;
 
+const EVENT_COLUMNS = `id, tenant_id, workflow_id, event_key, payload_json, consumed_at, created_at`;
+
 function extractRows<T>(result: unknown): T[] {
   if (!Array.isArray(result)) return [];
-  // TypeORM PostgresQueryRunner returns [rows, affectedCount] for UPDATE ... RETURNING
   if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
     return result[0] as T[];
   }
@@ -85,6 +98,7 @@ function mapWorkflow(row: RawWorkflowRow): DurableWorkflowRecord {
     leaseOwner: row.lease_owner ?? null,
     leaseExpiresAt: toDate(row.lease_expires_at),
     wakeupAt: toDate(row.wakeup_at),
+    waitingEventKey: row.waiting_event_key ?? null,
     deadLetteredAt: toDate(row.dead_lettered_at),
     deadLetterReason: row.dead_letter_reason ?? null,
     startedAt: toDate(row.started_at),
@@ -112,6 +126,34 @@ function mapStep(row: RawStepRow): DurableWorkflowStepRecord {
   };
 }
 
+function mapEvent(row: RawEventRow): DurableWorkflowEventRecord {
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    workflowId: row.workflow_id,
+    eventKey: row.event_key,
+    payloadJson: row.payload_json ?? null,
+    consumedAt: toDate(row.consumed_at),
+    createdAt: toDate(row.created_at) ?? new Date(0),
+  };
+}
+
+export function safeJsonStringify(value: unknown): string {
+  return JSON.stringify(value, (_key: string, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
+}
+
+function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeJson);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      out[k] = canonicalizeJson((value as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
 @Injectable()
 export class DurableWorkflowsRepository {
   constructor(private readonly tenantScope: TenantScope) {}
@@ -134,12 +176,12 @@ export class DurableWorkflowsRepository {
         `INSERT INTO durable_workflows (
            id, tenant_id, workflow_name, idempotency_key, status, input_json,
            output_json, error_message, attempt_count, max_attempts,
-           lease_owner, lease_expires_at, wakeup_at, dead_lettered_at, dead_letter_reason,
+           lease_owner, lease_expires_at, wakeup_at, waiting_event_key, dead_lettered_at, dead_letter_reason,
            started_at, completed_at, created_at, updated_at
          ) VALUES (
            $1, $2, $3, $4, 'PENDING', $5::jsonb,
            NULL, NULL, 0, $6,
-           NULL, NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL, NULL, NULL,
            NULL, NULL, $7, $7
          )
          ON CONFLICT (tenant_id, workflow_name, idempotency_key) DO NOTHING`,
@@ -148,7 +190,7 @@ export class DurableWorkflowsRepository {
           tenantId,
           params.workflowName,
           params.idempotencyKey,
-          JSON.stringify(params.inputJson ?? {}),
+          safeJsonStringify(params.inputJson ?? {}),
           params.maxAttempts,
           params.now.toISOString(),
         ],
@@ -206,10 +248,11 @@ export class DurableWorkflowsRepository {
         await m.query(
           `UPDATE durable_workflows
            SET status = 'RUNNING',
-               attempt_count = CASE WHEN status = 'SLEEPING' THEN attempt_count ELSE attempt_count + 1 END,
+               attempt_count = CASE WHEN status IN ('SLEEPING', 'WAITING_EVENT') THEN attempt_count ELSE attempt_count + 1 END,
                lease_owner = $3,
                lease_expires_at = $4,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                started_at = COALESCE(started_at, $5),
                updated_at = $5
            WHERE tenant_id = $1
@@ -219,6 +262,15 @@ export class DurableWorkflowsRepository {
                  AND (lease_expires_at IS NULL OR lease_expires_at <= $5 OR lease_owner = $3)
                  AND attempt_count < max_attempts)
                OR (status = 'SLEEPING' AND (wakeup_at IS NULL OR wakeup_at <= $5))
+               OR (status = 'WAITING_EVENT' AND (
+                 (wakeup_at IS NOT NULL AND wakeup_at <= $5)
+                 OR EXISTS (
+                   SELECT 1 FROM durable_workflow_events e
+                   WHERE e.tenant_id = durable_workflows.tenant_id
+                     AND e.workflow_id = durable_workflows.id
+                     AND e.event_key = durable_workflows.waiting_event_key
+                 )
+               ))
              )
            RETURNING ${WF_COLUMNS}`,
           [tenantId, workflowId, leaseOwner, leaseExpiresAt.toISOString(), now.toISOString()],
@@ -242,6 +294,7 @@ export class DurableWorkflowsRepository {
           `UPDATE durable_workflows
            SET status = 'SLEEPING',
                wakeup_at = $3,
+               waiting_event_key = NULL,
                lease_owner = NULL,
                lease_expires_at = NULL,
                updated_at = $4
@@ -252,6 +305,37 @@ export class DurableWorkflowsRepository {
       );
       if (!rows.length) {
         throw new Error(`Workflow not found while marking sleeping: ${workflowId}`);
+      }
+      return mapWorkflow(rows[0]);
+    });
+  }
+
+  async markWorkflowWaitingEvent(
+    tenantId: string,
+    workflowId: string,
+    eventKey: string,
+    wakeupAt: Date | null,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `UPDATE durable_workflows
+           SET status = 'WAITING_EVENT',
+               waiting_event_key = $3,
+               wakeup_at = $4,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               updated_at = $5
+           WHERE tenant_id = $1 AND id = $2
+           RETURNING ${WF_COLUMNS}`,
+          [tenantId, workflowId, eventKey, wakeupAt ? wakeupAt.toISOString() : null, now.toISOString()],
+        ),
+      );
+      if (!rows.length) {
+        throw new Error(`Workflow not found while marking waiting_event: ${workflowId}`);
       }
       return mapWorkflow(rows[0]);
     });
@@ -275,11 +359,12 @@ export class DurableWorkflowsRepository {
                lease_owner = NULL,
                lease_expires_at = NULL,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                completed_at = $4,
                updated_at = $4
            WHERE tenant_id = $1 AND id = $2
            RETURNING ${WF_COLUMNS}`,
-          [tenantId, workflowId, JSON.stringify(outputJson ?? null), now.toISOString()],
+          [tenantId, workflowId, safeJsonStringify(outputJson ?? null), now.toISOString()],
         ),
       );
       if (!rows.length) {
@@ -306,6 +391,7 @@ export class DurableWorkflowsRepository {
                lease_owner = NULL,
                lease_expires_at = NULL,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                updated_at = $4
            WHERE tenant_id = $1 AND id = $2
            RETURNING ${WF_COLUMNS}`,
@@ -335,6 +421,7 @@ export class DurableWorkflowsRepository {
                lease_owner = NULL,
                lease_expires_at = NULL,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                updated_at = $4
            WHERE tenant_id = $1 AND id = $2
            RETURNING ${WF_COLUMNS}`,
@@ -365,6 +452,7 @@ export class DurableWorkflowsRepository {
                lease_owner = NULL,
                lease_expires_at = NULL,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                updated_at = $4
            WHERE tenant_id = $1 AND id = $2 AND status = 'DEAD_LETTER'
            RETURNING ${WF_COLUMNS}`,
@@ -428,6 +516,7 @@ export class DurableWorkflowsRepository {
                lease_owner = NULL,
                lease_expires_at = NULL,
                wakeup_at = NULL,
+               waiting_event_key = NULL,
                updated_at = $4
            WHERE tenant_id = $1 AND id = $2 AND status NOT IN ('COMPLETED', 'CANCELLED')
            RETURNING ${WF_COLUMNS}`,
@@ -455,6 +544,15 @@ export class DurableWorkflowsRepository {
                (status IN ('PENDING', 'FAILED') AND attempt_count < max_attempts)
                OR (status = 'RUNNING' AND attempt_count < max_attempts AND lease_expires_at IS NOT NULL AND lease_expires_at <= $2)
                OR (status = 'SLEEPING' AND (wakeup_at IS NULL OR wakeup_at <= $2))
+               OR (status = 'WAITING_EVENT' AND (
+                 (wakeup_at IS NOT NULL AND wakeup_at <= $2)
+                 OR EXISTS (
+                   SELECT 1 FROM durable_workflow_events e
+                   WHERE e.tenant_id = durable_workflows.tenant_id
+                     AND e.workflow_id = durable_workflows.id
+                     AND e.event_key = durable_workflows.waiting_event_key
+                 )
+               ))
              )
            ORDER BY COALESCE(wakeup_at, created_at) ASC
            LIMIT $3`,
@@ -462,6 +560,96 @@ export class DurableWorkflowsRepository {
         ),
       );
       return rows.map(mapWorkflow);
+    });
+  }
+
+  async recordWorkflowEvent(
+    tenantId: string,
+    workflowId: string,
+    eventKey: string,
+    payloadJson: unknown,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowEventRecord> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      const id = randomUUID();
+      const serialized = safeJsonStringify(payloadJson ?? {});
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const inserted = extractRows<RawEventRow>(
+        await m.query(
+          `INSERT INTO durable_workflow_events (
+             id, tenant_id, workflow_id, event_key, payload_json, consumed_at, created_at
+           ) VALUES (
+             $1, $2, $3, $4, $5::jsonb, NULL, $6
+           )
+           ON CONFLICT (tenant_id, workflow_id, event_key) DO NOTHING
+           RETURNING ${EVENT_COLUMNS}`,
+          [id, tenantId, workflowId, eventKey, serialized, now.toISOString()],
+        ),
+      );
+      if (inserted.length > 0) return mapEvent(inserted[0]);
+
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawEventRow>(
+        await m.query(
+          `SELECT ${EVENT_COLUMNS}
+           FROM durable_workflow_events
+           WHERE tenant_id = $1 AND workflow_id = $2 AND event_key = $3
+           LIMIT 1`,
+          [tenantId, workflowId, eventKey],
+        ),
+      );
+      if (!rows.length) {
+        throw new Error(`Failed to persist durable event "${eventKey}" for workflow ${workflowId}`);
+      }
+      const existing = mapEvent(rows[0]);
+      const incomingCanonical = safeJsonStringify(canonicalizeJson(JSON.parse(serialized)));
+      const existingCanonical = safeJsonStringify(canonicalizeJson(existing.payloadJson ?? {}));
+      if (incomingCanonical !== existingCanonical) {
+        throw new ConflictException(
+          `Idempotency conflict for durable event "${eventKey}" on workflow ${workflowId}: duplicate eventKey with different payload`,
+        );
+      }
+      return existing;
+    });
+  }
+
+  async findWorkflowEvent(
+    tenantId: string,
+    workflowId: string,
+    eventKey: string,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowEventRecord | null> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawEventRow>(
+        await m.query(
+          `SELECT ${EVENT_COLUMNS}
+           FROM durable_workflow_events
+           WHERE tenant_id = $1 AND workflow_id = $2 AND event_key = $3
+           LIMIT 1`,
+          [tenantId, workflowId, eventKey],
+        ),
+      );
+      return rows.length ? mapEvent(rows[0]) : null;
+    });
+  }
+
+  async markEventConsumed(
+    tenantId: string,
+    workflowId: string,
+    eventKey: string,
+    now: Date,
+    manager?: EntityManager,
+  ): Promise<void> {
+    await this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      await m.query(
+        `UPDATE durable_workflow_events
+         SET consumed_at = COALESCE(consumed_at, $4)
+         WHERE tenant_id = $1 AND workflow_id = $2 AND event_key = $3`,
+        [tenantId, workflowId, eventKey, now.toISOString()],
+      );
     });
   }
 
@@ -547,7 +735,7 @@ export class DurableWorkflowsRepository {
                completed_at = $7,
                updated_at = $7
            RETURNING ${STEP_COLUMNS}`,
-          [id, tenantId, workflowId, stepKey, stepIndex, JSON.stringify(outputJson ?? null), now.toISOString()],
+          [id, tenantId, workflowId, stepKey, stepIndex, safeJsonStringify(outputJson ?? null), now.toISOString()],
         ),
       );
       return mapStep(rows[0]);
