@@ -1,3 +1,4 @@
+import { SagaCompensationEngine } from './compensation.engine';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TenantScope } from '../access/services/tenant-scope';
@@ -22,7 +23,8 @@ import { DurableWorkflowSchedulerService } from './services/durable-workflow-sch
     ]),
   ],
   controllers: [DurableWorkflowsAdminController],
-  providers: [TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
+  providers: [
+    SagaCompensationEngine,TenantScope, DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
   exports: [DurableWorkflowsRepository, DurableWorkflowEngine, DurableWorkflowSchedulerService],
 })
 export class DurableWorkflowsModule {}

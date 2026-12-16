@@ -1,0 +1,302 @@
+import 'reflect-metadata';
+import { DataSource, EntityManager } from 'typeorm';
+import { TenantScope } from '../access/services/tenant-scope';
+import {
+  createGermanyEn16931Adapter,
+  createIranMoadianAdapter,
+  createMalaysiaMyInvoisAdapter,
+  isWithinMyInvoisCancelWindow,
+} from './bridges/compliance';
+import { PersistedCompensationRecord, SagaCompensationEngine } from './compensation.engine';
+import { DlqBatchReplayService } from './dlq-replay.service';
+import { DurableWorkflowStatus } from './durable-workflow.types';
+import { resolveEventWaitState } from './event-waiter.policy';
+import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
+import { DurableWorkflowEngine } from './services/durable-workflow.engine';
+import { AgentStepBudgetExceededError, AgentStepBudgetTracker } from './step-budget.policy';
+
+const T1 = '11111111-1111-4111-8111-111111111111';
+
+function buildEngine() {
+  const wfs: Array<Record<string, unknown>> = [];
+  const steps: Array<Record<string, unknown>> = [];
+  const ds = {
+    transaction: async <T>(cb: (m: EntityManager) => Promise<T>): Promise<T> => {
+      const m = {
+        queryRunner: { data: {} },
+        query: async (sql: string, params: unknown[] = []): Promise<unknown[]> => {
+          const q = sql.replace(/\s+/g, ' ').trim();
+          if (q.startsWith("SELECT set_config('app.tenant_id'")) return [{ set_config: params[0] }];
+          if (q.startsWith('INSERT INTO durable_workflows')) {
+            const [id, tid, wfName, idemKey, inp, maxAtt, nowIso] = params as [
+              string, string, string, string, string, number, string,
+            ];
+            if (!wfs.find((w) => w.tenant_id === tid && w.workflow_name === wfName && w.idempotency_key === idemKey)) {
+              wfs.push({
+                id, tenant_id: tid, workflow_name: wfName, idempotency_key: idemKey,
+                status: 'PENDING', input_json: JSON.parse(inp), output_json: null, error_message: null,
+                attempt_count: 0, max_attempts: maxAtt, lease_owner: null, lease_expires_at: null,
+                wakeup_at: null, waiting_event_key: null, dead_lettered_at: null, dead_letter_reason: null,
+                started_at: null, completed_at: null, created_at: nowIso, updated_at: nowIso,
+              });
+            }
+            return [];
+          }
+          if (q.startsWith('SELECT') && q.includes('FROM durable_workflows') && q.includes('idempotency_key = $3')) {
+            const [tid, wfName, idemKey] = params as [string, string, string];
+            return wfs.filter((w) => w.tenant_id === tid && w.workflow_name === wfName && w.idempotency_key === idemKey).slice(0, 1).map((w) => ({ ...w }));
+          }
+          if (q.startsWith('SELECT') && q.includes('FROM durable_workflows') && q.includes('AND id = $2')) {
+            const [tid, id] = params as [string, string];
+            return wfs.filter((w) => w.tenant_id === tid && w.id === id).slice(0, 1).map((w) => ({ ...w }));
+          }
+          if (q.startsWith('SELECT') && q.includes("status = 'DEAD_LETTER'")) {
+            const [tid] = params as [string];
+            return wfs.filter((w) => w.tenant_id === tid && w.status === 'DEAD_LETTER').map((w) => ({ ...w }));
+          }
+          if (q.startsWith("UPDATE durable_workflows SET status = 'RUNNING'")) {
+            const [tid, id, owner, expIso, nowIso] = params as [string, string, string, string, string];
+            const row = wfs.find((w) => w.tenant_id === tid && w.id === id && Number(w.attempt_count) < Number(w.max_attempts));
+            if (!row) return [];
+            row.status = 'RUNNING';
+            row.attempt_count = Number(row.attempt_count) + 1;
+            row.lease_owner = owner;
+            row.lease_expires_at = expIso;
+            row.started_at = row.started_at ?? nowIso;
+            row.updated_at = nowIso;
+            return [{ ...row }];
+          }
+          if (q.startsWith("UPDATE durable_workflows SET status = 'COMPLETED'")) {
+            const [tid, id, outStr, nowIso] = params as [string, string, string, string];
+            const row = wfs.find((w) => w.tenant_id === tid && w.id === id);
+            if (!row) return [];
+            row.status = 'COMPLETED';
+            row.output_json = JSON.parse(outStr);
+            row.completed_at = nowIso;
+            row.updated_at = nowIso;
+            return [{ ...row }];
+          }
+          if (q.startsWith("UPDATE durable_workflows SET status = 'DEAD_LETTER'")) {
+            const [tid, id, reason, nowIso] = params as [string, string, string, string];
+            const row = wfs.find((w) => w.tenant_id === tid && w.id === id);
+            if (!row) return [];
+            row.status = 'DEAD_LETTER';
+            row.error_message = reason;
+            row.dead_letter_reason = reason;
+            row.dead_lettered_at = nowIso;
+            row.updated_at = nowIso;
+            return [{ ...row }];
+          }
+          if (q.startsWith("UPDATE durable_workflows SET status = 'PENDING'")) {
+            const [tid, id, addAtt, nowIso] = params as [string, string, number, string];
+            const row = wfs.find((w) => w.tenant_id === tid && w.id === id && w.status === 'DEAD_LETTER');
+            if (!row) return [];
+            row.status = 'PENDING';
+            row.max_attempts = Math.max(Number(row.max_attempts), Number(row.attempt_count)) + addAtt;
+            row.dead_lettered_at = null;
+            row.dead_letter_reason = null;
+            row.error_message = null;
+            row.updated_at = nowIso;
+            return [{ ...row }];
+          }
+          if (q.startsWith('SELECT') && q.includes('FROM durable_workflow_steps') && q.includes('step_key = $3')) {
+            const [tid, wfId, sKey] = params as [string, string, string];
+            return steps.filter((s) => s.tenant_id === tid && s.workflow_id === wfId && s.step_key === sKey).slice(0, 1).map((s) => ({ ...s }));
+          }
+          if (q.startsWith('INSERT INTO durable_workflow_steps') && q.includes("'RUNNING'")) {
+            const [id, tid, wfId, sKey, sIdx, nowIso] = params as [string, string, string, string, number, string];
+            let row = steps.find((s) => s.tenant_id === tid && s.workflow_id === wfId && s.step_key === sKey);
+            if (row) {
+              row.status = 'RUNNING';
+              row.attempt_count = Number(row.attempt_count) + 1;
+              row.error_message = null;
+              row.updated_at = nowIso;
+            } else {
+              row = {
+                id, tenant_id: tid, workflow_id: wfId, step_key: sKey, step_index: sIdx,
+                status: 'RUNNING', output_json: null, error_message: null, attempt_count: 1,
+                started_at: nowIso, completed_at: null, created_at: nowIso, updated_at: nowIso,
+              };
+              steps.push(row);
+            }
+            return [{ ...row }];
+          }
+          if (q.startsWith('INSERT INTO durable_workflow_steps') && q.includes("'COMPLETED'")) {
+            const [id, tid, wfId, sKey, sIdx, outStr, nowIso] = params as [string, string, string, string, number, string, string];
+            let row = steps.find((s) => s.tenant_id === tid && s.workflow_id === wfId && s.step_key === sKey);
+            if (row) {
+              row.status = 'COMPLETED';
+              row.output_json = JSON.parse(outStr);
+              row.error_message = null;
+              row.completed_at = nowIso;
+              row.updated_at = nowIso;
+            } else {
+              row = {
+                id, tenant_id: tid, workflow_id: wfId, step_key: sKey, step_index: sIdx,
+                status: 'COMPLETED', output_json: JSON.parse(outStr), error_message: null, attempt_count: 1,
+                started_at: nowIso, completed_at: nowIso, created_at: nowIso, updated_at: nowIso,
+              };
+              steps.push(row);
+            }
+            return [{ ...row }];
+          }
+          if (q.startsWith('INSERT INTO durable_workflow_steps') && q.includes("'FAILED'")) {
+            const [id, tid, wfId, sKey, sIdx, errMsg, nowIso] = params as [string, string, string, string, number, string, string];
+            let row = steps.find((s) => s.tenant_id === tid && s.workflow_id === wfId && s.step_key === sKey);
+            if (row) {
+              row.status = 'FAILED';
+              row.error_message = errMsg;
+              row.updated_at = nowIso;
+            } else {
+              row = {
+                id, tenant_id: tid, workflow_id: wfId, step_key: sKey, step_index: sIdx,
+                status: 'FAILED', output_json: null, error_message: errMsg, attempt_count: 1,
+                started_at: nowIso, completed_at: null, created_at: nowIso, updated_at: nowIso,
+              };
+              steps.push(row);
+            }
+            return [{ ...row }];
+          }
+          throw new Error(`Unhandled SQL in wave7 spec: ${q}`);
+        },
+      } as unknown as EntityManager;
+      return cb(m);
+    },
+  };
+  const repo = new DurableWorkflowsRepository(new TenantScope(ds as unknown as DataSource));
+  const engine = new DurableWorkflowEngine(repo);
+  return { engine, repo };
+}
+
+describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/MY Bridges', () => {
+  it('executes Saga rollback in reverse order, persists compensation state, and escalates to DLQ when compensation fails', async () => {
+    const order: string[] = [];
+    const persisted: PersistedCompensationRecord[] = [];
+    const saga = new SagaCompensationEngine({
+      saveRegistered: async (r) => { persisted.push({ ...r }); },
+      markStatus: async (_tid, _wfId, sKey, status, err) => {
+        const found = persisted.find((x) => x.stepKey === sKey);
+        if (found) { found.status = status; found.errorMessage = err; }
+      },
+      loadForWorkflow: async () => persisted,
+    });
+    await saga.registerDurable(T1, 'wf-1', 'step1', async () => { order.push('comp1'); });
+    await saga.registerDurable(T1, 'wf-1', 'step2', async () => { order.push('comp2'); });
+
+    const repOk = await saga.rollbackAll(T1, 'wf-1', 'downstream error');
+    expect(repOk.phaseStatus).toBe('COMPENSATED');
+    expect(repOk.tenantId).toBe(T1);
+    expect(order).toEqual(['comp2', 'comp1']);
+    expect(persisted.every((r) => r.status === 'COMPENSATED')).toBe(true);
+
+    const sagaFail = new SagaCompensationEngine();
+    sagaFail.register('step1', async () => { throw new Error('rollback boom'); });
+    let dlqReason = '';
+    const repFail = await sagaFail.rollbackAll(T1, 'wf-2', 'fatal error', async (r) => {
+      dlqReason = r;
+    });
+    expect(repFail.phaseStatus).toBe('COMPENSATION_FAILED');
+    expect(repFail.dlqEscalated).toBe(true);
+    expect(dlqReason).toContain('DEAD_LETTER');
+    expect(dlqReason).toContain('step1: rollback boom');
+  });
+
+  it('enforces active step budgets and event deadline policies', () => {
+    const tracker = new AgentStepBudgetTracker(T1, { maxSteps: 2, maxTokenBudget: 100 });
+    tracker.assertBeforeStep({ activeStepDurationMs: 50, estimatedTokens: 50 });
+    tracker.recordCompletion({ activeStepDurationMs: 50, tokensUsed: 50 });
+    expect(() => tracker.assertBeforeStep({ activeStepDurationMs: 50, estimatedTokens: 60 })).toThrow(AgentStepBudgetExceededError);
+
+    const dec = resolveEventWaitState(
+      { eventKey: 'ack', priority: 'high', deadlineAtMs: 5_000, onTimeout: 'fallback', fallbackValue: { ok: false } },
+      6_000,
+      null,
+    );
+    expect(dec).toEqual({ action: 'timeout-fallback', value: { ok: false } });
+  });
+
+  it('supports dryRun: true default and filtered replay in DlqBatchReplayService', async () => {
+    const { engine, repo } = buildEngine();
+    engine.registerWorkflow('compliance.ir.moadian', async () => {
+      throw new Error('ERR_CERT_EXPIRED');
+    });
+    await expect(
+      engine.startOrResume(T1, 'compliance.ir.moadian', 'dlq-item-1', {}, async () => {
+        throw new Error('ERR_CERT_EXPIRED');
+      }, { maxAttempts: 1 }),
+    ).rejects.toThrow('ERR_CERT_EXPIRED');
+
+    const svc = new DlqBatchReplayService(repo);
+    const preview = await svc.replayBatch({ tenantId: T1, errorCode: 'ERR_CERT_EXPIRED' });
+    expect(preview.dryRun).toBe(true);
+    expect(preview.matchedCount).toBe(1);
+    expect(preview.requeuedCount).toBe(0);
+    expect(preview.diffs[0].beforeStatus).toBe(DurableWorkflowStatus.DEAD_LETTER);
+    expect(preview.diffs[0].afterStatus).toBe(DurableWorkflowStatus.PENDING);
+
+    const applied = await svc.replayBatch({ tenantId: T1, errorCode: 'ERR_CERT_EXPIRED', dryRun: false });
+    expect(applied.dryRun).toBe(false);
+    expect(applied.requeuedCount).toBe(1);
+  });
+
+  it('runs IR Moadian, DE EN16931, and MY MyInvois (72h window) compliance adapters and compensates with real IDs', async () => {
+    const { engine } = buildEngine();
+    const ir = createIranMoadianAdapter(engine, {
+      sendPacket: async () => ({ fiscalReference: 'IR-REF-1' }),
+      pollReceipt: async () => 'accepted',
+    });
+    const rIr = await ir.submitDocument(T1, {
+      invoiceId: 'INV-IR-1',
+      taxId22: '1234567890123456789012',
+      pattern: 1,
+      grossDecimal: '100000',
+    });
+    expect(rIr.accepted).toBe(true);
+
+    const cancelledPeppol: string[] = [];
+    const de = createGermanyEn16931Adapter(engine, {
+      signCloudTse: async () => ({ tseSignatureCounter: 'TSE-42' }),
+      transmitPeppol: async () => ({ peppolTransmissionId: 'PEPPOL-99' }),
+      cancelPeppolTransmission: async (txId) => { cancelledPeppol.push(txId); },
+    });
+    const rDe = await de.submitDocument(T1, {
+      invoiceNumber: 'DE-2026-88',
+      leitwegId: '991-12345-67',
+      format: 'XRechnung',
+      grossEurDecimal: '250.00',
+    });
+    expect(rDe.accepted).toBe(true);
+    await de.compensateDocument!(T1, {
+      invoiceNumber: 'DE-2026-88',
+      leitwegId: '991-12345-67',
+      format: 'XRechnung',
+      grossEurDecimal: '250.00',
+      peppolTransmissionId: rDe.peppolTransmissionId,
+    }, 'cancel-de');
+    expect(cancelledPeppol).toEqual(['PEPPOL-99']);
+
+    const tIssued = Date.parse('2026-12-10T10:00:00Z');
+    expect(isWithinMyInvoisCancelWindow('2026-12-10T10:00:00Z', tIssued + 48 * 3_600_000, 72)).toBe(true);
+    expect(isWithinMyInvoisCancelWindow('2026-12-10T10:00:00Z', tIssued + 73 * 3_600_000, 72)).toBe(false);
+
+    const cancelledMy: string[] = [];
+    const my = createMalaysiaMyInvoisAdapter(engine, {
+      submitBatch: async () => ({ lhdnUuid: 'MY-UUID-7', accepted: true }),
+      cancelWithinWindow: async (uuid) => { cancelledMy.push(uuid); },
+      nowMs: () => tIssued + 10 * 3_600_000,
+    });
+    const rMy = await my.submitDocument(T1, {
+      documentCode: 'MY-INV-7',
+      tin: 'C1234567890',
+      issuedAtIso: '2026-12-10T10:00:00Z',
+    });
+    expect(rMy.within72hCancelWindow).toBe(true);
+    await my.compensateDocument!(T1, {
+      documentCode: 'MY-INV-7',
+      tin: 'C1234567890',
+      issuedAtIso: '2026-12-10T10:00:00Z',
+      lhdnUuid: rMy.lhdnUuid,
+    }, 'void-my');
+    expect(cancelledMy).toEqual(['MY-UUID-7']);
+  });
+});
