@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -495,12 +495,7 @@ fn write_http_response(stream: &mut TcpStream, status: u16, json_body: &str) {
         _ => "Internal Server Error",
     };
     let resp = format!(
-        "HTTP/1.1 {status} {reason}
-Content-Type: application/json
-Content-Length: {}
-Connection: close
-
-{json_body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
         json_body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -530,10 +525,12 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
                 if trimmed.is_empty() {
                     break;
                 }
-                if let Some((k, v)) = trimmed.split_once(':') {
-                    if k.trim().eq_ignore_ascii_case("content-length") {
-                        content_length = v.trim().parse::<usize>().unwrap_or(0);
-                    }
+                if let Some(len) = trimmed
+                    .split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                {
+                    content_length = len;
                 }
             }
         }
@@ -544,8 +541,10 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
     if capped_len > 0 && reader.read_exact(&mut body_buf).is_ok() {
         body_str = String::from_utf8_lossy(&body_buf).into_owned();
     }
+    drop(reader);
     let (status, payload) = dispatch_http_request(backend, method, path, &body_str);
     write_http_response(&mut stream, status, &payload);
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 pub fn serve_loopback(
@@ -558,25 +557,15 @@ pub fn serve_loopback(
     let local_addr = listener
         .local_addr()
         .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
-    if max_requests.is_none() {
-        for incoming in listener.incoming() {
-            if let Ok(stream) = incoming {
-                let b = Arc::clone(&backend);
-                std::thread::spawn(move || handle_client(stream, b.as_ref()));
-            }
+    if let Some(limit) = max_requests {
+        for stream in listener.incoming().flatten().take(limit) {
+            handle_client(stream, backend.as_ref());
         }
         return Ok(local_addr);
     }
-    let limit = max_requests.unwrap_or(0);
-    let mut served = 0usize;
-    for incoming in listener.incoming() {
-        if served >= limit {
-            break;
-        }
-        if let Ok(stream) = incoming {
-            handle_client(stream, backend.as_ref());
-            served += 1;
-        }
+    for stream in listener.incoming().flatten() {
+        let b = Arc::clone(&backend);
+        std::thread::spawn(move || handle_client(stream, b.as_ref()));
     }
     Ok(local_addr)
 }
@@ -592,15 +581,8 @@ pub fn serve_loopback_with_bound_addr(
         .local_addr()
         .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
     let handle = std::thread::spawn(move || {
-        let mut served = 0usize;
-        for incoming in listener.incoming() {
-            if served >= max_requests {
-                break;
-            }
-            if let Ok(stream) = incoming {
-                handle_client(stream, backend.as_ref());
-                served += 1;
-            }
+        for stream in listener.incoming().flatten().take(max_requests) {
+            handle_client(stream, backend.as_ref());
         }
         Ok(())
     });
@@ -702,16 +684,14 @@ mod golden_tests {
         let (addr, handle) = serve_loopback_with_bound_addr("127.0.0.1:0", backend, 4).unwrap();
         let send_req = |method: &str, path: &str, body: &str| -> (u16, String) {
             let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let wire = format!(
-                "{method} {path} HTTP/1.1
-Host: 127.0.0.1
-Content-Length: {}
-Connection: close
-
-{body}",
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             s.write_all(wire.as_bytes()).unwrap();
+            s.flush().unwrap();
+            let _ = s.shutdown(Shutdown::Write);
             let mut raw = String::new();
             s.read_to_string(&mut raw).unwrap();
             let status = raw
@@ -723,15 +703,7 @@ Connection: close
                 .unwrap_or("0")
                 .parse::<u16>()
                 .unwrap_or(0);
-            let resp_body = raw
-                .split(
-                    "
-
-",
-                )
-                .nth(1)
-                .unwrap_or("")
-                .to_string();
+            let resp_body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
             (status, resp_body)
         };
         let (st1, b1) = send_req("GET", "/health", "");
