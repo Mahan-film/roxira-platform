@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -144,10 +145,10 @@ def run_dry_run(port: int, requests_count: int, concurrency: int) -> dict[str, A
     }
 
 
-def run_execute(port: int, requests_count: int, concurrency: int) -> dict[str, Any]:
+def run_execute(port: int, requests_count: int, concurrency: int, mock_image: str | None = None) -> dict[str, Any]:
     if port == 4000:
         raise ValueError("Refusing to bind rehearsal to live LiteLLM port 4000")
-    suffix = str(int(time.time()))[-6:]
+    suffix = f"{int(time.time()) % 1000000:06d}_{uuid.uuid4().hex[:6]}"
     net = f"roxira_bifrost_reh_net_{suffix}"
     vol = f"roxira_bifrost_reh_data_{suffix}"
     ctr = f"roxira_bifrost_reh_gw_{suffix}"
@@ -155,9 +156,9 @@ def run_execute(port: int, requests_count: int, concurrency: int) -> dict[str, A
     tmpd = Path(tempfile.mkdtemp(prefix="bifrost_reh_"))
     try:
         os.chmod(tmpd, 0o755)
-        py_img = _find_cached_python_image()
-        if not py_img:
-            raise RuntimeError("No cached local Docker image with python3 found for isolated mock container")
+        py_img = mock_image or _find_cached_python_image() or "python:3.12-slim"
+        if subprocess.run(["docker", "image", "inspect", py_img], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            subprocess.check_call(["docker", "pull", py_img], stdout=subprocess.DEVNULL)
         provider_model = f"{REHEARSAL_PROVIDER}/{REHEARSAL_MODEL}"
         (tmpd / "mock.py").write_text(MOCK_PY, encoding="utf-8")
         (tmpd / "pricing.json").write_text(
@@ -266,9 +267,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--requests", type=int, default=20)
     ap.add_argument("--concurrency", type=int, default=5)
+    ap.add_argument("--mock-image", default="", help="Optional Docker image with python3 for mock upstream (fallback: pulled if missing)")
     ap.add_argument("--json", action="store_true", help="Emit JSON summary")
     args = ap.parse_args(argv)
-    rep = run_execute(args.port, args.requests, args.concurrency) if args.execute else run_dry_run(args.port, args.requests, args.concurrency)
+    rep = run_execute(args.port, args.requests, args.concurrency, mock_image=(args.mock_image or None)) if args.execute else run_dry_run(args.port, args.requests, args.concurrency)
     print(json.dumps(rep, indent=2) if args.json else f"mode={rep['mode']} overall_ok={rep['overall_ok']}")
     return 0 if rep["overall_ok"] else 1
 

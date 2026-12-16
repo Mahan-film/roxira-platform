@@ -278,3 +278,11 @@ class TestWave4BifrostRehearsal(unittest.TestCase):
         self.assertIn("/app/data/model_parameters.json:ro", compose)
         self.assertIn("/app/data/mcp_library.json:ro", compose)
 
+    def test_review_desk_fixes_wave45(self) -> None:
+        compose = (pathlib.Path(__file__).resolve().parent / "docker-compose.bifrost.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(compose, r"(?m)^\s*-\s*(?:HTTP_PROXY|HTTPS_PROXY|http_proxy|https_proxy|NO_PROXY|no_proxy)(?:=|$)")
+        reh_src = (pathlib.Path(__file__).resolve().parent / "rehearse_bifrost_local.py").read_text(encoding="utf-8")
+        self.assertIn("uuid.uuid4().hex[:6]", reh_src)
+        self.assertIn("--mock-image", reh_src)
+        render_src = (pathlib.Path(__file__).resolve().parent / "render_bifrost.py").read_text(encoding="utf-8")
+        self.assertIn("missing env vars", render_src)
