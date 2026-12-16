@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class CreateDurableWorkflowCompensations1789900114000 implements MigrationInterface {
-  name = 'CreateDurableWorkflowCompensations1789900114000';
+export class CreateDurableWorkflowCompensations1789900151000 implements MigrationInterface {
+  name = 'CreateDurableWorkflowCompensations1789900151000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
