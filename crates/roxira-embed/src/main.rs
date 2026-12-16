@@ -2,18 +2,25 @@
 
 use clap::{Parser, Subcommand};
 use roxira_embed::{
-    handle_embed_hybrid, handle_openai_embeddings, handle_tei_embed, health_payload, run_bench,
-    DeterministicQuantizedBackend, EmbedRequest,
+    build_backend, handle_embed_hybrid, handle_openai_embeddings, handle_tei_embed, health_payload,
+    run_bench, serve_loopback, BackendMode, EmbedRequest, DEFAULT_BIND, DEFAULT_MODEL_DIR,
 };
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
     name = "roxira-embed",
     version,
-    about = "Multi-arch 3-head embeddings sidecar contract CLI"
+    about = "Multi-arch 3-head embeddings sidecar contract CLI & loopback HTTP server"
 )]
 struct Cli {
+    /// Backend mode: deterministic or onnx (with safe offline fallback)
+    #[arg(long, env = "ROXIRA_EMBED_BACKEND", default_value = "deterministic")]
+    backend: String,
+    /// Model directory path for ONNX INT8 artifacts
+    #[arg(long, env = "ROXIRA_EMBED_MODEL_DIR", default_value = DEFAULT_MODEL_DIR)]
+    model_dir: PathBuf,
     #[command(subcommand)]
     command: Commands,
 }
@@ -22,6 +29,13 @@ struct Cli {
 enum Commands {
     /// Emit sidecar health contract JSON
     Health,
+    /// Run loopback HTTP sidecar serving /health, /embed, /v1/embeddings, /v1/embed-hybrid
+    Serve {
+        #[arg(long, env = "ROXIRA_EMBED_BIND", default_value = DEFAULT_BIND)]
+        bind: String,
+        #[arg(long)]
+        max_requests: Option<usize>,
+    },
     /// Evaluate TEI / OpenAI / 3-head hybrid contract on input texts
     Embed {
         #[arg(long, required = true)]
@@ -42,15 +56,31 @@ enum Commands {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let backend = DeterministicQuantizedBackend;
+    let mode = match BackendMode::parse(&cli.backend) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let backend = build_backend(mode, &cli.model_dir);
     match cli.command {
         Commands::Health => {
-            let h = health_payload(&backend);
+            let h = health_payload(backend.as_ref());
             println!(
                 "{}",
                 serde_json::to_string_pretty(&h).unwrap_or_else(|_| "{}".to_string())
             );
             ExitCode::SUCCESS
+        }
+        Commands::Serve { bind, max_requests } => {
+            match serve_loopback(&bind, backend, max_requests) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("serve error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Commands::Embed {
             text,
@@ -64,12 +94,12 @@ fn main() -> ExitCode {
             };
             let out_json = match endpoint.as_str() {
                 "tei" | "/embed" => {
-                    serde_json::to_string(&handle_tei_embed(&backend, &req).unwrap())
+                    serde_json::to_string(&handle_tei_embed(backend.as_ref(), &req).unwrap())
                 }
-                "openai" | "/v1/embeddings" => {
-                    serde_json::to_string(&handle_openai_embeddings(&backend, &req).unwrap())
-                }
-                _ => serde_json::to_string(&handle_embed_hybrid(&backend, &req).unwrap()),
+                "openai" | "/v1/embeddings" => serde_json::to_string(
+                    &handle_openai_embeddings(backend.as_ref(), &req).unwrap(),
+                ),
+                _ => serde_json::to_string(&handle_embed_hybrid(backend.as_ref(), &req).unwrap()),
             };
             println!("{}", out_json.unwrap_or_else(|_| "{}".to_string()));
             ExitCode::SUCCESS
@@ -77,7 +107,7 @@ fn main() -> ExitCode {
         Commands::Bench {
             iterations,
             batch_size,
-        } => match run_bench(&backend, iterations, batch_size) {
+        } => match run_bench(backend.as_ref(), iterations, batch_size) {
             Ok(summary) => {
                 println!(
                     "{}",
