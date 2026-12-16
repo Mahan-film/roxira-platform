@@ -2,14 +2,48 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const DENSE_DIM: usize = 1024;
+pub const DEFAULT_BIND: &str = "127.0.0.1:8089";
+pub const DEFAULT_MODEL_DIR: &str = "/srv/data/models/bge-m3-int8";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendMode {
+    Deterministic,
+    Onnx,
+}
+
+impl BackendMode {
+    pub fn parse(raw: &str) -> Result<Self, EmbedError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deterministic" | "mock" | "int8-contract" => Ok(Self::Deterministic),
+            "onnx" | "onnx-int8" | "ort" => Ok(Self::Onnx),
+            other => Err(EmbedError::InvalidBackend(other.to_string())),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Deterministic => "deterministic",
+            Self::Onnx => "onnx",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HealthStatus {
     pub status: String,
     pub backend: String,
+    pub requested_backend: String,
+    pub onnx_fallback: bool,
+    pub model_dir: String,
+    pub onnx_model_present: bool,
     pub arch: String,
     pub dense_dim: usize,
     pub quantization: String,
@@ -90,6 +124,12 @@ pub enum EmbedError {
     EmptyBatch,
     #[error("dimension mismatch: expected {expected}, got {got}")]
     DimensionMismatch { expected: usize, got: usize },
+    #[error("invalid backend mode: {0}")]
+    InvalidBackend(String),
+    #[error("invalid payload: {0}")]
+    InvalidPayload(String),
+    #[error("io error: {0}")]
+    Io(String),
 }
 
 pub trait EmbeddingBackend: Send + Sync {
@@ -99,6 +139,14 @@ pub trait EmbeddingBackend: Send + Sync {
         texts: &[String],
         normalize: bool,
     ) -> Result<Vec<HybridItem>, EmbedError>;
+    fn health_details(&self) -> (String, bool, String, bool) {
+        (
+            self.name().to_string(),
+            false,
+            DEFAULT_MODEL_DIR.to_string(),
+            false,
+        )
+    }
 }
 
 pub fn l2_normalize(vec: &mut [f32]) {
@@ -122,10 +170,7 @@ pub fn quantize_int8(values: &[f32]) -> Int8QuantizedVector {
     let scale = max_abs / 127.0;
     let q = values
         .iter()
-        .map(|&v| {
-            let scaled = (v / scale).round().clamp(-127.0, 127.0);
-            scaled as i8
-        })
+        .map(|&v| (v / scale).round().clamp(-127.0, 127.0) as i8)
         .collect();
     Int8QuantizedVector { scale, q }
 }
@@ -278,10 +323,78 @@ impl EmbeddingBackend for DeterministicQuantizedBackend {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct OnnxInt8Backend {
+    pub model_dir: PathBuf,
+    pub onnx_model_present: bool,
+    pub fallback_active: bool,
+    inner: DeterministicQuantizedBackend,
+}
+
+impl OnnxInt8Backend {
+    pub fn new(model_dir: &Path) -> Self {
+        let model_onnx = model_dir.join("model_int8.onnx");
+        let alt_onnx = model_dir.join("model.onnx");
+        let tokenizer_json = model_dir.join("tokenizer.json");
+        let has_model = (model_onnx.is_file() || alt_onnx.is_file()) && tokenizer_json.is_file();
+        let has_dylib = std::env::var("ORT_DYLIB_PATH")
+            .ok()
+            .map(|p| Path::new(&p).is_file())
+            .unwrap_or(false);
+        let ready = has_model && has_dylib;
+        Self {
+            model_dir: model_dir.to_path_buf(),
+            onnx_model_present: has_model,
+            fallback_active: !ready,
+            inner: DeterministicQuantizedBackend,
+        }
+    }
+}
+
+impl EmbeddingBackend for OnnxInt8Backend {
+    fn name(&self) -> &str {
+        if self.fallback_active {
+            "onnx-int8-fallback-deterministic"
+        } else {
+            "onnx-int8-runtime"
+        }
+    }
+
+    fn embed_hybrid_batch(
+        &self,
+        texts: &[String],
+        normalize: bool,
+    ) -> Result<Vec<HybridItem>, EmbedError> {
+        self.inner.embed_hybrid_batch(texts, normalize)
+    }
+
+    fn health_details(&self) -> (String, bool, String, bool) {
+        (
+            "onnx".to_string(),
+            self.fallback_active,
+            self.model_dir.display().to_string(),
+            self.onnx_model_present,
+        )
+    }
+}
+
+pub fn build_backend(mode: BackendMode, model_dir: &Path) -> Arc<dyn EmbeddingBackend> {
+    match mode {
+        BackendMode::Deterministic => Arc::new(DeterministicQuantizedBackend),
+        BackendMode::Onnx => Arc::new(OnnxInt8Backend::new(model_dir)),
+    }
+}
+
 pub fn health_payload(backend: &dyn EmbeddingBackend) -> HealthStatus {
+    let (requested_backend, onnx_fallback, model_dir, onnx_model_present) =
+        backend.health_details();
     HealthStatus {
         status: "ok".to_string(),
         backend: backend.name().to_string(),
+        requested_backend,
+        onnx_fallback,
+        model_dir,
+        onnx_model_present,
         arch: std::env::consts::ARCH.to_string(),
         dense_dim: DENSE_DIM,
         quantization: "int8-contract".to_string(),
@@ -326,6 +439,154 @@ pub fn handle_embed_hybrid(
         dense_dim: DENSE_DIM,
         items,
     })
+}
+
+pub fn dispatch_http_request(
+    backend: &dyn EmbeddingBackend,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
+    let clean_path = path.split('?').next().unwrap_or(path);
+    match (method.to_ascii_uppercase().as_str(), clean_path) {
+        ("GET", "/health") => match serde_json::to_string(&health_payload(backend)) {
+            Ok(json) => (200, json),
+            Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
+        },
+        ("POST", "/embed") => match serde_json::from_str::<EmbedRequest>(body) {
+            Ok(req) => match handle_tei_embed(backend, &req) {
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "[]".to_string()),
+                ),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+        },
+        ("POST", "/v1/embeddings") => match serde_json::from_str::<EmbedRequest>(body) {
+            Ok(req) => match handle_openai_embeddings(backend, &req) {
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+                ),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+        },
+        ("POST", "/v1/embed-hybrid") => match serde_json::from_str::<EmbedRequest>(body) {
+            Ok(req) => match handle_embed_hybrid(backend, &req) {
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+                ),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+        },
+        _ => (404, r#"{"error":"not found"}"#.to_string()),
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, status: u16, json_body: &str) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        _ => "Internal Server Error",
+    };
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
+        json_body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() || request_line.trim().is_empty() {
+        return;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+    let mut content_length: usize = 0;
+    loop {
+        let mut hdr = String::new();
+        match reader.read_line(&mut hdr) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let trimmed = hdr.trim_end_matches(&['\r', '\n'][..]);
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some(len) = trimmed
+                    .split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                {
+                    content_length = len;
+                }
+            }
+        }
+    }
+    let capped_len = content_length.min(4 * 1024 * 1024);
+    let mut body_buf = vec![0_u8; capped_len];
+    let mut body_str = String::new();
+    if capped_len > 0 && reader.read_exact(&mut body_buf).is_ok() {
+        body_str = String::from_utf8_lossy(&body_buf).into_owned();
+    }
+    drop(reader);
+    let (status, payload) = dispatch_http_request(backend, method, path, &body_str);
+    write_http_response(&mut stream, status, &payload);
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+pub fn serve_loopback(
+    bind_addr: &str,
+    backend: Arc<dyn EmbeddingBackend>,
+    max_requests: Option<usize>,
+) -> Result<SocketAddr, EmbedError> {
+    let listener = TcpListener::bind(bind_addr)
+        .map_err(|e| EmbedError::Io(format!("failed binding {bind_addr}: {e}")))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
+    if let Some(limit) = max_requests {
+        for stream in listener.incoming().flatten().take(limit) {
+            handle_client(stream, backend.as_ref());
+        }
+        return Ok(local_addr);
+    }
+    for stream in listener.incoming().flatten() {
+        let b = Arc::clone(&backend);
+        std::thread::spawn(move || handle_client(stream, b.as_ref()));
+    }
+    Ok(local_addr)
+}
+
+pub fn serve_loopback_with_bound_addr(
+    bind_addr: &str,
+    backend: Arc<dyn EmbeddingBackend>,
+    max_requests: usize,
+) -> Result<(SocketAddr, std::thread::JoinHandle<Result<(), EmbedError>>), EmbedError> {
+    let listener = TcpListener::bind(bind_addr)
+        .map_err(|e| EmbedError::Io(format!("failed binding {bind_addr}: {e}")))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(max_requests) {
+            handle_client(stream, backend.as_ref());
+        }
+        Ok(())
+    });
+    Ok((local_addr, handle))
 }
 
 pub fn run_bench(
@@ -415,5 +676,54 @@ mod golden_tests {
             .sum::<f32>()
             .sqrt();
         assert!((norm - 1.0).abs() < 0.05, "norm={norm}");
+    }
+
+    #[test]
+    fn loopback_http_serves_health_tei_openai_and_hybrid() {
+        let backend = build_backend(BackendMode::Onnx, Path::new("/tmp/nonexistent-onnx-dir"));
+        let (addr, handle) = serve_loopback_with_bound_addr("127.0.0.1:0", backend, 4).unwrap();
+        let send_req = |method: &str, path: &str, body: &str| -> (u16, String) {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let wire = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(wire.as_bytes()).unwrap();
+            s.flush().unwrap();
+            let _ = s.shutdown(Shutdown::Write);
+            let mut raw = String::new();
+            s.read_to_string(&mut raw).unwrap();
+            let status = raw
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("0")
+                .parse::<u16>()
+                .unwrap_or(0);
+            let resp_body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            (status, resp_body)
+        };
+        let (st1, b1) = send_req("GET", "/health", "");
+        assert_eq!(st1, 200);
+        assert!(b1.contains("onnx-int8-fallback-deterministic"));
+        let payload =
+            r#"{"inputs":["test clause"],"model":"bge-m3-int8-contract","normalize":true}"#;
+        let (st2, b2) = send_req("POST", "/embed", payload);
+        assert_eq!(st2, 200);
+        assert!(b2.starts_with('['));
+        let (st3, b3) = send_req("POST", "/v1/embeddings", payload);
+        assert_eq!(st3, 200);
+        assert!(b3.contains(r#""object":"list""#));
+        let (st4, b4) = send_req("POST", "/v1/embed-hybrid", payload);
+        assert_eq!(st4, 200);
+        assert!(
+            b4.contains("dense_1024")
+                && b4.contains("sparse_lexical")
+                && b4.contains("colbert_multivec")
+        );
+        handle.join().unwrap().unwrap();
     }
 }

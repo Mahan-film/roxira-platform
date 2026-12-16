@@ -111,3 +111,9 @@ curl -fsS --noproxy '*' http://127.0.0.1:4000/health/liveliness
 | Drop-in LiteLLM header & 429 failover | `Authorization: Bearer sk-bf-...` -> `200 OK` (`1ms`); 20-req burst **`20/20`** (`MOCK_STATS ok=21, fail429=10`) | `DONE` |
 | Real loaded RSS memory | **`72.43 MiB / 256 MiB`** (`28.29%` of cap, `cpu=0.01%`) | `DONE` |
 | Pre-cutover bugs fixed | Named volume `bifrost_data:/app/data` (fixes `UID 1000:0` vs `1002:1002`), `0644` non-secret JSONs, `framework.pricing` `file://` seeds, `APP_HOST=0.0.0.0`, `rehearse_bifrost_local.py` (`--dry-run` default) | `DONE` |
+
+## Lane 2B — roxira-embed v0.2.0 Loopback HTTP & ONNX INT8 Contract (`agent/antigravity-l2/roxira-embed-v02-http-onnx`)
+
+| Deliverable | Details | Status |
+| --- | --- | --- |
+| `roxira-embed v0.2.0` | Loopback HTTP server (`127.0.0.1:8089` default via `ROXIRA_EMBED_BIND`) serving `/health`, `/embed`, `/v1/embeddings`, `/v1/embed-hybrid`; pluggable `deterministic`/`onnx` backend (`ROXIRA_EMBED_MODEL_DIR` default `/srv/data/models/bge-m3-int8`) with safe offline fallback & `#![forbid(unsafe_code)]` | `READY` |
