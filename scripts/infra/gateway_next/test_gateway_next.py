@@ -40,7 +40,10 @@ def test_bifrost_compose_v291_digest_bounded_and_hardened() -> None:
     assert "ALL" in svc["cap_drop"]
     assert "no-new-privileges:true" in svc["security_opt"]
     env_joined = " ".join(svc["environment"])
-    assert "NO_PROXY=" in env_joined and "no_proxy=" in env_joined
+    assert "APP_HOST=0.0.0.0" in env_joined and "APP_PORT=8080" in env_joined
+    assert "NO_PROXY=" not in env_joined and "no_proxy=" not in env_joined
+    assert "./generated/bifrost.env" in svc.get("env_file", [])
+    assert {"localhost", "127.0.0.1", "host.docker.internal"}.issubset(set(rb.MANDATORY_NO_PROXY_HOSTS))
     assert "healthcheck" in svc and "/health" in " ".join(svc["healthcheck"]["test"])
 
 
@@ -286,3 +289,22 @@ class TestWave4BifrostRehearsal(unittest.TestCase):
         self.assertIn("--mock-image", reh_src)
         render_src = (pathlib.Path(__file__).resolve().parent / "render_bifrost.py").read_text(encoding="utf-8")
         self.assertIn("req_url_vars", render_src)
+
+
+def test_render_bifrost_openrouter_free_uses_key_pool_slot_and_base_url() -> None:
+    pool = yaml.safe_load(rb.DEFAULT_POOL.read_text(encoding="utf-8"))
+    or_slots = pool["providers"]["openrouter-free"]["keys"]
+    assert or_slots, "openrouter-free must define at least one key slot in config/key_pool.yaml"
+    assert "OPENROUTER_API_KEY_AGENTS" in or_slots
+
+    cfg, meta = rb.build_bifrost_config(
+        pool,
+        {or_slots[0], "GROQ_API_KEY"},
+        models_path=rb.DEFAULT_MODELS,
+    )
+    assert meta["keys_per_provider"]["openrouter-free"] == 1
+    assert meta["keys_per_provider"]["groq"] == 1
+    or_cfg = cfg["providers"]["openrouter-free"]
+    assert or_cfg["keys"][0]["name"] == or_slots[0]
+    assert or_cfg["keys"][0]["value"] == f"env.{or_slots[0]}"
+    assert or_cfg["network_config"]["base_url"].startswith("https://openrouter.ai/")
