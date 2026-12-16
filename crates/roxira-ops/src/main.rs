@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod budget;
+mod burnin;
 mod guard;
 mod host;
+mod scrub;
 mod timeutil;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -130,6 +133,33 @@ enum Commands {
     },
     /// Lightweight read-only host RAM, swap, load average, and disk (/ and /srv) telemetry
     HostHealth {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Aggregate 3-lane ledgers, PR #1803 required artifacts, and Hour-Zero cutover/rollback sequence
+    BurninPlan {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stream-scrub secrets, JWTs, Cloudflare tokens, DSN passwords, and PEM keys from logs
+    ScrubLog {
+        #[arg(long, default_value = "-")]
+        input: String,
+        #[arg(long, default_value = "-")]
+        output: String,
+        #[arg(long)]
+        bench_lines: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Model dual-run Hour-Zero RAM budget, peak cutover delta, and OOM risk level
+    HostBudget {
+        #[arg(long, default_value_t = 3072)]
+        baseline_mib: u64,
         #[arg(long)]
         json: bool,
     },
@@ -562,6 +592,96 @@ async fn main() -> ExitCode {
                     eprintln!("guard-scan error: {e}");
                     ExitCode::FAILURE
                 }
+            }
+        }
+        Commands::BurninPlan { repo, strict, json } => {
+            let now_secs = timeutil::now_unix_secs();
+            let unlock_secs = timeutil::parse_rfc3339_utc(BURNIN_UNLOCK_RFC3339).unwrap_or(0);
+            let rep = burnin::build_burnin_plan(
+                &repo,
+                BURNIN_UNLOCK_RFC3339,
+                &timeutil::format_rfc3339_utc(now_secs),
+                now_secs < unlock_secs,
+                (unlock_secs - now_secs).max(0),
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                println!(
+                    "burnin-plan: locked={} artifacts={}/{} ready={}",
+                    rep.burnin_locked,
+                    rep.required_artifacts_present,
+                    rep.required_artifacts_checked,
+                    rep.overall_ready
+                );
+            }
+            if strict && (!rep.missing_artifacts.is_empty() || rep.lanes.iter().any(|l| !l.present))
+            {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Commands::ScrubLog {
+            input,
+            output,
+            bench_lines,
+            json,
+        } => {
+            if let Some(lines) = bench_lines {
+                let rep = scrub::bench_scrub(lines);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".into())
+                    );
+                } else {
+                    println!(
+                        "scrub-log bench: lines={} redactions={} elapsed_ms={:.2} MB/s={:.2}",
+                        rep.lines, rep.redactions, rep.elapsed_ms, rep.mb_per_sec
+                    );
+                }
+                ExitCode::SUCCESS
+            } else {
+                let res: std::io::Result<usize> = (|| {
+                    let reader: Box<dyn std::io::BufRead> = if input == "-" {
+                        Box::new(std::io::BufReader::new(std::io::stdin()))
+                    } else {
+                        Box::new(std::io::BufReader::new(fs::File::open(&input)?))
+                    };
+                    let writer: Box<dyn std::io::Write> = if output == "-" {
+                        Box::new(std::io::BufWriter::new(std::io::stdout()))
+                    } else {
+                        Box::new(std::io::BufWriter::new(fs::File::create(&output)?))
+                    };
+                    scrub::scrub_stream(reader, writer)
+                })();
+                match res {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("scrub-log error: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        }
+        Commands::HostBudget { baseline_mib, json } => {
+            let rep = budget::collect_host_budget(baseline_mib);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                println!("host-budget: ram_avail_mib={} peak_delta_mib={} projected_free_mib={} risk={} oom_risk_low={}", rep.ram_available_mib, rep.peak_cutover_delta_mib, rep.projected_free_after_cutover_mib, rep.risk_level, rep.oom_risk_low);
+            }
+            if rep.risk_level == "high" {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
             }
         }
         Commands::HostHealth { json } => {

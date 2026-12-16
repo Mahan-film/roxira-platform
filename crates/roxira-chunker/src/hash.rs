@@ -17,7 +17,7 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-pub fn sha256_hex(input: &[u8]) -> String {
+pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     let mut state = H0;
     let bit_len = (input.len() as u64).wrapping_mul(8);
 
@@ -71,13 +71,20 @@ pub fn sha256_hex(input: &[u8]) -> String {
         }
     }
 
+    let mut digest = [0u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+pub fn sha256_hex(input: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = sha256_bytes(input);
     let mut out = String::with_capacity(64);
-    for word in state {
-        for byte in word.to_be_bytes() {
-            out.push(HEX[(byte >> 4) as usize] as char);
-            out.push(HEX[(byte & 0x0f) as usize] as char);
-        }
+    for byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }
