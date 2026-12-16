@@ -5,6 +5,12 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// Read-only PostgreSQL catalog query for `rls-audit --live-psql`.
+/// Uses `unnest(i.indkey) WITH ORDINALITY` (`ord = 1`) so leading-column detection is
+/// immune to `int2vector` 0-based vs 1-based subscript differences, while `a.attnum > 0`
+/// excludes expression keys and `i.indisvalid AND i.indisready` filters out invalid indexes.
+pub const LIVE_RLS_AUDIT_SQL: &str = "SELECT 'ROLE\t' || rolname || '\t' || rolsuper || '\t' || rolbypassrls FROM pg_roles WHERE rolname = 'roxira_app' UNION ALL SELECT 'TABLE\t' || n.nspname || '\t' || c.relname || '\t' || c.relrowsecurity || '\t' || c.relforcerowsecurity || '\t' || EXISTS (SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid JOIN pg_am am ON am.oid = idx.relam JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = (SELECT u.k FROM unnest(i.indkey) WITH ORDINALITY AS u(k, ord) WHERE u.ord = 1) WHERE i.indrelid = c.oid AND i.indisvalid AND i.indisready AND am.amname = 'btree' AND a.attnum > 0 AND NOT a.attisdropped AND a.attname = 'tenant_id') || '\t' || has_table_privilege('roxira_app', c.oid, 'MAINTAIN') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%' AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped);";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RlsTableEntry {
     pub schema: String,
@@ -35,6 +41,7 @@ pub struct RlsAuditReport {
     pub rls_and_force_rls_compliant: usize,
     pub non_rls_tables: Vec<String>,
     pub missing_leading_tenant_id_index_tables: Vec<String>,
+    /// Informational: `MAINTAIN` permits VACUUM/ANALYZE and does not bypass RLS or grant row access.
     pub maintain_privileged_tables: Vec<String>,
     pub role_name: String,
     pub rolsuper: bool,
@@ -64,10 +71,8 @@ pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot, strict_indexes: bool) -
             maintain_tables.push(label);
         }
     }
-    let rls_ok = !snapshot.role.rolsuper
-        && !snapshot.role.rolbypassrls
-        && non_rls_tables.is_empty()
-        && maintain_tables.is_empty();
+    let rls_ok =
+        !snapshot.role.rolsuper && !snapshot.role.rolbypassrls && non_rls_tables.is_empty();
     let indexes_ok = missing_index_tables.is_empty();
     let ok = rls_ok && (!strict_indexes || indexes_ok);
     RlsAuditReport {
@@ -164,9 +169,17 @@ pub fn load_rls_snapshot(
             parse_tsv_snapshot(&content)
         }
     } else if live_psql {
-        let sql = "SELECT 'ROLE\t' || rolname || '\t' || rolsuper || '\t' || rolbypassrls FROM pg_roles WHERE rolname = 'roxira_app' UNION ALL SELECT 'TABLE\t' || n.nspname || '\t' || c.relname || '\t' || c.relrowsecurity || '\t' || c.relforcerowsecurity || '\t' || EXISTS (SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid JOIN pg_am am ON am.oid = idx.relam JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE i.indrelid = c.oid AND am.amname = 'btree' AND a.attname = 'tenant_id') || '\t' || has_table_privilege('roxira_app', c.oid, 'MAINTAIN') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%' AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped);";
         let out = Command::new("psql")
-            .args(["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql])
+            .args([
+                "-X",
+                "-q",
+                "-t",
+                "-A",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                LIVE_RLS_AUDIT_SQL,
+            ])
             .output()
             .map_err(|e| format!("failed executing read-only psql audit: {e}"))?;
         if !out.status.success() {

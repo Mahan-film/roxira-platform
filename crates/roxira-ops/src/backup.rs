@@ -64,6 +64,14 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn normalize_manifest_key(rel: &str) -> String {
+    let mut s = rel.trim();
+    while let Some(stripped) = s.strip_prefix("./") {
+        s = stripped;
+    }
+    s.to_string()
+}
+
 fn resolve_safe_manifest_target(
     canonical_root: &Path,
     rel_name: &str,
@@ -252,18 +260,41 @@ pub fn verify_backup_dir(
 
     if !sha_manifests.is_empty() {
         report.sha256_manifest_checked = true;
+        sha_manifests.sort();
         for manifest in &sha_manifests {
-            if let Ok(content) = fs::read_to_string(manifest) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') {
-                        continue;
-                    }
-                    let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace());
-                    let digest = parts.next().unwrap_or("").trim().to_lowercase();
-                    let rel = parts.next().unwrap_or("").trim().trim_start_matches('*');
-                    if digest.len() == 64 && !rel.is_empty() {
-                        expected_hashes.insert(rel.to_string(), digest);
+            let content = match fs::read_to_string(manifest) {
+                Ok(c) => c,
+                Err(_) => {
+                    report.sha256_manifest_ok = false;
+                    report
+                        .errors
+                        .push("failed reading sha256 manifest file".to_string());
+                    continue;
+                }
+            };
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace());
+                let digest = parts.next().unwrap_or("").trim().to_lowercase();
+                let rel_raw = parts.next().unwrap_or("").trim().trim_start_matches('*');
+                let rel_key = normalize_manifest_key(rel_raw);
+                if digest.len() == 64 && !rel_key.is_empty() {
+                    if let Some(prev_digest) = expected_hashes.get(&rel_key) {
+                        report.sha256_manifest_ok = false;
+                        if prev_digest != &digest {
+                            report.errors.push(
+                                "conflicting duplicate sha256 manifest entry detected".to_string(),
+                            );
+                        } else {
+                            report
+                                .errors
+                                .push("duplicate sha256 manifest entry detected".to_string());
+                        }
+                    } else {
+                        expected_hashes.insert(rel_key, digest);
                     }
                 }
             }

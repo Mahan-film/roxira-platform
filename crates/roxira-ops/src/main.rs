@@ -1044,4 +1044,64 @@ mod tests {
         assert!(bad_rep.errors.iter().any(|e| e.contains("path traversal")));
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn rls_audit_reports_maintain_informational_without_failing_rls_ok() {
+        let snap = rls::RlsCatalogSnapshot {
+            role: rls::RoleAuditInfo {
+                role_name: "roxira_app".to_string(),
+                rolsuper: false,
+                rolbypassrls: false,
+            },
+            tables: vec![rls::RlsTableEntry {
+                schema: "public".into(),
+                table: "tenants".into(),
+                rls_enabled: true,
+                force_rls: true,
+                has_leading_tenant_id_btree_index: true,
+                roxira_app_has_maintain: true,
+            }],
+        };
+        let rep = rls::audit_rls_snapshot(&snap, true);
+        assert!(rep.rls_ok);
+        assert!(rep.indexes_ok);
+        assert!(rep.ok);
+        assert_eq!(rep.maintain_privileged_tables, vec!["public.tenants"]);
+    }
+
+    #[test]
+    fn rls_live_sql_uses_ordinality_for_int2vector_and_valid_indexes() {
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("unnest(i.indkey) WITH ORDINALITY"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("u.ord = 1"));
+        assert!(!rls::LIVE_RLS_AUDIT_SQL.contains("i.indkey[0]"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("i.indisvalid"));
+        assert!(rls::LIVE_RLS_AUDIT_SQL.contains("i.indisready"));
+    }
+
+    #[test]
+    fn backup_verify_rejects_duplicate_and_conflicting_sha256_entries() {
+        let base = std::env::temp_dir().join(format!("roxira_bkp_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dump_bytes = b"PGDMP\x01\x0e\x00dummy-archive-payload";
+        std::fs::write(base.join("pg_dump_latest.dump"), dump_bytes).unwrap();
+        std::fs::write(
+            base.join("01.sha256"),
+            "1111111111111111111111111111111111111111111111111111111111111111  pg_dump_latest.dump\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("02.sha256"),
+            "2222222222222222222222222222222222222222222222222222222222222222  ./pg_dump_latest.dump\n",
+        )
+        .unwrap();
+        let rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(!rep.sha256_manifest_ok);
+        assert!(!rep.ok);
+        assert!(rep
+            .errors
+            .iter()
+            .any(|e| e.contains("conflicting duplicate sha256 manifest entry")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
