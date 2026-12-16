@@ -351,7 +351,12 @@ def build_bifrost_config(
         prov_models = _provider_models(pool, pname, pcfg, roles)
         raw_base = str(pcfg.get("api_base") or pcfg.get("base_url") or "")
         resolved_base = _fill_non_secret_url(raw_base, env_values, req_url_vars)
-        providers_out[pname] = {
+        native_providers = {"groq", "mistral", "gemini", "openai", "anthropic"}
+        network_cfg: dict[str, Any] = {
+            "default_request_timeout_in_seconds": 30,
+            "max_retries": 1,
+        }
+        provider_entry: dict[str, Any] = {
             "keys": [
                 {
                     "name": s,
@@ -361,12 +366,23 @@ def build_bifrost_config(
                 }
                 for s in active_slots
             ],
-            "network_config": {
-                "base_url": resolved_base,
-                "default_request_timeout_in_seconds": 30,
-                "max_retries": 1,
-            },
+            "network_config": network_cfg,
         }
+        if pname not in native_providers:
+            # Bifrost appends /v1/chat/completions for custom OpenAI-compatible providers.
+            clean_base = resolved_base[:-3] if resolved_base.endswith("/v1") else resolved_base
+            if clean_base:
+                network_cfg["base_url"] = clean_base
+            provider_entry["custom_provider_config"] = {
+                "base_provider_type": "openai",
+                "allowed_requests": {
+                    "chat_completion": True,
+                    "chat_completion_stream": True,
+                    "list_models": True,
+                    "embedding": False,
+                },
+            }
+        providers_out[pname] = provider_entry
         summary[pname] = len(active_slots)
 
     virtual_keys, vk_slots = _build_virtual_keys(pool, providers_out, roles)
