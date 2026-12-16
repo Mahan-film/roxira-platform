@@ -4,8 +4,9 @@ use crate::scrub;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,15 +27,27 @@ pub struct BackupCheckReport {
     pub ok: bool,
 }
 
-fn sha256_hex_bytes(data: &[u8]) -> String {
+fn sha256_hex_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    hasher.update(data);
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push_str(&format!("{byte:02x}"));
+    io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn read_pgdmp_magic(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 5];
+    match file.read_exact(&mut magic) {
+        Ok(()) => Ok(&magic == b"PGDMP"),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e),
     }
-    hex
+}
+
+fn ext_matches(path: &Path, allowed: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| allowed.iter().any(|a| e.eq_ignore_ascii_case(a)))
 }
 
 fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -51,8 +64,32 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn has_exact_extension(name: &str, exts: &[&str]) -> bool {
-    exts.iter().any(|ext| name.ends_with(ext))
+fn resolve_safe_manifest_target(
+    canonical_root: &Path,
+    rel_name: &str,
+) -> Result<PathBuf, &'static str> {
+    let rel_path = Path::new(rel_name);
+    if rel_path.is_absolute() {
+        return Err("sha256 manifest absolute path rejected");
+    }
+    for comp in rel_path.components() {
+        match comp {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("sha256 manifest path traversal rejected");
+            }
+            Component::CurDir | Component::Normal(_) => {}
+        }
+    }
+    let candidate = canonical_root.join(rel_path);
+    let canonical_target =
+        fs::canonicalize(&candidate).map_err(|_| "sha256 manifest references missing file")?;
+    if !canonical_target.starts_with(canonical_root) {
+        return Err("sha256 manifest symlink or path escape rejected");
+    }
+    if !canonical_target.is_file() {
+        return Err("sha256 manifest target is not a regular file");
+    }
+    Ok(canonical_target)
 }
 
 pub fn verify_backup_dir(
@@ -91,8 +128,18 @@ pub fn verify_backup_dir(
         return report;
     }
 
+    let canonical_root = match fs::canonicalize(backup_dir) {
+        Ok(p) => p,
+        Err(_) => {
+            report
+                .errors
+                .push("failed canonicalizing backup directory".to_string());
+            return report;
+        }
+    };
+
     let mut all_files: Vec<PathBuf> = Vec::new();
-    collect_files_recursive(backup_dir, &mut all_files);
+    collect_files_recursive(&canonical_root, &mut all_files);
 
     let mut newest_ts: Option<f64> = None;
     let mut newest_pg_dump: Option<(PathBuf, f64, u64)> = None;
@@ -100,7 +147,6 @@ pub fn verify_backup_dir(
     let mut expected_hashes: BTreeMap<String, String> = BTreeMap::new();
 
     for path in &all_files {
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let Ok(meta) = fs::metadata(path) else {
             continue;
         };
@@ -112,7 +158,7 @@ pub fn verify_backup_dir(
         if let Some(ts) = mtime_sec {
             newest_ts = Some(newest_ts.map_or(ts, |cur| cur.max(ts)));
         }
-        if name.ends_with(".snapshot") {
+        if ext_matches(path, &["snapshot"]) {
             report.qdrant_snapshots += 1;
             if meta.len() == 0 {
                 report
@@ -120,7 +166,7 @@ pub fn verify_backup_dir(
                     .push("qdrant snapshot file is empty".to_string());
             }
         }
-        if has_exact_extension(name, &[".dump", ".sql"]) {
+        if ext_matches(path, &["dump", "pgdump", "sql"]) {
             let ts = mtime_sec.unwrap_or(0.0);
             if newest_pg_dump
                 .as_ref()
@@ -129,7 +175,7 @@ pub fn verify_backup_dir(
                 newest_pg_dump = Some((path.clone(), ts, meta.len()));
             }
         }
-        if name.ends_with(".sha256") {
+        if ext_matches(path, &["sha256"]) {
             sha_manifests.push(path.clone());
         }
     }
@@ -155,38 +201,46 @@ pub fn verify_backup_dir(
             report
                 .errors
                 .push("newest postgresql dump file is empty".to_string());
-        } else if let Ok(bytes) = fs::read(&dump_path) {
-            let has_magic = bytes.starts_with(b"PGDMP");
-            report.pg_dump_pgdmp_magic = has_magic;
-            if !has_magic {
-                report
-                    .warnings
-                    .push("newest dump file lacks PGDMP custom-format magic header".to_string());
-            }
-            if run_pg_restore && has_magic {
-                if let Ok(out) = Command::new("pg_restore")
-                    .arg("--list")
-                    .arg(&dump_path)
-                    .output()
-                {
-                    if out.status.success() {
-                        let count = String::from_utf8_lossy(&out.stdout)
-                            .lines()
-                            .filter(|l| {
-                                let t = l.trim();
-                                !t.is_empty() && !t.starts_with(';')
-                            })
-                            .count();
-                        report.pg_restore_toc_entries = Some(count);
-                    } else {
-                        report
-                            .errors
-                            .push("pg_restore --list dry-run failed".to_string());
+        } else {
+            match read_pgdmp_magic(&dump_path) {
+                Ok(has_magic) => {
+                    report.pg_dump_pgdmp_magic = has_magic;
+                    if !has_magic {
+                        report.warnings.push(
+                            "newest dump file lacks PGDMP custom-format magic header".to_string(),
+                        );
                     }
-                } else {
+                    if run_pg_restore && has_magic {
+                        if let Ok(out) = Command::new("pg_restore")
+                            .arg("--list")
+                            .arg(&dump_path)
+                            .output()
+                        {
+                            if out.status.success() {
+                                let count = String::from_utf8_lossy(&out.stdout)
+                                    .lines()
+                                    .filter(|l| {
+                                        let t = l.trim();
+                                        !t.is_empty() && !t.starts_with(';')
+                                    })
+                                    .count();
+                                report.pg_restore_toc_entries = Some(count);
+                            } else {
+                                report
+                                    .errors
+                                    .push("pg_restore --list dry-run failed".to_string());
+                            }
+                        } else {
+                            report.warnings.push(
+                                "pg_restore binary unavailable; skipped TOC dry-run".to_string(),
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
                     report
-                        .warnings
-                        .push("pg_restore binary unavailable; skipped TOC dry-run".to_string());
+                        .errors
+                        .push("failed reading header of newest postgresql dump file".to_string());
                 }
             }
         }
@@ -215,24 +269,17 @@ pub fn verify_backup_dir(
             }
         }
         for (rel_name, want_digest) in &expected_hashes {
-            let candidate = backup_dir.join(rel_name);
-            let resolved = if candidate.is_file() {
-                candidate
-            } else if let Some(fname) = Path::new(rel_name).file_name() {
-                backup_dir.join(fname)
-            } else {
-                candidate
+            let resolved = match resolve_safe_manifest_target(&canonical_root, rel_name) {
+                Ok(p) => p,
+                Err(reason) => {
+                    report.sha256_manifest_ok = false;
+                    report.errors.push(reason.to_string());
+                    continue;
+                }
             };
-            if !resolved.is_file() {
-                report.sha256_manifest_ok = false;
-                report
-                    .errors
-                    .push("sha256 manifest references missing file".to_string());
-                continue;
-            }
-            match fs::read(&resolved) {
-                Ok(raw) => {
-                    if &sha256_hex_bytes(&raw) != want_digest {
+            match sha256_hex_file(&resolved) {
+                Ok(actual) => {
+                    if &actual != want_digest {
                         report.sha256_manifest_ok = false;
                         report
                             .errors

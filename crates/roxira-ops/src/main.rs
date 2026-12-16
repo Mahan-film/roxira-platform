@@ -155,6 +155,8 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         live_psql: bool,
         #[arg(long, default_value_t = false)]
+        allow_missing_indexes: bool,
+        #[arg(long, default_value_t = false)]
         json: bool,
     },
     BurninPlan {
@@ -620,7 +622,20 @@ async fn main() -> ExitCode {
             pg_restore,
             json,
         } => {
-            let report = backup::verify_backup_dir(&backup_dir, max_age_hours, pg_restore);
+            let report = match tokio::task::spawn_blocking(move || {
+                backup::verify_backup_dir(&backup_dir, max_age_hours, pg_restore)
+            })
+            .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    eprintln!(
+                        "backup-verify task error: {}",
+                        scrub::scrub_line(&err.to_string(), &mut scrub::ScrubState::default())
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
             if json {
                 println!(
                     "{}",
@@ -644,38 +659,52 @@ async fn main() -> ExitCode {
         Commands::RlsAudit {
             input,
             live_psql,
+            allow_missing_indexes,
             json,
-        } => match rls::load_rls_snapshot(input.as_deref(), live_psql) {
-            Ok(snap) => {
-                let report = rls::audit_rls_snapshot(&snap);
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
-                    );
-                } else {
-                    println!(
-                        "rls-audit ok={} tables={}/{} missing_idx={}",
-                        report.ok,
-                        report.rls_and_force_rls_compliant,
-                        report.total_tenant_tables,
-                        report.missing_leading_tenant_id_index_tables.len()
-                    );
+        } => {
+            let loaded = match tokio::task::spawn_blocking(move || {
+                rls::load_rls_snapshot(input.as_deref(), live_psql)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => Err(format!("rls-audit task error: {err}")),
+            };
+            match loaded {
+                Ok(snap) => {
+                    let report = rls::audit_rls_snapshot(&snap, !allow_missing_indexes);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report)
+                                .unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "rls-audit ok={} rls_ok={} indexes_ok={} tables={}/{} missing_idx={}",
+                            report.ok,
+                            report.rls_ok,
+                            report.indexes_ok,
+                            report.rls_and_force_rls_compliant,
+                            report.total_tenant_tables,
+                            report.missing_leading_tenant_id_index_tables.len()
+                        );
+                    }
+                    return if report.ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    };
                 }
-                return if report.ok {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                };
+                Err(err) => {
+                    eprintln!(
+                        "rls-audit error: {}",
+                        scrub::scrub_line(&err, &mut scrub::ScrubState::default())
+                    );
+                    return ExitCode::FAILURE;
+                }
             }
-            Err(err) => {
-                eprintln!(
-                    "rls-audit error: {}",
-                    scrub::scrub_line(&err, &mut scrub::ScrubState::default())
-                );
-                return ExitCode::FAILURE;
-            }
-        },
+        }
         Commands::BurninPlan { repo, strict, json } => {
             let now_secs = timeutil::now_unix_secs();
             let unlock_secs = timeutil::parse_rfc3339_utc(BURNIN_UNLOCK_RFC3339).unwrap_or(0);
@@ -964,11 +993,16 @@ mod tests {
                 },
             ],
         };
-        let rep = rls::audit_rls_snapshot(&snap);
-        assert!(rep.ok);
-        assert_eq!(rep.total_tenant_tables, 6);
-        assert_eq!(rep.rls_and_force_rls_compliant, 6);
-        assert_eq!(rep.missing_leading_tenant_id_index_tables.len(), 5);
+        let strict_rep = rls::audit_rls_snapshot(&snap, true);
+        assert!(strict_rep.rls_ok);
+        assert!(!strict_rep.indexes_ok);
+        assert!(!strict_rep.ok);
+        assert_eq!(strict_rep.total_tenant_tables, 6);
+        assert_eq!(strict_rep.rls_and_force_rls_compliant, 6);
+        assert_eq!(strict_rep.missing_leading_tenant_id_index_tables.len(), 5);
+
+        let relaxed_rep = rls::audit_rls_snapshot(&snap, false);
+        assert!(relaxed_rep.ok);
     }
 
     #[test]
@@ -978,12 +1012,12 @@ mod tests {
     }
 
     #[test]
-    fn backup_verify_validates_pgdmp_and_qdrant_snapshot() {
+    fn backup_verify_validates_pgdmp_and_rejects_path_traversal() {
         let base = std::env::temp_dir().join(format!("roxira_bkp_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(
-            base.join("pg_dump_latest.dump"),
+            base.join("pg_dump_latest.pgdump"),
             b"PGDMP\x01\x0e\x00dummy-archive-payload",
         )
         .unwrap();
@@ -992,11 +1026,22 @@ mod tests {
             b"qdrant-snapshot-payload",
         )
         .unwrap();
+
         let rep = backup::verify_backup_dir(&base, 26, false);
         assert!(rep.pg_dump_found);
         assert!(rep.pg_dump_pgdmp_magic);
         assert_eq!(rep.qdrant_snapshots, 1);
         assert!(rep.ok);
+
+        std::fs::write(
+            base.join("manifest.sha256"),
+            "0000000000000000000000000000000000000000000000000000000000000000  ../../etc/passwd\n",
+        )
+        .unwrap();
+        let bad_rep = backup::verify_backup_dir(&base, 26, false);
+        assert!(!bad_rep.sha256_manifest_ok);
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.errors.iter().any(|e| e.contains("path traversal")));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

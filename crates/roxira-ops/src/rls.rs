@@ -39,10 +39,13 @@ pub struct RlsAuditReport {
     pub role_name: String,
     pub rolsuper: bool,
     pub rolbypassrls: bool,
+    pub rls_ok: bool,
+    pub indexes_ok: bool,
+    pub strict_indexes: bool,
     pub ok: bool,
 }
 
-pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot) -> RlsAuditReport {
+pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot, strict_indexes: bool) -> RlsAuditReport {
     let mut non_rls_tables = Vec::new();
     let mut missing_index_tables = Vec::new();
     let mut maintain_tables = Vec::new();
@@ -61,10 +64,12 @@ pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot) -> RlsAuditReport {
             maintain_tables.push(label);
         }
     }
-    let ok = !snapshot.role.rolsuper
+    let rls_ok = !snapshot.role.rolsuper
         && !snapshot.role.rolbypassrls
         && non_rls_tables.is_empty()
         && maintain_tables.is_empty();
+    let indexes_ok = missing_index_tables.is_empty();
+    let ok = rls_ok && (!strict_indexes || indexes_ok);
     RlsAuditReport {
         total_tenant_tables: snapshot.tables.len(),
         rls_and_force_rls_compliant: compliant_rls,
@@ -74,6 +79,9 @@ pub fn audit_rls_snapshot(snapshot: &RlsCatalogSnapshot) -> RlsAuditReport {
         role_name: snapshot.role.role_name.clone(),
         rolsuper: snapshot.role.rolsuper,
         rolbypassrls: snapshot.role.rolbypassrls,
+        rls_ok,
+        indexes_ok,
+        strict_indexes,
         ok,
     }
 }
