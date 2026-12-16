@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "roxira-ops",
     "roxira-chunker",
+    "roxira-embed",
 ]
 
 [workspace.package]

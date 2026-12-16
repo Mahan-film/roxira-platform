@@ -764,6 +764,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxira-embed"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "roxira-ops"
 version = "0.3.0"
 dependencies = [
