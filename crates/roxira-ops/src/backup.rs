@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+use crate::scrub;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,92 +26,13 @@ pub struct BackupCheckReport {
     pub ok: bool,
 }
 
-pub fn scrub_sensitive_text(input: &str) -> String {
-    let mut out = input.to_string();
-    for secret_prefix in ["postgres://", "postgresql://", "sk-", "Bearer "] {
-        while let Some(idx) = out.find(secret_prefix) {
-            let end = out[idx..]
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .map(|d| idx + d)
-                .unwrap_or(out.len());
-            out.replace_range(idx..end, "[REDACTED]");
-        }
-    }
-    out
-}
-
 fn sha256_hex_bytes(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, word_bytes) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes([word_bytes[0], word_bytes[1], word_bytes[2], word_bytes[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h_val] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h_val
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            h_val = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(h_val);
-    }
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
-    for word in h {
-        for byte in word.to_be_bytes() {
-            hex.push_str(&format!("{byte:02x}"));
-        }
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
     }
     hex
 }
@@ -128,6 +51,10 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn has_exact_extension(name: &str, exts: &[&str]) -> bool {
+    exts.iter().any(|ext| name.ends_with(ext))
+}
+
 pub fn verify_backup_dir(
     backup_dir: &Path,
     max_age_hours: u64,
@@ -137,8 +64,12 @@ pub fn verify_backup_dir(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
+
     let mut report = BackupCheckReport {
-        backup_dir: scrub_sensitive_text(&backup_dir.display().to_string()),
+        backup_dir: scrub::scrub_line(
+            &backup_dir.display().to_string(),
+            &mut scrub::ScrubState::default(),
+        ),
         max_age_hours,
         newest_age_hours: None,
         pg_dump_found: false,
@@ -152,18 +83,22 @@ pub fn verify_backup_dir(
         errors: Vec::new(),
         ok: false,
     };
+
     if !backup_dir.exists() || !backup_dir.is_dir() {
         report
             .errors
             .push("backup directory does not exist".to_string());
         return report;
     }
+
     let mut all_files: Vec<PathBuf> = Vec::new();
     collect_files_recursive(backup_dir, &mut all_files);
+
     let mut newest_ts: Option<f64> = None;
     let mut newest_pg_dump: Option<(PathBuf, f64, u64)> = None;
     let mut sha_manifests: Vec<PathBuf> = Vec::new();
     let mut expected_hashes: BTreeMap<String, String> = BTreeMap::new();
+
     for path in &all_files {
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let Ok(meta) = fs::metadata(path) else {
@@ -185,7 +120,7 @@ pub fn verify_backup_dir(
                     .push("qdrant snapshot file is empty".to_string());
             }
         }
-        if name.ends_with(".dump") || name.ends_with(".pgdump") || name.contains("pg_dump") {
+        if has_exact_extension(name, &[".dump", ".sql"]) {
             let ts = mtime_sec.unwrap_or(0.0);
             if newest_pg_dump
                 .as_ref()
@@ -194,10 +129,11 @@ pub fn verify_backup_dir(
                 newest_pg_dump = Some((path.clone(), ts, meta.len()));
             }
         }
-        if name.contains("sha256") || name.ends_with(".sha256") {
+        if name.ends_with(".sha256") {
             sha_manifests.push(path.clone());
         }
     }
+
     if let Some(ts) = newest_ts {
         let age_h = ((now_epoch - ts).max(0.0)) / 3600.0;
         report.newest_age_hours = Some((age_h * 100.0).round() / 100.0);
@@ -211,6 +147,7 @@ pub fn verify_backup_dir(
             .warnings
             .push("no artifact timestamps found in backup directory".to_string());
     }
+
     if let Some((dump_path, _, size)) = newest_pg_dump {
         report.pg_dump_found = true;
         report.pg_dump_bytes = size;
@@ -258,6 +195,7 @@ pub fn verify_backup_dir(
             .errors
             .push("no postgresql dump artifact found".to_string());
     }
+
     if !sha_manifests.is_empty() {
         report.sha256_manifest_checked = true;
         for manifest in &sha_manifests {
@@ -312,8 +250,9 @@ pub fn verify_backup_dir(
     } else {
         report
             .warnings
-            .push("no sha256 manifest found in backup directory".to_string());
+            .push("no .sha256 manifest found in backup directory".to_string());
     }
+
     report.ok = report.errors.is_empty();
     report
 }

@@ -89,8 +89,15 @@ pub fn parse_tsv_snapshot(tsv: &str) -> Result<RlsCatalogSnapshot, String> {
         let cols: Vec<&str> = line.split('\t').collect();
         match cols.first().copied() {
             Some("ROLE") if cols.len() >= 4 => {
+                let rname = cols[1].trim().to_string();
+                if rname.is_empty() {
+                    return Err(format!(
+                        "missing role name in ROLE row at line {}",
+                        lineno + 1
+                    ));
+                }
                 role = Some(RoleAuditInfo {
-                    role_name: cols[1].trim().to_string(),
+                    role_name: rname,
                     rolsuper: cols[2].trim().eq_ignore_ascii_case("true") || cols[2].trim() == "t",
                     rolbypassrls: cols[3].trim().eq_ignore_ascii_case("true")
                         || cols[3].trim() == "t",
@@ -115,12 +122,16 @@ pub fn parse_tsv_snapshot(tsv: &str) -> Result<RlsCatalogSnapshot, String> {
             _ => return Err(format!("invalid TSV snapshot row at line {}", lineno + 1)),
         }
     }
+    let resolved_role = role
+        .ok_or_else(|| "fail-closed: missing ROLE record for roxira_app in snapshot".to_string())?;
+    if resolved_role.role_name != "roxira_app" {
+        return Err(format!(
+            "fail-closed: expected roxira_app role record, got {}",
+            resolved_role.role_name
+        ));
+    }
     Ok(RlsCatalogSnapshot {
-        role: role.unwrap_or(RoleAuditInfo {
-            role_name: "roxira_app".to_string(),
-            rolsuper: false,
-            rolbypassrls: false,
-        }),
+        role: resolved_role,
         tables,
     })
 }
@@ -132,13 +143,20 @@ pub fn load_rls_snapshot(
     if let Some(p) = input_path {
         let content = fs::read_to_string(p).map_err(|e| format!("failed reading snapshot: {e}"))?;
         if content.trim_start().starts_with('{') {
-            serde_json::from_str::<RlsCatalogSnapshot>(&content)
-                .map_err(|e| format!("invalid JSON RLS snapshot: {e}"))
+            let snap: RlsCatalogSnapshot = serde_json::from_str(&content)
+                .map_err(|e| format!("invalid JSON RLS snapshot: {e}"))?;
+            if snap.role.role_name != "roxira_app" {
+                return Err(format!(
+                    "fail-closed: expected roxira_app role record, got {}",
+                    snap.role.role_name
+                ));
+            }
+            Ok(snap)
         } else {
             parse_tsv_snapshot(&content)
         }
     } else if live_psql {
-        let sql = "SELECT 'ROLE\t' || rolname || '\t' || rolsuper || '\t' || rolbypassrls FROM pg_roles WHERE rolname = 'roxira_app' UNION ALL SELECT 'TABLE\t' || n.nspname || '\t' || c.relname || '\t' || c.relrowsecurity || '\t' || c.relforcerowsecurity || '\t' || EXISTS (SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid JOIN pg_am am ON am.oid = idx.relam JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE i.indrelid = c.oid AND am.amname = 'btree' AND a.attname = 'tenant_id') || '\t' || has_table_privilege('roxira_app', c.oid, 'MAINTAIN') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname = 'public' AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped);";
+        let sql = "SELECT 'ROLE\t' || rolname || '\t' || rolsuper || '\t' || rolbypassrls FROM pg_roles WHERE rolname = 'roxira_app' UNION ALL SELECT 'TABLE\t' || n.nspname || '\t' || c.relname || '\t' || c.relrowsecurity || '\t' || c.relforcerowsecurity || '\t' || EXISTS (SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid JOIN pg_am am ON am.oid = idx.relam JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] WHERE i.indrelid = c.oid AND am.amname = 'btree' AND a.attname = 'tenant_id') || '\t' || has_table_privilege('roxira_app', c.oid, 'MAINTAIN') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%' AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped);";
         let out = Command::new("psql")
             .args(["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql])
             .output()

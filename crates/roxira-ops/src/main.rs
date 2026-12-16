@@ -669,7 +669,10 @@ async fn main() -> ExitCode {
                 };
             }
             Err(err) => {
-                eprintln!("rls-audit error: {}", backup::scrub_sensitive_text(&err));
+                eprintln!(
+                    "rls-audit error: {}",
+                    scrub::scrub_line(&err, &mut scrub::ScrubState::default())
+                );
                 return ExitCode::FAILURE;
             }
         },
@@ -928,7 +931,7 @@ mod tests {
                     roxira_app_has_maintain: false,
                 },
                 rls::RlsTableEntry {
-                    schema: "public".into(),
+                    schema: "billing".into(),
                     table: "invoices".into(),
                     rls_enabled: true,
                     force_rls: true,
@@ -936,7 +939,7 @@ mod tests {
                     roxira_app_has_maintain: false,
                 },
                 rls::RlsTableEntry {
-                    schema: "public".into(),
+                    schema: "billing".into(),
                     table: "payments".into(),
                     rls_enabled: true,
                     force_rls: true,
@@ -944,7 +947,7 @@ mod tests {
                     roxira_app_has_maintain: false,
                 },
                 rls::RlsTableEntry {
-                    schema: "public".into(),
+                    schema: "audit".into(),
                     table: "audit_logs".into(),
                     rls_enabled: true,
                     force_rls: true,
@@ -966,6 +969,12 @@ mod tests {
         assert_eq!(rep.total_tenant_tables, 6);
         assert_eq!(rep.rls_and_force_rls_compliant, 6);
         assert_eq!(rep.missing_leading_tenant_id_index_tables.len(), 5);
+    }
+
+    #[test]
+    fn rls_parse_tsv_fails_closed_when_role_missing() {
+        let tsv = "TABLE\tpublic\torders\ttrue\ttrue\ttrue\tfalse\n";
+        assert!(rls::parse_tsv_snapshot(tsv).is_err());
     }
 
     #[test]
