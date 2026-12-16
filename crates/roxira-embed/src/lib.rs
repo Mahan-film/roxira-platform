@@ -425,30 +425,30 @@ pub fn dispatch_http_request(
     match (method.to_ascii_uppercase().as_str(), clean_path) {
         ("GET", "/health") => match serde_json::to_string(&health_payload(backend)) {
             Ok(json) => (200, json),
-            Err(e) => (500, format!("{{"error":"{e}"}}")),
+            Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
         },
         ("POST", "/embed") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_tei_embed(backend, &req) {
                 Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "[]".to_string())),
-                Err(e) => (400, format!("{{"error":"{e}"}}")),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
-            Err(e) => (400, format!("{{"error":"invalid json: {e}"}}")),
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
         },
         ("POST", "/v1/embeddings") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_openai_embeddings(backend, &req) {
                 Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())),
-                Err(e) => (400, format!("{{"error":"{e}"}}")),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
-            Err(e) => (400, format!("{{"error":"invalid json: {e}"}}")),
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
         },
         ("POST", "/v1/embed-hybrid") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_embed_hybrid(backend, &req) {
                 Ok(res) => (200, serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string())),
-                Err(e) => (400, format!("{{"error":"{e}"}}")),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
             },
-            Err(e) => (400, format!("{{"error":"invalid json: {e}"}}")),
+            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
         },
-        _ => (404, "{"error":"not found"}".to_string()),
+        _ => (404, r#"{"error":"not found"}"#.to_string()),
     }
 }
 
@@ -489,7 +489,8 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
         match reader.read_line(&mut hdr) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let trimmed = hdr.trim_end_matches(&['', '
+                let trimmed = hdr.trim_end_matches(&['
+', '
 '][..]);
                 if trimmed.is_empty() {
                     break;
