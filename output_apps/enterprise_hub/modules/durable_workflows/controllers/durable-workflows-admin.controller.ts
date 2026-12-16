@@ -14,6 +14,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import {
+  DurableQueueMetrics,
   DurableWorkflowRecord,
   DurableWorkflowResult,
   DurableWorkflowStepRecord,
@@ -50,6 +51,14 @@ function requireVerifiedTenantId(req: VerifiedAdminWorkflowRequest): string {
 @Controller('enterprise-hub/ops/durable-workflows')
 export class DurableWorkflowsAdminController {
   constructor(private readonly engine: DurableWorkflowEngine) {}
+
+
+  @Get('metrics')
+  @ApiOperation({ summary: 'Read tenant-scoped operational queue metrics (counts, oldest queued, DLQ & event rates)' })
+  getQueueMetrics(@Req() req: VerifiedAdminWorkflowRequest): Promise<DurableQueueMetrics> {
+    const tenantId = requireVerifiedTenantId(req);
+    return this.engine.getQueueMetrics(tenantId);
+  }
 
   @Get('dlq')
   @ApiOperation({ summary: 'List DEAD_LETTER durable workflows for the verified tenant' })

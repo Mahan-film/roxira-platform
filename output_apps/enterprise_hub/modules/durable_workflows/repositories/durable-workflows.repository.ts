@@ -3,7 +3,9 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import {
+  ClaimedDueWorkflow,
   DeadLetterListOptions,
+  DurableQueueMetrics,
   DurableStepStatus,
   DurableWorkflowEventRecord,
   DurableWorkflowRecord,
@@ -48,6 +50,16 @@ interface RawStepRow {
   completed_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+interface RawClaimedDueWorkflowRow extends RawWorkflowRow {
+  previous_status: DurableWorkflowStatus;
+}
+
+interface RawQueueMetricsRow {
+  status: DurableWorkflowStatus;
+  cnt: number | string;
+  oldest_created_at: Date | string | null;
 }
 
 interface RawEventRow {
@@ -792,6 +804,212 @@ export class DurableWorkflowsRepository {
         ),
       );
       return rows.map(mapStep);
+    });
+  }
+
+  /**
+   * Atomically claim due SLEEPING, stale-lock RUNNING, event-ready WAITING_EVENT,
+   * and retryable PENDING/FAILED workflows using PostgreSQL `FOR UPDATE SKIP LOCKED`
+   * inside TenantScope (FORCE RLS) so concurrent workers never double-execute.
+   */
+  async claimDueWorkflowBatchSkipLocked(
+    tenantId: string,
+    params: {
+      leaseOwner: string;
+      leaseExpiresAt: Date;
+      now: Date;
+      limit: number;
+      workflowNames?: string[];
+    },
+    manager?: EntityManager,
+  ): Promise<ClaimedDueWorkflow[]> {
+    const safeLimit = Math.max(1, Math.min(200, params.limit));
+    const hasFilter = Array.isArray(params.workflowNames) && params.workflowNames.length > 0;
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      const nameClause = hasFilter ? `AND workflow_name = ANY($6::text[])` : '';
+      const queryParams: unknown[] = [
+        tenantId,
+        params.now.toISOString(),
+        params.leaseOwner,
+        params.leaseExpiresAt.toISOString(),
+        safeLimit,
+      ];
+      if (hasFilter) {
+        queryParams.push(params.workflowNames);
+      }
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawClaimedDueWorkflowRow>(
+        await m.query(
+          `WITH candidates AS (
+             SELECT id, status AS previous_status
+             FROM durable_workflows
+             WHERE tenant_id = $1
+               ${nameClause}
+               AND (
+                 (status = 'SLEEPING' AND (wakeup_at IS NULL OR wakeup_at <= $2))
+                 OR (status IN ('PENDING', 'FAILED') AND attempt_count < max_attempts)
+                 OR (status = 'RUNNING' AND attempt_count < max_attempts AND lease_expires_at IS NOT NULL AND lease_expires_at <= $2)
+                 OR (status = 'WAITING_EVENT' AND EXISTS (
+                   SELECT 1 FROM durable_workflow_events e
+                   WHERE e.tenant_id = durable_workflows.tenant_id
+                     AND e.workflow_id = durable_workflows.id
+                     AND e.event_key = durable_workflows.waiting_event_key
+                 ))
+               )
+             ORDER BY COALESCE(wakeup_at, created_at) ASC
+             LIMIT $5
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE durable_workflows w
+           SET status = 'RUNNING',
+               attempt_count = CASE WHEN w.status IN ('SLEEPING', 'WAITING_EVENT') THEN w.attempt_count ELSE w.attempt_count + 1 END,
+               lease_owner = $3,
+               lease_expires_at = $4,
+               wakeup_at = NULL,
+               waiting_event_key = NULL,
+               started_at = COALESCE(w.started_at, $2),
+               updated_at = $2
+           FROM candidates c
+           WHERE w.id = c.id AND w.tenant_id = $1
+           RETURNING w.id, w.tenant_id, w.workflow_name, w.idempotency_key, w.status, w.input_json, w.output_json, w.error_message, w.attempt_count, w.max_attempts, w.lease_owner, w.lease_expires_at, w.wakeup_at, w.waiting_event_key, w.dead_lettered_at, w.dead_letter_reason, w.started_at, w.completed_at, w.created_at, w.updated_at, c.previous_status`,
+          queryParams,
+        ),
+      );
+      return rows.map((row) => ({
+        workflow: mapWorkflow(row),
+        previousStatus: row.previous_status,
+      }));
+    });
+  }
+
+  /**
+   * Atomically move expired WAITING_EVENT workflows (whose event never arrived) to DEAD_LETTER
+   * using `FOR UPDATE SKIP LOCKED` inside TenantScope (FORCE RLS).
+   */
+  async deadLetterExpiredWaitingEvents(
+    tenantId: string,
+    now: Date,
+    limit: number,
+    manager?: EntityManager,
+  ): Promise<DurableWorkflowRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawWorkflowRow>(
+        await m.query(
+          `WITH expired AS (
+             SELECT id, waiting_event_key
+             FROM durable_workflows
+             WHERE tenant_id = $1
+               AND status = 'WAITING_EVENT'
+               AND wakeup_at IS NOT NULL
+               AND wakeup_at <= $2
+               AND NOT EXISTS (
+                 SELECT 1 FROM durable_workflow_events e
+                 WHERE e.tenant_id = durable_workflows.tenant_id
+                   AND e.workflow_id = durable_workflows.id
+                   AND e.event_key = durable_workflows.waiting_event_key
+               )
+             ORDER BY wakeup_at ASC
+             LIMIT $3
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE durable_workflows w
+           SET status = 'DEAD_LETTER',
+               error_message = 'Timed out waiting for durable workflow event "' || COALESCE(e.waiting_event_key, 'unknown') || '"',
+               dead_letter_reason = 'Timed out waiting for durable workflow event "' || COALESCE(e.waiting_event_key, 'unknown') || '"',
+               dead_lettered_at = $2,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               wakeup_at = NULL,
+               waiting_event_key = NULL,
+               updated_at = $2
+           FROM expired e
+           WHERE w.id = e.id AND w.tenant_id = $1
+           RETURNING w.id, w.tenant_id, w.workflow_name, w.idempotency_key, w.status, w.input_json, w.output_json, w.error_message, w.attempt_count, w.max_attempts, w.lease_owner, w.lease_expires_at, w.wakeup_at, w.waiting_event_key, w.dead_lettered_at, w.dead_letter_reason, w.started_at, w.completed_at, w.created_at, w.updated_at`,
+          [tenantId, now.toISOString(), safeLimit],
+        ),
+      );
+      return rows.map(mapWorkflow);
+    });
+  }
+
+  /**
+   * Read-only operational queue metrics strictly isolated to one tenant via TenantScope + FORCE RLS.
+   */
+  async getQueueMetrics(
+    tenantId: string,
+    now: Date = new Date(),
+    manager?: EntityManager,
+  ): Promise<DurableQueueMetrics> {
+    return this.tenantScope.within(tenantId, manager, async (m) => {
+      // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
+      const rows = extractRows<RawQueueMetricsRow>(
+        await m.query(
+          `SELECT status, COUNT(*)::int AS cnt, MIN(created_at) AS oldest_created_at
+           FROM durable_workflows
+           WHERE tenant_id = $1
+           GROUP BY status`,
+          [tenantId],
+        ),
+      );
+
+      const counts: Record<DurableWorkflowStatus, number> = {
+        [DurableWorkflowStatus.PENDING]: 0,
+        [DurableWorkflowStatus.RUNNING]: 0,
+        [DurableWorkflowStatus.SLEEPING]: 0,
+        [DurableWorkflowStatus.WAITING_EVENT]: 0,
+        [DurableWorkflowStatus.COMPLETED]: 0,
+        [DurableWorkflowStatus.FAILED]: 0,
+        [DurableWorkflowStatus.DEAD_LETTER]: 0,
+        [DurableWorkflowStatus.CANCELLED]: 0,
+      };
+
+      const activeStatuses = new Set<DurableWorkflowStatus>([
+        DurableWorkflowStatus.PENDING,
+        DurableWorkflowStatus.RUNNING,
+        DurableWorkflowStatus.SLEEPING,
+        DurableWorkflowStatus.WAITING_EVENT,
+      ]);
+
+      let oldestQueuedAt: Date | null = null;
+      let total = 0;
+
+      for (const r of rows) {
+        const count = Number(r.cnt) || 0;
+        if (r.status in counts) {
+          counts[r.status] = count;
+        }
+        total += count;
+        if (activeStatuses.has(r.status) && r.oldest_created_at) {
+          const dt = toDate(r.oldest_created_at);
+          if (dt && (!oldestQueuedAt || dt.getTime() < oldestQueuedAt.getTime())) {
+            oldestQueuedAt = dt;
+          }
+        }
+      }
+
+      const activeQueued =
+        counts[DurableWorkflowStatus.PENDING] +
+        counts[DurableWorkflowStatus.RUNNING] +
+        counts[DurableWorkflowStatus.SLEEPING] +
+        counts[DurableWorkflowStatus.WAITING_EVENT];
+      const oldestQueuedAgeMs = oldestQueuedAt
+        ? Math.max(0, now.getTime() - oldestQueuedAt.getTime())
+        : null;
+      const denom = total > 0 ? total : 1;
+
+      return {
+        tenantId,
+        counts,
+        total,
+        activeQueued,
+        oldestQueuedAt,
+        oldestQueuedAgeMs,
+        dlqRate: Number((counts[DurableWorkflowStatus.DEAD_LETTER] / denom).toFixed(4)),
+        waitingEventRate: Number((counts[DurableWorkflowStatus.WAITING_EVENT] / denom).toFixed(4)),
+        computedAt: now,
+      };
     });
   }
 }

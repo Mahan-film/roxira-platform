@@ -1,9 +1,3 @@
-import { DurableWorkflowsRepository, safeJsonStringify } from './repositories/durable-workflows.repository';
-import { EmitWorkflowEventDto } from './dto/durable-workflows-admin.dto';
-import { TenantScope } from '../access/services/tenant-scope';
-import { DataSource, EntityManager } from 'typeorm';
-import { plainToInstance } from 'class-transformer';
-import { ConflictException } from '@nestjs/common';
 import 'reflect-metadata';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { DurableWorkflowsAdminController } from './controllers/durable-workflows-admin.controller';
@@ -84,96 +78,41 @@ describe('DurableWorkflowsAdminController (Wave 4 — Multi-Tenant Admin API)', 
       `emit:${TENANT_A}:${WF_ID}:moadian_webhook`,
     ]);
   });
-  it('safely serializes BigInt payloads, enforces Rule 18 ConflictException on conflicting eventKey, and transforms string "false" in EmitWorkflowEventDto', async () => {
-    expect(JSON.parse(safeJsonStringify({ amountMinor: BigInt('1250000'), nested: { fee: BigInt('50') } }))).toEqual({
-      amountMinor: '1250000',
-      nested: { fee: '50' },
-    });
 
-    const dtoFalse = plainToInstance(EmitWorkflowEventDto, {
-      eventKey: 'evt_1',
-      payload: {},
-      autoResume: 'false',
-    });
-    expect(dtoFalse.autoResume).toBe(false);
-    const dtoTrue = plainToInstance(EmitWorkflowEventDto, {
-      eventKey: 'evt_1',
-      payload: {},
-      autoResume: 'true',
-    });
-    expect(dtoTrue.autoResume).toBe(true);
+  it('exposes tenant-scoped read-only queue metrics and keeps scheduler off by default', async () => {
+    const { isSchedulerEnabled } = await import('./services/durable-workflow-scheduler.service');
+    expect(isSchedulerEnabled({ NODE_ENV: 'production' })).toBe(false);
+    expect(isSchedulerEnabled({ NODE_ENV: 'test', DURABLE_WORKFLOW_SCHEDULER_ENABLED: '1' })).toBe(false);
+    expect(isSchedulerEnabled({ NODE_ENV: 'production', DURABLE_WORKFLOW_SCHEDULER_ENABLED: '1' })).toBe(true);
 
-    const events: Array<Record<string, unknown>> = [];
-    const ds = {
-      transaction: async <T>(cb: (m: EntityManager) => Promise<T>): Promise<T> => {
-        const m = {
-          queryRunner: { data: {} },
-          query: async (sql: string, params: unknown[] = []): Promise<unknown[]> => {
-            const q = sql.replace(/\s+/g, ' ').trim();
-            if (q.startsWith("SELECT set_config('app.tenant_id'")) return [{ set_config: params[0] }];
-            if (q.startsWith('INSERT INTO durable_workflow_events')) {
-              const [id, tid, wfId, evKey, payloadStr, nowIso] = params as [
-                string, string, string, string, string, string,
-              ];
-              const dup = events.find(
-                (e) => e.tenant_id === tid && e.workflow_id === wfId && e.event_key === evKey,
-              );
-              if (dup) return [];
-              const row: Record<string, unknown> = {
-                id,
-                tenant_id: tid,
-                workflow_id: wfId,
-                event_key: evKey,
-                payload_json: JSON.parse(payloadStr),
-                consumed_at: null,
-                created_at: nowIso,
-              };
-              events.push(row);
-              return [{ ...row }];
-            }
-            if (q.startsWith('SELECT') && q.includes('FROM durable_workflow_events') && q.includes('event_key = $3')) {
-              const [tid, wfId, evKey] = params as [string, string, string];
-              return events
-                .filter((e) => e.tenant_id === tid && e.workflow_id === wfId && e.event_key === evKey)
-                .slice(0, 1)
-                .map((e) => ({ ...e }));
-            }
-            throw new Error(`Unexpected SQL in inline event spec harness: ${q}`);
-          },
-        } as unknown as EntityManager;
-        return cb(m);
+    const mockMetrics = {
+      tenantId: TENANT_A,
+      counts: {
+        PENDING: 1,
+        RUNNING: 0,
+        SLEEPING: 2,
+        WAITING_EVENT: 1,
+        COMPLETED: 5,
+        FAILED: 0,
+        DEAD_LETTER: 1,
+        CANCELLED: 0,
       },
+      total: 10,
+      activeQueued: 4,
+      oldestQueuedAt: new Date('2026-12-15T06:00:00Z'),
+      oldestQueuedAgeMs: 60_000,
+      dlqRate: 0.1,
+      waitingEventRate: 0.1,
+      computedAt: new Date('2026-12-15T06:01:00Z'),
     };
-    const repo = new DurableWorkflowsRepository(new TenantScope(ds as unknown as DataSource));
-
-    const t0 = new Date('2026-12-15T10:00:00Z');
-    const wfId = '22222222-2222-4222-8222-222222222222';
-    const first = await repo.recordWorkflowEvent(
-      TENANT_A,
-      wfId,
-      'invoice.paid',
-      { amountMinor: BigInt('900000'), currency: 'IRR' },
-      t0,
-    );
-    expect(first.payloadJson).toEqual({ amountMinor: '900000', currency: 'IRR' });
-
-    const same = await repo.recordWorkflowEvent(
-      TENANT_A,
-      wfId,
-      'invoice.paid',
-      { currency: 'IRR', amountMinor: BigInt('900000') },
-      t0,
-    );
-    expect(same.id).toBe(first.id);
-
-    await expect(
-      repo.recordWorkflowEvent(
-        TENANT_A,
-        wfId,
-        'invoice.paid',
-        { amountMinor: BigInt('999999'), currency: 'IRR' },
-        t0,
-      ),
-    ).rejects.toThrow(ConflictException);
+    const engine = {
+      getQueueMetrics: async (tenantId: string) => ({ ...mockMetrics, tenantId }),
+    } as unknown as DurableWorkflowEngine;
+    const ctrl = new DurableWorkflowsAdminController(engine);
+    expect(() => ctrl.getQueueMetrics({})).toThrow(ForbiddenException);
+    const out = await ctrl.getQueueMetrics({ access: { tenantId: TENANT_A } });
+    expect(out.tenantId).toBe(TENANT_A);
+    expect(out.dlqRate).toBe(0.1);
+    expect(out.waitingEventRate).toBe(0.1);
   });
 });

@@ -60,3 +60,26 @@ npm --prefix output_apps/enterprise_hub test -- --runInBand modules/durable_work
 ROXIRA_TEST_PG_HOST=127.0.0.1 ROXIRA_TEST_PG_PORT=<PORT> ROXIRA_TEST_PG_ADMIN_USER=rx ROXIRA_TEST_PG_ADMIN_PASSWORD=rx \
   npm --prefix output_apps/enterprise_hub test -- --runInBand modules/durable_workflows/durable-workflows.pg.spec.ts
 ```
+---
+
+## ۴. قابلیت‌های موج ۵ (ممیزی خودکار داخل Self-Heal، ابزارهای `ty`/`oxfmt`، زمان‌بند `SKIP LOCKED` و داشبورد تله‌متری)
+
+- **سیم‌کشی `pre_pr_auditor` و اسکنر `ty`/`oxfmt` در `run_factory_issue.py`:**
+  پیش از تأیید هر اجرا، `src/factory_pipeline/local_quality.py` به‌صورت خودکار `pre_pr_auditor` و (در صورت نصب بودن روی سیستم) ابزارهای Rust **`ty`** و **`oxfmt`** را اجرا می‌کند؛ در صورت نبود آن‌ها با وضعیت `skipped` عبور کرده و در صورت خطا فیدبک ساختاریافته را به دور بعدی Self-Heal می‌دهد.
+- **داشبورد فقط‌خواندنی تله‌متری ۳ خط (`scripts/dev/factory_dashboard.py`):**
+```bash
+# نمایش گزارش Markdown تجمیعی ۳ خط + نرخ موفقیت دور اول + هزینه هر PR
+python3 scripts/dev/factory_dashboard.py --reports-dir /tmp/factory-reports --format markdown
+
+# خروجی JSON ساختاریافته
+python3 scripts/dev/factory_dashboard.py --reports-dir /tmp/factory-reports --format json
+```
+- **فعال‌سازی زمان‌بند پس‌زمینه Durable Workflows (فقط پس از پایان Burn-in در `2026-12-16T14:07:26Z`):**
+  زمان‌بند `DurableWorkflowSchedulerService` به‌صورت پیش‌فرض خاموش است و فقط با `DURABLE_WORKFLOW_SCHEDULER_ENABLED=1` فعال می‌شود. اندپوینت فقط‌خواندنی متریک صف: `GET /enterprise-hub/ops/durable-workflows/metrics` (تحت `@Roles(UserRole.ADMIN)` و `TenantScope`).
+### حالت آفلاین سرور (اجرای محلی روی مک‌بوک بدون SSH/Docker)
+در زمان قطعی سرور `roxira-ci.local`، ممیزی پیش-از-پوش، تست‌های واحد پایتون و داشبورد تله‌متری مستقیماً از کلون مک‌بوک (`$HOME/dev/roxira-mac`) قابل اجرا هستند:
+```bash
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+python3 -m src.factory_pipeline.pre_pr_auditor --base origin/main
+python3 scripts/dev/factory_dashboard.py --docs-ops-dir docs/ops --format both
+```

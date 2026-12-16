@@ -170,3 +170,39 @@ export class WorkflowEventTimeoutError extends Error {
     this.name = 'WorkflowEventTimeoutError';
   }
 }
+export interface ClaimedDueWorkflow {
+  workflow: DurableWorkflowRecord;
+  previousStatus: DurableWorkflowStatus;
+}
+
+export interface DurableQueueMetrics {
+  tenantId: string;
+  counts: Record<DurableWorkflowStatus, number>;
+  total: number;
+  activeQueued: number;
+  oldestQueuedAt: Date | null;
+  oldestQueuedAgeMs: number | null;
+  dlqRate: number;
+  waitingEventRate: number;
+  computedAt: Date;
+}
+
+export interface SchedulerSweepOptions {
+  limit?: number;
+  leaseOwner?: string;
+  leaseTtlMs?: number;
+  now?: () => Date;
+}
+
+export interface SchedulerSweepSummary {
+  tenantId: string;
+  wokenSleeping: number;
+  expiredEventsDeadLettered: number;
+  recoveredStaleLocks: number;
+  resumedPendingOrEvent: number;
+  completed: number;
+  reSuspended: number;
+  deadLetteredOnRun: number;
+  failed: number;
+  claimedWorkflowIds: string[];
+}

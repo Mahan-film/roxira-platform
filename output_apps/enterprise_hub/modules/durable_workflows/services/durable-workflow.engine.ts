@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   DeadLetterListOptions,
+  DurableQueueMetrics,
   DurableStepContext,
   DurableStepStatus,
   DurableWorkflowHandler,
@@ -60,6 +61,40 @@ export class DurableWorkflowEngine {
     handler: DurableWorkflowHandler<TInput, TOutput>,
   ): void {
     this.handlers.set(workflowName, handler as DurableWorkflowHandler<Record<string, unknown>, unknown>);
+  }
+
+
+  getRegisteredWorkflowNames(): string[] {
+    return Array.from(this.handlers.keys());
+  }
+
+  async getQueueMetrics(
+    tenantId: string,
+    now: () => Date = () => new Date(),
+  ): Promise<DurableQueueMetrics> {
+    return this.repository.getQueueMetrics(tenantId, now());
+  }
+
+  /**
+   * Execute a workflow record that was already atomically claimed via `FOR UPDATE SKIP LOCKED`.
+   */
+  async runClaimedWorkflow<TOutput = unknown>(
+    claimed: DurableWorkflowRecord,
+    options: { leaseOwner?: string; leaseTtlMs?: number; now?: () => Date } = {},
+  ): Promise<DurableWorkflowResult<TOutput>> {
+    const handler = this.handlers.get(claimed.workflowName);
+    if (!handler) {
+      throw new Error(`No durable workflow handler registered for "${claimed.workflowName}"`);
+    }
+    return this.runOnClaimedRecord<Record<string, unknown>, TOutput>(
+      claimed,
+      handler as DurableWorkflowHandler<Record<string, unknown>, TOutput>,
+      {
+        leaseOwner: options.leaseOwner ?? DEFAULT_WORKER_ID,
+        leaseTtlMs: options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+        now: options.now ?? (() => new Date()),
+      },
+    );
   }
 
   async getWorkflow(tenantId: string, workflowId: string): Promise<DurableWorkflowRecord | null> {
@@ -351,6 +386,14 @@ export class DurableWorkflowEngine {
       throw new Error(`Could not claim lease for durable workflow ${workflow.id}`);
     }
 
+    return this.runOnClaimedRecord(claimed, handler, runtime);
+  }
+
+  private async runOnClaimedRecord<TInput extends Record<string, unknown>, TOutput>(
+    claimed: DurableWorkflowRecord,
+    handler: DurableWorkflowHandler<TInput, TOutput>,
+    runtime: { leaseOwner: string; leaseTtlMs: number; now: () => Date },
+  ): Promise<DurableWorkflowResult<TOutput>> {
     let stepCounter = 0;
     let stepsExecuted = 0;
     let stepsReplayed = 0;

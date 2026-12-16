@@ -6,6 +6,7 @@ export * from './dto/durable-workflows-admin.dto';
 export * from './controllers/durable-workflows-admin.controller';
 export * from './repositories/durable-workflows.repository';
 export * from './services/durable-workflow.engine';
+export * from './services/durable-workflow-scheduler.service';
 export * from './adapters/critical-workflows';
 export * from './adapters/enterprise-bridges';
 export * from './durable-workflows.module';

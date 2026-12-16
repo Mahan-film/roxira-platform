@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.factory_pipeline import provider_pool, python_hydrator, self_heal  # noqa: E402
+from src.factory_pipeline import local_quality, provider_pool, python_hydrator, self_heal  # noqa: E402
 
 VALID_EXECUTORS = ("opencode", "claude")
 DEFAULT_WORKTREES_ROOT = Path.home() / "roxira-wt" / "factory-runs"
@@ -168,6 +168,8 @@ def build_runner_env(
     env["AGENT_LEDGER_PATH"] = str(ledger_path)
     env["AGENT_SELF_HEAL_ROUNDS"] = str(max(0, int(max_heal_rounds)))
     env["AGENT_CI_COMMAND"] = ci_command
+    env["AGENT_PRE_PR_AUDIT"] = "1"
+    env["AGENT_NEXTGEN_TOOLS"] = "1"
     if env_file is not None:
         env["AGENT_ENV_FILE"] = str(env_file)
     if apply_mode:
@@ -194,6 +196,7 @@ def launch_issue(
     ci_command: str = self_heal.DEFAULT_CI_COMMAND,
     skip_hydrate: bool = False,
     skip_py_hydrate: bool = False,
+    skip_pre_pr_audit: bool = False,
     base_ref: str = "origin/main",
     base_env: dict[str, str] | None = None,
     runner=_run,
@@ -272,8 +275,44 @@ def launch_issue(
         proc = runner(cmd, cwd=wt_path, env=child_env, timeout=1800)
         parsed = parse_last_json_object(proc.stdout or "")
 
+        quality_report: dict[str, Any] = {"ok": True, "skipped": True}
+        extra_audit_heal_rounds = 0
+        if not skip_pre_pr_audit:
+            qr = local_quality.run_local_quality_gate(
+                wt_path,
+                base_ref=base_ref,
+                env=child_env,
+                runner=runner,
+            )
+            quality_report = qr.to_dict()
+            # If pre-PR audit or optional next-gen checks fail during apply, feed structured
+            # findings back into a bounded Self-Heal re-run before allowing push/completion.
+            remaining_heal = max(0, int(max_heal_rounds) - int(parsed.get("self_heal_rounds") or 0))
+            while apply_mode and not qr.ok and remaining_heal > 0:
+                extra_audit_heal_rounds += 1
+                remaining_heal -= 1
+                heal_env = dict(child_env)
+                heal_env["AGENT_SELF_HEAL_FEEDBACK"] = provider_pool.redact_secrets(
+                    qr.self_heal_feedback, merged_secrets
+                )
+                heal_env["AGENT_SELF_HEAL_ROUND"] = str(extra_audit_heal_rounds)
+                proc = runner(cmd, cwd=wt_path, env=heal_env, timeout=1800)
+                parsed = parse_last_json_object(proc.stdout or "")
+                qr = local_quality.run_local_quality_gate(
+                    wt_path,
+                    base_ref=base_ref,
+                    env=heal_env,
+                    runner=runner,
+                )
+                quality_report = qr.to_dict()
+
+        computed_status = parsed.get("status") or ("error" if proc.returncode != 0 else "ok")
+        if apply_mode and not skip_pre_pr_audit and not quality_report.get("ok", True):
+            computed_status = "audit-failed"
+        total_heal_rounds = int(parsed.get("self_heal_rounds") or 0) + extra_audit_heal_rounds
+
         result: dict[str, Any] = {
-            "status": parsed.get("status") or ("error" if proc.returncode != 0 else "ok"),
+            "status": computed_status,
             "mode": "apply" if apply_mode else "dry-run",
             "issue": issue_number,
             "executor": parsed.get("executor") or executor,
@@ -281,7 +320,7 @@ def launch_issue(
             "model": parsed.get("model", ""),
             "key_slot": parsed.get("key_slot", ""),
             "branch": parsed.get("branch", ""),
-            "self_heal_rounds": parsed.get("self_heal_rounds", 0),
+            "self_heal_rounds": total_heal_rounds,
             "ci_passed": parsed.get("ci_passed", False),
             "cost_usd": parsed.get("cost_usd", 0.0),
             "cost_breakdown": parsed.get("cost_breakdown", []),
@@ -290,6 +329,7 @@ def launch_issue(
             "pr_url": parsed.get("pr_url", ""),
             "hydrate": hydrate_info,
             "python_hydrate": py_hydrate_info,
+            "pre_pr_audit": quality_report,
             "returncode": proc.returncode,
             "duration_secs": round(time.monotonic() - started, 3),
         }
@@ -325,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base-ref", default="origin/main")
     ap.add_argument("--skip-hydrate", action="store_true")
     ap.add_argument("--skip-py-hydrate", action="store_true")
+    ap.add_argument("--skip-pre-pr-audit", action="store_true")
     ap.add_argument("--output-json", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -341,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         ci_command=args.ci_command,
         skip_hydrate=args.skip_hydrate,
         skip_py_hydrate=args.skip_py_hydrate,
+        skip_pre_pr_audit=args.skip_pre_pr_audit,
         base_ref=args.base_ref,
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False)

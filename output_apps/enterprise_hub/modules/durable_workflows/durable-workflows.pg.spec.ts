@@ -25,6 +25,7 @@ import {
 } from './durable-workflow.types';
 import { DurableWorkflowsRepository } from './repositories/durable-workflows.repository';
 import { DurableWorkflowEngine } from './services/durable-workflow.engine';
+import { DurableWorkflowSchedulerService } from './services/durable-workflow-scheduler.service';
 
 describePg('DurableWorkflowEngine Wave 3 on real PostgreSQL 17 (roxira_app FORCE RLS)', () => {
   let testDb: TestDatabaseContext;
@@ -249,5 +250,149 @@ describePg('DurableWorkflowEngine Wave 3 on real PostgreSQL 17 (roxira_app FORCE
     const saved = await repo.findWorkflowById(TEST_T1, r1.workflowId);
     expect(saved?.status).toBe(DurableWorkflowStatus.DEAD_LETTER);
     expect(saved?.deadLetterReason).toContain('Timed out waiting for durable workflow event');
+  });
+
+  it('executes two concurrent schedulers on due SLEEPING workflows with FOR UPDATE SKIP LOCKED and zero duplicate runs', async () => {
+    const executionCounts = new Map<string, number>();
+
+    const raceHandler = async (ctx: DurableStepContext, input: { jobTag: string }) => {
+      await ctx.step('before_sleep', async () => ({ queued: input.jobTag }));
+      await ctx.sleep('scheduled_wait', 15_000);
+      return ctx.step('after_sleep', async () => {
+        // Small async yield widens overlap window between concurrent workers
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        executionCounts.set(input.jobTag, (executionCounts.get(input.jobTag) ?? 0) + 1);
+        return { finished: input.jobTag };
+      });
+    };
+
+    const repoA = new DurableWorkflowsRepository(testDb.scope);
+    const engineA = new DurableWorkflowEngine(repoA);
+    engineA.registerWorkflow('pg.race.sleep', raceHandler);
+    const schedulerA = new DurableWorkflowSchedulerService(repoA, engineA);
+
+    const repoB = new DurableWorkflowsRepository(testDb.scope);
+    const engineB = new DurableWorkflowEngine(repoB);
+    engineB.registerWorkflow('pg.race.sleep', raceHandler);
+    const schedulerB = new DurableWorkflowSchedulerService(repoB, engineB);
+
+    const t0 = new Date('2026-12-15T14:00:00Z');
+    const tags = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6'];
+    const ids: string[] = [];
+    for (const tag of tags) {
+      const r = await engineA.startOrResume(
+        TEST_T1,
+        'pg.race.sleep',
+        `race-${tag}`,
+        { jobTag: tag },
+        raceHandler,
+        { now: () => t0 },
+      );
+      expect(r.status).toBe(DurableWorkflowStatus.SLEEPING);
+      ids.push(r.workflowId);
+    }
+
+    const tWake = new Date('2026-12-15T14:01:00Z');
+    // Launch two concurrent schedulers against the exact same 6 due workflows (batch limit 3 each)
+    const [sumA, sumB] = await Promise.all([
+      schedulerA.sweepTenant(TEST_T1, {
+        limit: 3,
+        leaseOwner: 'worker-race-A',
+        leaseTtlMs: 30_000,
+        now: () => tWake,
+      }),
+      schedulerB.sweepTenant(TEST_T1, {
+        limit: 3,
+        leaseOwner: 'worker-race-B',
+        leaseTtlMs: 30_000,
+        now: () => tWake,
+      }),
+    ]);
+
+    // Finish any remaining if one worker grabbed fewer due to lock contention
+    const drain = await schedulerA.sweepTenant(TEST_T1, {
+      limit: 10,
+      leaseOwner: 'worker-race-A',
+      leaseTtlMs: 30_000,
+      now: () => tWake,
+    });
+
+    const claimedA = new Set(sumA.claimedWorkflowIds);
+    const claimedB = new Set(sumB.claimedWorkflowIds);
+    const intersection = [...claimedA].filter((id) => claimedB.has(id));
+    expect(intersection).toEqual([]);
+
+    const totalCompleted = sumA.completed + sumB.completed + drain.completed;
+    expect(totalCompleted).toBe(tags.length);
+    for (const tag of tags) {
+      expect(executionCounts.get(tag)).toBe(1);
+    }
+    for (const id of ids) {
+      const rec = await repoA.findWorkflowById(TEST_T1, id);
+      expect(rec?.status).toBe(DurableWorkflowStatus.COMPLETED);
+    }
+  });
+
+  it('dead-letters expired WAITING_EVENT, recovers stale RUNNING locks via scheduler, and isolates queue metrics per tenant', async () => {
+    const repoS = new DurableWorkflowsRepository(testDb.scope);
+    const engineS = new DurableWorkflowEngine(repoS);
+    const scheduler = new DurableWorkflowSchedulerService(repoS, engineS);
+
+    const expireHandler = async (ctx: DurableStepContext) => ctx.waitForEvent('missing_evt', 5_000);
+    const staleHandler = async (ctx: DurableStepContext) => ctx.step('finish_stale', async () => ({ ok: true }));
+    const openWaitHandler = async (ctx: DurableStepContext) => ctx.waitForEvent('open_evt', 3_600_000);
+
+    engineS.registerWorkflow('pg.sched.expire', expireHandler);
+    engineS.registerWorkflow('pg.sched.stale', staleHandler);
+    engineS.registerWorkflow('pg.sched.open_wait', openWaitHandler);
+
+    const t0 = new Date('2026-12-15T15:00:00Z');
+    const expWf = await engineS.startOrResume(TEST_T2, 'pg.sched.expire', 'sched-exp-1', {}, expireHandler, { now: () => t0 });
+    expect(expWf.status).toBe(DurableWorkflowStatus.WAITING_EVENT);
+
+    const openWf = await engineS.startOrResume(TEST_T2, 'pg.sched.open_wait', 'sched-open-1', {}, openWaitHandler, { now: () => t0 });
+    expect(openWf.status).toBe(DurableWorkflowStatus.WAITING_EVENT);
+
+    // Create a stale RUNNING lock directly in PG for TEST_T2
+    const staleRow = await repoS.createOrGetWorkflow(TEST_T2, {
+      workflowName: 'pg.sched.stale',
+      idempotencyKey: 'sched-stale-1',
+      inputJson: {},
+      maxAttempts: 3,
+      now: t0,
+    });
+    await testDb.rawQuery(
+      `UPDATE "durable_workflows"
+       SET "status" = 'RUNNING', "lease_owner" = 'dead-pod', "lease_expires_at" = $1
+       WHERE "id" = $2`,
+      ['2026-12-15T15:00:05Z', staleRow.id],
+    );
+
+    const tSweep = new Date('2026-12-15T15:00:30Z');
+    const summary = await scheduler.sweepTenant(TEST_T2, {
+      limit: 20,
+      leaseOwner: 'scheduler-test',
+      now: () => tSweep,
+    });
+    expect(summary.expiredEventsDeadLettered).toBeGreaterThanOrEqual(1);
+    expect(summary.recoveredStaleLocks).toBeGreaterThanOrEqual(1);
+    expect(summary.completed).toBeGreaterThanOrEqual(1);
+
+    const expiredAfter = await repoS.findWorkflowById(TEST_T2, expWf.workflowId);
+    expect(expiredAfter?.status).toBe(DurableWorkflowStatus.DEAD_LETTER);
+
+    // Multi-tenant queue metrics isolation under roxira_app + FORCE RLS
+    const mT1 = await engineS.getQueueMetrics(TEST_T1, () => tSweep);
+    const mT2 = await engineS.getQueueMetrics(TEST_T2, () => tSweep);
+    expect(mT1.tenantId).toBe(TEST_T1);
+    expect(mT2.tenantId).toBe(TEST_T2);
+    expect(mT2.counts[DurableWorkflowStatus.WAITING_EVENT]).toBe(1);
+    expect(mT2.counts[DurableWorkflowStatus.DEAD_LETTER]).toBeGreaterThanOrEqual(1);
+    expect(mT2.activeQueued).toBe(1);
+    expect(mT2.oldestQueuedAt).not.toBeNull();
+    expect(mT2.dlqRate).toBeGreaterThan(0);
+    expect(mT2.waitingEventRate).toBeGreaterThan(0);
+    // Tenant 1 has zero WAITING_EVENT workflows from Tenant 2
+    expect(mT1.counts[DurableWorkflowStatus.WAITING_EVENT]).toBe(0);
   });
 });
