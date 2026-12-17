@@ -210,9 +210,10 @@ fi
 
 if [ "$DO_LOCAL_REVIEW" -eq 1 ]; then
   echo "== local-review (gateway=$GATEWAY_URL, chunk_chars=$CHUNK_CHARS)"
-  GW_ROOT="${GATEWAY_URL%/v1}"
-  GW_ROOT="${GW_ROOT%/}"
-  if ! printf '%s' "$GATEWAY_URL" | grep -Eq '^http://127\.0\.0\.1(:[0-9]+)?(/.*)?$'; then
+  GATEWAY_NORM="${GATEWAY_URL%/}"
+  GW_ROOT="${GATEWAY_NORM%/v1}"
+  GW_V1="${GW_ROOT}/v1"
+  if ! printf '%s' "$GATEWAY_NORM" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/v1)?$'; then
     echo "SKIP local-review: non-127.0.0.1 gateway URL rejected"
   elif [ "$DRY_RUN" -eq 1 ]; then
     echo "  would probe $GW_ROOT/health and run review_desk.py --diff-file <tmp> --chunk-chars $CHUNK_CHARS --fail-on-blocker"
@@ -265,7 +266,7 @@ PY_KEY
     if [ -z "$KEY_VAL" ]; then
       echo "SKIP local-review: no gateway key found (env or mode-600 file)"
     else
-      TMP_DIFF="$(mktemp "${TMPDIR:-/tmp}/roxira_preflight.XXXXXX")"
+      TMP_DIFF="$(mktemp "${TMPDIR:-/tmp}/roxira_preflight.XXXXXXXXXX")"
       trap 'rm -f "$TMP_DIFF"' EXIT
       git diff "$MERGE_BASE" > "$TMP_DIFF"
       if [ ! -s "$TMP_DIFF" ]; then
@@ -274,7 +275,7 @@ PY_KEY
         BIFROST_API_KEY="$KEY_VAL" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
           "$PY_BIN" scripts/dev/review_desk.py \
             --diff-file "$TMP_DIFF" \
-            --gateway-url "$GATEWAY_URL" \
+            --gateway-url "$GW_V1" \
             --chunk-chars "$CHUNK_CHARS" \
             --fail-on-blocker
       fi

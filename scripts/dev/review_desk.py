@@ -1683,7 +1683,12 @@ def review_diff_file(
     except (OSError, ValueError):
         ladder = None
     effective_chunk_chars = min(max(1_000, chunk_chars), LOCAL_MAX_CHUNK_CHARS)
-    if chunk_chars > LOCAL_MAX_CHUNK_CHARS:
+    if chunk_chars < 1_000:
+        log(
+            f"local-diff: clamping chunk_chars {chunk_chars} -> 1000 (minimum)",
+            file=sys.stderr,
+        )
+    elif chunk_chars > LOCAL_MAX_CHUNK_CHARS:
         log(
             f"local-diff: capping chunk_chars {chunk_chars} -> {LOCAL_MAX_CHUNK_CHARS} to avoid http504",
             file=sys.stderr,

@@ -194,6 +194,19 @@ def test_preflight_runs_chunked_local_review_against_stub(tmp_path: Path) -> Non
         assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
         assert "Verdict: no blocker" in res.stdout
         assert "preflight_pr: PASS" in res.stdout
+
+        # Also accept loopback gateway URL without /v1 suffix
+        res_no_v1 = subprocess.run(
+            ["bash", "scripts/dev/preflight_pr.sh", "--base", "origin/main", "--gateway-url", f"http://127.0.0.1:{port}"],
+            cwd=str(repo),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_no_v1.returncode == 0, f"stdout={res_no_v1.stdout}\nstderr={res_no_v1.stderr}"
+        assert "Verdict: no blocker" in res_no_v1.stdout
+        assert "preflight_pr: PASS" in res_no_v1.stdout
     finally:
         srv.shutdown()
         srv.server_close()

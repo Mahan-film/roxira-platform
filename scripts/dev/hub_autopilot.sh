@@ -133,8 +133,10 @@ def _parse_int_id_env(name: str) -> set[int] | None:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
         return None
-    ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
-    return ids or None
+    tokens = [x.strip() for x in raw.split(",") if x.strip()]
+    if not tokens or any(not tok.isdigit() or int(tok) <= 0 for tok in tokens):
+        raise ValueError(f"{name} contains invalid integer ID(s): {raw!r}")
+    return {int(tok) for tok in tokens}
 
 
 def _decode_json_stream(raw: str) -> list[dict]:
@@ -188,16 +190,26 @@ def load_gate_policy() -> dict:
         str(x).lower() for x in (data.get("block_title_markers") or list(DEFAULT_BLOCK_TITLE_MARKERS))
     )
     owner_ids_env = _parse_int_id_env("HUB_OWNER_APPROVER_IDS")
-    owner_ids = (
-        owner_ids_env
-        if owner_ids_env is not None
-        else {int(x) for x in (data.get("owner_approver_ids") or []) if isinstance(x, int)}
-    )
+    owner_key_present = "owner_approver_ids" in data
+    if owner_ids_env is not None:
+        owner_ids = owner_ids_env
+        owner_ids_source = "env"
+    elif owner_key_present:
+        raw_owner_ids = data["owner_approver_ids"]
+        if not isinstance(raw_owner_ids, list):
+            raise ValueError("owner_approver_ids in merge_gate config must be a list of integers")
+        owner_ids = {int(x) for x in raw_owner_ids if isinstance(x, int) and not isinstance(x, bool)}
+        # Intentional fail-closed default per merge_gate.example.toml:
+        # `owner_approver_ids = []` refuses protected-path auto-merge.
+        owner_ids_source = "config_empty" if not owner_ids else "config"
+    else:
+        owner_ids = set()
+        owner_ids_source = "missing"
     rev_ids_env = _parse_int_id_env("HUB_REVIEW_AUTHOR_IDS")
     review_author_ids = (
         rev_ids_env
         if rev_ids_env is not None
-        else {int(x) for x in (data.get("review_comment_author_ids") or []) if isinstance(x, int)}
+        else {int(x) for x in (data.get("review_comment_author_ids") or []) if isinstance(x, int) and not isinstance(x, bool)}
     )
     review_authors = {
         str(x) for x in (data.get("review_comment_authors") or sorted(DEFAULT_REVIEW_AUTHORS))
@@ -214,6 +226,7 @@ def load_gate_policy() -> dict:
         "block_labels": block_labels,
         "block_title_markers": block_title_markers,
         "owner_approver_ids": owner_ids,
+        "owner_approver_ids_source": owner_ids_source,
         "review_author_ids": review_author_ids,
         "review_authors": review_authors,
         "pause_file": pause_file,
@@ -265,11 +278,19 @@ def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict)
     """Fail-closed OWNER-OK verification requiring REST numeric `user.id` in owner_approver_ids."""
     owner_ids: set[int] = policy["owner_approver_ids"]
     if not owner_ids:
-        print(
-            f"ERROR #{pr_num}: owner_approver_ids is empty/missing in both config and HUB_OWNER_APPROVER_IDS; "
-            "failing closed on OWNER-OK",
-            file=sys.stderr,
-        )
+        src = policy.get("owner_approver_ids_source", "missing")
+        if src == "config_empty":
+            print(
+                f"ERROR #{pr_num}: owner_approver_ids = [] intentionally refuses protected-path auto-merge "
+                "(set HUB_OWNER_APPROVER_IDS or populate owner_approver_ids to allow)",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"ERROR #{pr_num}: owner_approver_ids key is missing from config and HUB_OWNER_APPROVER_IDS is unset; "
+                "failing closed on OWNER-OK",
+                file=sys.stderr,
+            )
         return False
     head_low = head_sha.lower()
     for c in comments:
@@ -418,8 +439,14 @@ def auto_fix_pr_migrations(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def enqueue_pr(pr_num: int, label_prefix: str = "", *, gate_paused: bool = False) -> None:
-    if gate_paused:
+def enqueue_pr(
+    pr_num: int,
+    label_prefix: str = "",
+    *,
+    pause_file: Path | None = None,
+    gate_paused: bool = False,
+) -> None:
+    if gate_paused or (pause_file is not None and pause_file.exists()):
         print(f"merge-gate-paused: would queue {label_prefix}#{pr_num}")
         return
     if NO_MERGE:
@@ -458,8 +485,7 @@ def main() -> int:
     protected: list[str] = policy["protected_globs"]
     block_labels: set[str] = policy["block_labels"]
     block_title_markers: tuple[str, ...] = policy["block_title_markers"]
-    gate_paused = policy["pause_file"].exists()
-    if gate_paused:
+    if policy["pause_file"].exists():
         print(f"merge-gate PAUSE active ({policy['pause_file']}): merge/enqueue disabled")
 
     supports_open_prs = check_migration_ids_supports_open_prs()
@@ -542,7 +568,7 @@ def main() -> int:
             re.match(r"^data/legal/staged/[^/]+\.jsonl$", p) for p in file_paths
         ):
             if not bad and mergeable == "MERGEABLE" and not auto_merge and "merge-queue" not in labels:
-                enqueue_pr(n, "relay ", gate_paused=gate_paused)
+                enqueue_pr(n, "relay ", pause_file=policy["pause_file"])
             continue
 
         comments = fetch_issue_comments(n)
@@ -597,7 +623,7 @@ def main() -> int:
             if hits and not has_owner_ok(n, head_sha, comments, policy):
                 print(f"needs-owner-ok #{n} {head_sha[:7]} ({hits[0]})")
             else:
-                enqueue_pr(n, gate_paused=gate_paused)
+                enqueue_pr(n, pause_file=policy["pause_file"])
 
     print_issue_592_reports()
     return 0

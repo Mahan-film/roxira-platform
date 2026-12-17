@@ -265,4 +265,76 @@ def test_detects_stale_migration_and_respects_reserved_1740_id(tmp_path: Path) -
     assert res.returncode == 0, res.stderr
     m = re.search(r"next_id=(\d+)", res.stdout)
     assert m, res.stdout
-    assert m.group(1) != "1789900155000"
+    next_id = m.group(1)
+    assert next_id == "1789900156000"
+
+
+def test_invalid_id_env_fails_closed_and_empty_config_refuses_protected_merge(tmp_path: Path) -> None:
+    sha = "6666666aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    mig_path = "output_apps/enterprise_hub/migrations/1789999999000-ProtectedMig.ts"
+    state = {
+        "runs": [],
+        "prs": [
+            {"number": 2010, "title": "feat: protected", "isDraft": False, "headRefName": "feat/mig", "files": [{"path": mig_path}], "labels": []},
+        ],
+        "views": {
+            "2010": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": mig_path}]},
+        },
+        "comments": {
+            "2010": [
+                _bot_comment(f"Cross-family review @ {sha}\nVerdict: no blocker"),
+                {"user": {"id": 243877284, "login": "owner"}, "body": f"OWNER-OK #2010 {sha[:7]}"},
+            ],
+        },
+    }
+
+    # 1. Invalid non-empty HUB_OWNER_APPROVER_IDS fails closed (never falls back silently)
+    res_bad_env, calls_bad = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge"],
+        extra_env={"HUB_OWNER_APPROVER_IDS": "abc"},
+    )
+    assert res_bad_env.returncode != 0
+    assert "HUB_OWNER_APPROVER_IDS" in res_bad_env.stderr
+    assert "pr merge" not in calls_bad
+
+    # 2. Invalid non-empty HUB_REVIEW_AUTHOR_IDS also fails closed
+    res_bad_rev, calls_rev = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge"],
+        extra_env={"HUB_REVIEW_AUTHOR_IDS": "123,bad"},
+    )
+    assert res_bad_rev.returncode != 0
+    assert "HUB_REVIEW_AUTHOR_IDS" in res_bad_rev.stderr
+    assert "pr merge" not in calls_rev
+
+    # 3. Empty owner_approver_ids = [] in config intentionally refuses protected-path auto-merge
+    res_empty_cfg, calls_empty = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge"],
+    )
+    assert res_empty_cfg.returncode == 0, res_empty_cfg.stderr
+    assert "owner_approver_ids = [] intentionally refuses protected-path auto-merge" in res_empty_cfg.stderr
+    assert "needs-owner-ok #2010" in res_empty_cfg.stdout
+    assert "pr merge 2010" not in calls_empty
+
+    # 4. Missing owner_approver_ids key in TOML reports missing key distinctly and still fails closed
+    no_key_toml = tmp_path / "missing_owner_key.toml"
+    lines = [
+        ln for ln in EXAMPLE_TOML.read_text(encoding="utf-8").splitlines()
+        if not ln.strip().startswith("owner_approver_ids")
+    ]
+    no_key_toml.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    res_missing_key, calls_missing = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge"],
+        extra_env={"MERGE_GATE_CONFIG": str(no_key_toml)},
+    )
+    assert res_missing_key.returncode == 0, res_missing_key.stderr
+    assert "owner_approver_ids key is missing from config" in res_missing_key.stderr
+    assert "needs-owner-ok #2010" in res_missing_key.stdout
+    assert "pr merge 2010" not in calls_missing

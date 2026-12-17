@@ -638,15 +638,18 @@ def test_review_diff_file_pauses_between_chunks_caps_size_and_retries_429(tmp_pa
     import json as _json
     import threading
 
+    calls_lock = threading.Lock()
     calls = {"count": 0, "sizes": []}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             ln = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(ln).decode("utf-8")
-            calls["count"] += 1
-            calls["sizes"].append(len(body))
-            if calls["count"] == 1:
+            with calls_lock:
+                calls["count"] += 1
+                call_no = calls["count"]
+                calls["sizes"].append(len(body))
+            if call_no == 1:
                 self.send_response(429)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -707,6 +710,25 @@ def test_review_diff_file_pauses_between_chunks_caps_size_and_retries_429(tmp_pa
         assert any(s >= 3.0 for s in sleeps)  # Mistral code 1300 backoff
         assert 1.5 in sleeps  # inter-chunk pause
         assert all(sz < 70_000 for sz in calls["sizes"])  # capped below 90k (includes prompt)
+
+        # Lower-bound clamp warning (< 1000)
+        logs: list[str] = []
+        small_diff = tmp_path / "small.diff"
+        small_diff.write_text(
+            "diff --git a/s.py b/s.py\n--- /dev/null\n+++ b/s.py\n@@ -0,0 +1 @@\n+x = 1\n",
+            encoding="utf-8",
+        )
+        out_low = rd.review_diff_file(
+            small_diff,
+            gateway_url=f"http://127.0.0.1:{port}/v1",
+            gateway_models=["acme/code-model-test"],
+            chunk_chars=200,
+            chunk_pause=0.0,
+            sleep=sleeps.append,
+            log=lambda msg, **_kw: logs.append(str(msg)),
+        )
+        assert out_low.verdict == "no blocker"
+        assert any("200 -> 1000" in ln for ln in logs)
     finally:
         srv.shutdown()
         srv.server_close()
