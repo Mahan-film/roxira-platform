@@ -127,7 +127,7 @@ export class AgentStepBudgetTracker {
       stepsExecuted: this.stepsExecuted + 1,
       activeElapsedMs: this.activeElapsedMs + Math.max(0, opts.activeStepDurationMs ?? 0),
       externalCallsUsed: this.externalCallsUsed + (opts.externalCall ? 1 : 0),
-      tokensUsed: this.tokensUsed + (opts.tokensUsed && opts.tokensUsed > 0 ? opts.tokensUsed : 0),
+      tokensUsed: this.tokensUsed + Math.max(0, opts.tokensUsed ?? 0),
     };
     this.assertProjected(projected);
     this.stepsExecuted = projected.stepsExecuted;

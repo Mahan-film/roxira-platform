@@ -3,6 +3,14 @@ import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import { CompensationPersistenceStore, PersistedCompensationRecord } from '../compensation.engine';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertUuid(value: string, fieldName: string): void {
+  if (typeof value !== 'string' || !UUID_RE.test(value)) {
+    throw new Error(`DurableWorkflowCompensationsRepository requires a valid UUID for ${fieldName}`);
+  }
+}
+
 type RawCompensationRow = {
   workflow_id: string;
   tenant_id: string;
@@ -21,6 +29,7 @@ export class DurableWorkflowCompensationsRepository implements CompensationPersi
   constructor(private readonly tenantScope: TenantScope) {}
 
   async saveRegistered(rec: PersistedCompensationRecord, manager?: EntityManager): Promise<void> {
+    assertUuid(rec.workflowId, 'workflowId');
     await this.tenantScope.within(rec.tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
       await m.query(
@@ -58,6 +67,7 @@ export class DurableWorkflowCompensationsRepository implements CompensationPersi
     errorMessage?: string,
     manager?: EntityManager,
   ): Promise<void> {
+    assertUuid(workflowId, 'workflowId');
     await this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
       await m.query(
@@ -78,6 +88,7 @@ export class DurableWorkflowCompensationsRepository implements CompensationPersi
     workflowId: string,
     manager?: EntityManager,
   ): Promise<PersistedCompensationRecord[]> {
+    assertUuid(workflowId, 'workflowId');
     return this.tenantScope.within(tenantId, manager, async (m) => {
       // tenant-scope-ok: executed inside TenantScope transaction with set_config('app.tenant_id', $1, true)
       const rows = (await m.query(

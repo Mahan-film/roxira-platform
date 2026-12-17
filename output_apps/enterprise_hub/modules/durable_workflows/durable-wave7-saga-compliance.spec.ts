@@ -229,14 +229,14 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
     ).rejects.toThrow('ERR_CERT_EXPIRED');
 
     const svc = new DlqBatchReplayService(repo, tenantScope);
-    const preview = await svc.replayBatch({ tenantId: T1, errorCode: 'ERR_CERT_EXPIRED' });
+    const preview = await svc.replayBatch({ tenantId: T1, callerTenantId: T1, errorCode: 'ERR_CERT_EXPIRED' });
     expect(preview.dryRun).toBe(true);
     expect(preview.matchedCount).toBe(1);
     expect(preview.requeuedCount).toBe(0);
     expect(preview.diffs[0].beforeStatus).toBe(DurableWorkflowStatus.DEAD_LETTER);
     expect(preview.diffs[0].afterStatus).toBe(DurableWorkflowStatus.PENDING);
 
-    const applied = await svc.replayBatch({ tenantId: T1, errorCode: 'ERR_CERT_EXPIRED', dryRun: false });
+    const applied = await svc.replayBatch({ tenantId: T1, callerTenantId: T1, errorCode: 'ERR_CERT_EXPIRED', dryRun: false });
     expect(applied.dryRun).toBe(false);
     expect(applied.requeuedCount).toBe(1);
   });
@@ -336,6 +336,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
                 string | null,
               ];
               if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on insert');
+              if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(wid)) throw new Error(`Invalid UUID workflow_id on insert: ${wid}`);
               const existing = rows.find((r) => r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey);
               if (existing) {
                 if (existing.status !== 'COMPENSATED') {
@@ -367,6 +368,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
                 string | null,
               ];
               if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on update');
+              if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(wid)) throw new Error(`Invalid UUID workflow_id on update: ${wid}`);
               const target = rows.find(
                 (r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid && r.step_key === sKey,
               );
@@ -380,6 +382,7 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
               expect(sql).toContain('WHERE "tenant_id" = $1');
               const [tid, wid] = params as [string, string];
               if (tid !== activeTenant) throw new Error('RLS violation: tenant mismatch on select');
+              if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(wid)) throw new Error(`Invalid UUID workflow_id on select: ${wid}`);
               return rows
                 .filter((r) => r.tenant_id === activeTenant && r.tenant_id === tid && r.workflow_id === wid)
                 .sort((a, b) => a.step_order - b.step_order);
@@ -396,18 +399,18 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
     const runSpy = jest.spyOn(scope, 'run');
 
     const saga = new SagaCompensationEngine(compRepo, scope);
-    await saga.registerDurable(T1, 'wf-rls-1', 'ir_send_packet', async () => undefined);
+    await saga.registerDurable(T1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'ir_send_packet', async () => undefined);
     expect(runSpy).toHaveBeenCalledWith(T1, expect.any(Function));
     expect(boundTenants).toContain(T1);
 
-    const t1Loaded = await compRepo.loadForWorkflow(T1, 'wf-rls-1');
-    const t2Loaded = await compRepo.loadForWorkflow(T2, 'wf-rls-1');
+    const t1Loaded = await compRepo.loadForWorkflow(T1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const t2Loaded = await compRepo.loadForWorkflow(T2, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     expect(t1Loaded).toHaveLength(1);
     expect(t2Loaded).toHaveLength(0);
 
-    const report = await saga.rollbackAll(T1, 'wf-rls-1', 'test-rls-rollback');
+    const report = await saga.rollbackAll(T1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'test-rls-rollback');
     expect(report.phaseStatus).toBe('COMPENSATED');
-    expect((await compRepo.loadForWorkflow(T1, 'wf-rls-1'))[0].status).toBe('COMPENSATED');
+    expect((await compRepo.loadForWorkflow(T1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))[0].status).toBe('COMPENSATED');
 
     // Verify Iran Moadian adapter rolls back exactly once (no double rollback) when poll fails
     const { engine } = buildEngine();
@@ -432,7 +435,10 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
       }),
     ).rejects.toThrow('POLL_TIMEOUT');
     expect(rollbacks).toHaveLength(1);
-    expect((await compRepo.loadForWorkflow(T1, 'INV-IR-FAIL'))[0]?.status).toBe('COMPENSATED');
+    const irRows = rows.filter((r) => r.tenant_id === T1 && r.step_key === 'ir_send_packet' && r.workflow_id !== 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    expect(irRows).toHaveLength(1);
+    expect(irRows[0].workflow_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect((await compRepo.loadForWorkflow(T1, irRows[0].workflow_id))[0]?.status).toBe('COMPENSATED');
 
     // Verify invalid inputs rejected cleanly in isWithinMyInvoisCancelWindow & event-waiter policy
     expect(() => isWithinMyInvoisCancelWindow('not-a-date', Date.now(), 72)).toThrow('Invalid MyInvois issuedAtIso');
@@ -447,23 +453,25 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
         null,
       ),
     ).toEqual({ action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: 'high' });
-    expect(
-      resolveEventWaitState(
-        { eventKey: 'nan-wait', priority: 'low', deadlineAtMs: Number.NaN, onTimeout: 'fail' },
-        1_000,
-        null,
-      ),
-    ).toMatchObject({ action: 'timeout-fail' });
+    const nanDec = resolveEventWaitState(
+      { eventKey: 'nan-wait', priority: 'low', deadlineAtMs: Number.NaN, onTimeout: 'fail' },
+      1_000,
+      null,
+    );
+    expect(nanDec.action).toBe('timeout-fail');
+    if (nanDec.action === 'timeout-fail') {
+      expect(nanDec.reason).toContain('invalid deadline (NaN)');
+    }
 
     // ON CONFLICT in saveRegistered must NOT regress COMPENSATED back to REGISTERED
     await compRepo.saveRegistered({
-      workflowId: 'wf-rls-1',
+      workflowId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       tenantId: T1,
       stepKey: 'ir_send_packet',
       order: 9,
       status: 'REGISTERED',
     });
-    expect((await compRepo.loadForWorkflow(T1, 'wf-rls-1'))[0].status).toBe('COMPENSATED');
+    expect((await compRepo.loadForWorkflow(T1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))[0].status).toBe('COMPENSATED');
 
     // SagaCompensationEngine deduplicates repeated registrations for the same stepKey on retry
     const retryExecuted: string[] = [];
@@ -486,5 +494,63 @@ describe('Wave 7 Agentic Saga, Step Budgets, Event Policies, DLQ Replay & IR/DE/
     const dlqSvc = new DlqBatchReplayService(dlqRepo, dlqScope);
     await expect(dlqSvc.replayBatch({ tenantId: T1, callerTenantId: T2 })).rejects.toThrow('Tenant mismatch');
     await expect(dlqSvc.replayBatch({ tenantId: T1, callerTenantId: '' })).rejects.toThrow('Tenant mismatch');
+    await expect(
+      dlqSvc.replayBatch({ tenantId: T1, callerTenantId: undefined as unknown as string }),
+    ).rejects.toThrow('Tenant mismatch or missing callerTenantId');
+
+    // Verify DE and MY adapters persist compensations using valid PostgreSQL UUIDs and handle MY outside-72h cleanly
+    const deWithRepo = createGermanyEn16931Adapter(engine, {
+      signCloudTse: async () => ({ tseSignatureCounter: 'TSE-UUID-1' }),
+      transmitPeppol: async () => ({ peppolTransmissionId: 'PEPPOL-UUID-1' }),
+      cancelPeppolTransmission: async () => undefined,
+      compensationStore: compRepo,
+      tenantScope: scope,
+    });
+    const deRes = await deWithRepo.submitDocument(T1, {
+      invoiceNumber: 'DE-UUID-1',
+      leitwegId: '991-00000-01',
+      format: 'XRechnung',
+      grossEurDecimal: '100.00',
+    });
+    expect(deRes.accepted).toBe(true);
+    await deWithRepo.compensateDocument!(
+      T1,
+      {
+        invoiceNumber: 'DE-UUID-1',
+        leitwegId: '991-00000-01',
+        format: 'XRechnung',
+        grossEurDecimal: '100.00',
+        peppolTransmissionId: 'PEPPOL-UUID-1',
+      },
+      'manual-cancel',
+    );
+
+    const oldIssuedMs = Date.parse('2026-12-01T00:00:00Z');
+    const myLate = createMalaysiaMyInvoisAdapter(engine, {
+      submitBatch: async () => ({ lhdnUuid: 'MY-LATE-UUID', accepted: true }),
+      cancelWithinWindow: async () => undefined,
+      nowMs: () => oldIssuedMs + 80 * 3_600_000,
+      compensationStore: compRepo,
+      tenantScope: scope,
+    });
+    const myLateRes = await myLate.submitDocument(T1, {
+      documentCode: 'MY-LATE-1',
+      tin: 'C9999999999',
+      issuedAtIso: '2026-12-01T00:00:00Z',
+    });
+    expect(myLateRes.accepted).toBe(true);
+    expect(myLateRes.within72hCancelWindow).toBe(false);
+    await myLate.compensateDocument!(
+      T1,
+      {
+        documentCode: 'MY-LATE-1',
+        tin: 'C9999999999',
+        issuedAtIso: '2026-12-01T00:00:00Z',
+        lhdnUuid: 'MY-LATE-UUID',
+      },
+      'late-void',
+    );
+    const lateRow = rows.find((r) => r.tenant_id === T1 && r.step_key === 'my_cancel_72h');
+    expect(lateRow?.status).toBe('COMPENSATION_FAILED');
   });
 });

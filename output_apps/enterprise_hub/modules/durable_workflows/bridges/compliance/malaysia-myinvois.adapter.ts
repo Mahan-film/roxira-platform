@@ -4,6 +4,7 @@ import { DurableWorkflowResult } from '../../durable-workflow.types';
 import { DurableWorkflowEngine } from '../../services/durable-workflow.engine';
 import { runDurableWorkflowWithRetry } from '../bridge-flag.util';
 import { ComplianceSubmissionResult, CountryComplianceAdapter } from './compliance-adapter.contract';
+import { resolveCompensationWorkflowUuid } from './workflow-uuid.util';
 
 export type MalaysiaMyInvoisDocument = {
   documentCode: string;
@@ -11,6 +12,8 @@ export type MalaysiaMyInvoisDocument = {
   issuedAtIso: string;
   lhdnUuid?: string;
   cancellationWindowHours?: number;
+  /** Optional durable workflow UUID when invoking compensateDocument for an existing execution. */
+  workflowId?: string;
   [key: string]: unknown;
 };
 
@@ -21,7 +24,7 @@ export type MalaysiaMyInvoisResult = ComplianceSubmissionResult & {
 
 /**
  * Checks whether `nowMs` (defaults to Date.now() in production callers when omitted)
- * falls within LHDN Malaysia's cancellation window starting at `issuedAtIso`.
+ * falls within LHDN Malaysia's statutory 72-hour cancellation window starting at `issuedAtIso`.
  */
 export function isWithinMyInvoisCancelWindow(
   issuedAtIso: string,
@@ -46,6 +49,17 @@ export function isWithinMyInvoisCancelWindow(
   return elapsedMs >= 0 && elapsedMs <= maxMs;
 }
 
+/**
+ * Creates the LHDN Malaysia MyInvois compliance adapter.
+ *
+ * Statutory 72-hour window behavior:
+ * - Forward registration via `saga.registerDurable` does NOT throw when outside the 72h window
+ *   (forward submission still reports `within72hCancelWindow: false`).
+ * - The 72h check is enforced when compensation actually executes (`rollbackAll` / `compensateDocument`).
+ *   If a long-running workflow fails after 72 hours have elapsed, LHDN disallows cancellation; the
+ *   compensation handler throws so `SagaCompensationEngine` records `COMPENSATION_FAILED` and escalates
+ *   to manual credit-note / DLQ handling instead of silently ignoring the legal constraint.
+ */
 export function createMalaysiaMyInvoisAdapter(
   engine: DurableWorkflowEngine,
   ops: {
@@ -64,6 +78,7 @@ export function createMalaysiaMyInvoisAdapter(
     submitDocument: async (tenantId: string, doc: MalaysiaMyInvoisDocument): Promise<MalaysiaMyInvoisResult> => {
       const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
       const nowFn = ops.nowMs ?? (() => Date.now());
+      let activeWorkflowId = '';
       let lastResolvedUuid = '';
       let res: DurableWorkflowResult<MalaysiaMyInvoisResult>;
       try {
@@ -74,6 +89,11 @@ export function createMalaysiaMyInvoisAdapter(
           `my-myinvois:${doc.documentCode}:${doc.tin}`,
           doc,
           async (ctx, input) => {
+            const workflowUuid = resolveCompensationWorkflowUuid(
+              ctx.workflowId,
+              `${ctx.tenantId}:my-myinvois:${input.documentCode}:${input.tin}`,
+            );
+            activeWorkflowId = workflowUuid;
             const submitted = await ctx.step('my_lhdn_submit', () => ops.submitBatch(input));
             const boundUuid = submitted.lhdnUuid;
             const boundDocCode = input.documentCode;
@@ -81,8 +101,9 @@ export function createMalaysiaMyInvoisAdapter(
             const boundWindowHours = input.cancellationWindowHours ?? 72;
             lastResolvedUuid = boundUuid;
             if (ops.cancelWithinWindow && boundUuid) {
-              // Supersedes any prior entry for 'my_lhdn_submit' cleanly on retry
-              await saga.registerDurable(ctx.tenantId, boundDocCode, 'my_lhdn_submit', async () => {
+              // Keyed by durable workflow UUID (matches durable_workflow_compensations.workflow_id uuid column).
+              // Window enforcement occurs lazily at rollback execution time; outside 72h transitions to COMPENSATION_FAILED.
+              await saga.registerDurable(ctx.tenantId, workflowUuid, 'my_lhdn_submit', async () => {
                 const inWindow = isWithinMyInvoisCancelWindow(boundIssuedAt, nowFn(), boundWindowHours);
                 if (!inWindow) {
                   throw new Error(
@@ -108,13 +129,21 @@ export function createMalaysiaMyInvoisAdapter(
       } catch (err) {
         if (ops.cancelWithinWindow && saga.listRegistered().length > 0) {
           const reason = err instanceof Error ? err.message : String(err);
-          await saga.rollbackAll(tenantId, doc.documentCode, `workflow-error:${reason}`);
+          const wfUuid = resolveCompensationWorkflowUuid(
+            activeWorkflowId || doc.workflowId,
+            `${tenantId}:my-myinvois:${doc.documentCode}:${doc.tin}`,
+          );
+          await saga.rollbackAll(tenantId, wfUuid, `workflow-error:${reason}`);
         }
         throw err;
       }
       if (res.output) return res.output;
       if (ops.cancelWithinWindow && saga.listRegistered().length > 0) {
-        await saga.rollbackAll(tenantId, doc.documentCode, 'incomplete-workflow');
+        const wfUuid = resolveCompensationWorkflowUuid(
+          activeWorkflowId || res.workflowId || doc.workflowId,
+          `${tenantId}:my-myinvois:${doc.documentCode}:${doc.tin}`,
+        );
+        await saga.rollbackAll(tenantId, wfUuid, 'incomplete-workflow');
       }
       return {
         jurisdiction: 'MY',
@@ -133,8 +162,12 @@ export function createMalaysiaMyInvoisAdapter(
           const issuedAtIso = doc.issuedAtIso;
           const windowHours = doc.cancellationWindowHours ?? 72;
           const nowFn = ops.nowMs ?? (() => Date.now());
+          const wfUuid = resolveCompensationWorkflowUuid(
+            doc.workflowId,
+            `${tenantId}:my-myinvois:${doc.documentCode}:${doc.tin}`,
+          );
           const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
-          await saga.registerDurable(tenantId, docCode, 'my_cancel_72h', async () => {
+          await saga.registerDurable(tenantId, wfUuid, 'my_cancel_72h', async () => {
             if (!uuid) {
               throw new Error(`Missing lhdnUuid for MyInvois document ${docCode}`);
             }
@@ -144,7 +177,7 @@ export function createMalaysiaMyInvoisAdapter(
             }
             await ops.cancelWithinWindow!(uuid, reason);
           });
-          await saga.rollbackAll(tenantId, docCode, reason);
+          await saga.rollbackAll(tenantId, wfUuid, reason);
         }
       : undefined,
   };

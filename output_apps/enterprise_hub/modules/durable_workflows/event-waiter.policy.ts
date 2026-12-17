@@ -47,7 +47,7 @@ export function resolveEventWaitState<TPayload, TFallback>(
     return { action: 'wait', remainingMs: Number.POSITIVE_INFINITY, priority: policy.priority };
   }
   if (!Number.isFinite(policy.deadlineAtMs)) {
-    const reason = `Event "${policy.eventKey}" (priority=${policy.priority}) has no valid deadline (no deadline)`;
+    const reason = `Event "${policy.eventKey}" (priority=${policy.priority}) has invalid deadline (${String(policy.deadlineAtMs)})`;
     if (policy.onTimeout === 'fallback') return { action: 'timeout-fallback', value: policy.fallbackValue as TFallback };
     if (policy.onTimeout === 'compensate') return { action: 'timeout-compensate', reason };
     return { action: 'timeout-fail', reason };

@@ -4,12 +4,15 @@ import { DurableWorkflowResult } from '../../durable-workflow.types';
 import { DurableWorkflowEngine } from '../../services/durable-workflow.engine';
 import { runDurableWorkflowWithRetry } from '../bridge-flag.util';
 import { ComplianceSubmissionResult, CountryComplianceAdapter } from './compliance-adapter.contract';
+import { resolveCompensationWorkflowUuid } from './workflow-uuid.util';
 
 export type IranMoadianDocument = {
   invoiceId: string;
   taxId22: string;
   pattern: 1 | 2 | 3;
   grossDecimal: string;
+  /** Optional durable workflow UUID when invoking compensateDocument for an existing execution. */
+  workflowId?: string;
   [key: string]: unknown;
 };
 
@@ -35,6 +38,7 @@ export function createIranMoadianAdapter(
     standardName: 'Iran Tax Administration (Moadian)',
     submitDocument: async (tenantId: string, doc: IranMoadianDocument): Promise<IranMoadianResult> => {
       const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
+      let activeWorkflowId = '';
       let res: DurableWorkflowResult<IranMoadianResult>;
       try {
         res = await runDurableWorkflowWithRetry<IranMoadianDocument, IranMoadianResult>(
@@ -44,13 +48,18 @@ export function createIranMoadianAdapter(
           `ir-moadian:${doc.invoiceId}:${doc.taxId22}`,
           doc,
           async (ctx, input) => {
+            const workflowUuid = resolveCompensationWorkflowUuid(
+              ctx.workflowId,
+              `${ctx.tenantId}:ir-moadian:${input.invoiceId}:${input.taxId22}`,
+            );
+            activeWorkflowId = workflowUuid;
             const sent = await ctx.step('ir_send_packet', () => ops.sendPacket(input, ctx.attemptCount));
             const boundFiscalRef = sent.fiscalReference;
             const boundTaxId = input.taxId22;
             const boundDoc = { ...input };
             if (ops.rollbackSubmission) {
-              // Supersedes any prior entry for 'ir_send_packet' cleanly on retry
-              await saga.registerDurable(ctx.tenantId, input.invoiceId, 'ir_send_packet', async () => {
+              // Keyed by durable workflow UUID (matches durable_workflow_compensations.workflow_id uuid column)
+              await saga.registerDurable(ctx.tenantId, workflowUuid, 'ir_send_packet', async () => {
                 await ops.rollbackSubmission!(boundDoc, `compensate:${boundTaxId}:${boundFiscalRef}`);
               });
             }
@@ -70,13 +79,21 @@ export function createIranMoadianAdapter(
       } catch (err) {
         if (ops.rollbackSubmission && saga.listRegistered().length > 0) {
           const reason = err instanceof Error ? err.message : String(err);
-          await saga.rollbackAll(tenantId, doc.invoiceId, `workflow-error:${reason}`);
+          const wfUuid = resolveCompensationWorkflowUuid(
+            activeWorkflowId || doc.workflowId,
+            `${tenantId}:ir-moadian:${doc.invoiceId}:${doc.taxId22}`,
+          );
+          await saga.rollbackAll(tenantId, wfUuid, `workflow-error:${reason}`);
         }
         throw err;
       }
       if (res.output) return res.output;
       if (ops.rollbackSubmission && saga.listRegistered().length > 0) {
-        await saga.rollbackAll(tenantId, doc.invoiceId, 'workflow-incomplete');
+        const wfUuid = resolveCompensationWorkflowUuid(
+          activeWorkflowId || res.workflowId || doc.workflowId,
+          `${tenantId}:ir-moadian:${doc.invoiceId}:${doc.taxId22}`,
+        );
+        await saga.rollbackAll(tenantId, wfUuid, 'workflow-incomplete');
       }
       return {
         jurisdiction: 'IR',
@@ -90,11 +107,15 @@ export function createIranMoadianAdapter(
     compensateDocument: ops.rollbackSubmission
       ? async (tenantId: string, doc: IranMoadianDocument, reason: string): Promise<void> => {
           const boundDoc = { ...doc };
+          const wfUuid = resolveCompensationWorkflowUuid(
+            doc.workflowId,
+            `${tenantId}:ir-moadian:${doc.invoiceId}:${doc.taxId22}`,
+          );
           const saga = new SagaCompensationEngine(ops.compensationStore, ops.tenantScope);
-          await saga.registerDurable(tenantId, doc.invoiceId, 'ir_rollback', () =>
+          await saga.registerDurable(tenantId, wfUuid, 'ir_rollback', () =>
             ops.rollbackSubmission!(boundDoc, reason),
           );
-          await saga.rollbackAll(tenantId, doc.invoiceId, reason);
+          await saga.rollbackAll(tenantId, wfUuid, reason);
         }
       : undefined,
   };

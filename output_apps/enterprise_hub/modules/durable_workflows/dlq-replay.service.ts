@@ -10,7 +10,8 @@ export const MAX_DLQ_ADDITIONAL_ATTEMPTS = 20;
 
 export type DlqBatchFilter = {
   tenantId: string;
-  callerTenantId?: string;
+  /** Authenticated caller tenant ID (mandatory to prevent cross-tenant DLQ replay). */
+  callerTenantId: string;
   workflowType?: string;
   errorCode?: string;
   batchLimit?: number;
@@ -43,9 +44,10 @@ export class DlqBatchReplayService {
   ) {}
 
   async replayBatch(filter: DlqBatchFilter): Promise<DlqBatchReplayReport> {
-    // HTTP controllers MUST pass authenticated callerTenantId; reject empty or mismatched values.
-    if (filter.callerTenantId !== undefined && filter.callerTenantId !== filter.tenantId) {
-      throw new ForbiddenException('Tenant mismatch for batch DLQ replay');
+    // Mandatory callerTenantId check: reject missing, empty, or mismatched caller tenant IDs.
+    const callerTenantId = typeof filter.callerTenantId === 'string' ? filter.callerTenantId.trim() : '';
+    if (!callerTenantId || callerTenantId !== filter.tenantId) {
+      throw new ForbiddenException('Tenant mismatch or missing callerTenantId for batch DLQ replay');
     }
     const dryRun = filter.dryRun ?? true;
     const limit = Math.max(1, Math.min(MAX_DLQ_REPLAY_BATCH_LIMIT, filter.batchLimit ?? DEFAULT_DLQ_REPLAY_BATCH_LIMIT));
