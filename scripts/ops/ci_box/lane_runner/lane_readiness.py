@@ -294,12 +294,24 @@ def check_live_key(
     if offline:
         rep.add("live-key", "live Bifrost gateway: /health up and /v1/models lists active non-Groq models", "UNKNOWN", "offline run", cmd)
         return
-    code, _ = http_get(f"{root}/health")
-    if code != 200 and mode == "litellm":
+    effective_mode = mode
+    if mode == "litellm":
         code, _ = http_get(f"{root}/health/liveliness")
+    else:
+        code, _ = http_get(f"{root}/health")
+        if code != 200 and mode == "auto":
+            l_code, _ = http_get(f"{root}/health/liveliness")
+            if l_code == 200:
+                code = l_code
+                effective_mode = "litellm"
     if code != 200:
-        rep.add("live-key", "live Bifrost gateway: /health up and /v1/models lists active non-Groq models", "UNKNOWN",
-                f"gateway not reachable at {root}{health_path} (http={code}; check roxira_bifrost_next / :4010 or :4000)", cmd)
+        rep.add(
+            "live-key",
+            "live Bifrost gateway: /health up and /v1/models lists active non-Groq models",
+            "UNKNOWN",
+            f"gateway not reachable at {root}{health_path} (http={code}; check roxira_bifrost_next / :4010 or :4000)",
+            cmd,
+        )
         return
     key = read_key(envf)
     if not key:
@@ -325,7 +337,7 @@ def check_live_key(
         return
 
     # Legacy LiteLLM mode compares against exact agent-* groups.
-    is_legacy = mode == "litellm"
+    is_legacy = effective_mode == "litellm"
     if is_legacy:
         want = set(spec.get("models", [])) or set(LEGACY_GROUPS)
         extra, missing = sorted(ids - want), sorted(want - ids)
@@ -335,14 +347,14 @@ def check_live_key(
                 f"groups={sorted(ids)}" + (f" extra={extra}" if extra else "") + (f" missing={missing}" if missing else ""), cmd)
         return
 
-    want_list, source = configured_allowed_models(conf, repo_dir)
+    want_list, source = configured_allowed_models(conf, Path(repo_dir))
     bad_local = sorted(m for m in want_list if _is_groq(m) or _is_private_or_customer(m))
     if bad_local:
         rep.add("live-key", "configured models exclude Groq and private routes", "FAIL",
                 f"forbidden entries in {source}: {bad_local}", cmd)
         return
     missing = sorted(set(want_list) - ids)
-    detail = f"mode={mode} source={source} active_safe={len(safe_ids)} total={len(ids)}"
+    detail = f"mode={effective_mode} source={source} active_safe={len(safe_ids)} total={len(ids)}"
     if missing:
         rep.add("live-key", "live Bifrost gateway: configured active models available (no Groq)", "FAIL",
                 f"{detail} missing={missing}", cmd)

@@ -115,10 +115,9 @@ if [ -n "$CONF_GROUP" ] && is_forbidden_model "$CONF_GROUP"; then
   refuse "model group '$CONF_GROUP' is forbidden on this box (Groq/private routes are disabled)"
 fi
 
-case "$GATEWAY_URL" in
-  http://127.0.0.1:*) ;;
-  *) refuse "GATEWAY_URL must be an explicit 127.0.0.1 loopback URL (e.g. http://127.0.0.1:4010/v1 or :4000/v1)" ;;
-esac
+if ! printf '%s' "$GATEWAY_URL" | grep -Eq '^http://127\.0\.0\.1(:[0-9]+)?(/.*)?$'; then
+  refuse "GATEWAY_URL must be an explicit 127.0.0.1 loopback URL (e.g. http://127.0.0.1:4010/v1, :4000/v1 or /v1)"
+fi
 
 load_gateway_key() { # enforces mode 600 before reading key from GATEWAY_ENV (never printed)
   [ -r "$GATEWAY_ENV" ] || return 2
@@ -161,7 +160,7 @@ def _get(target: str, auth: bool = False, timeout: int = 8) -> tuple[int, str]:
     headers = {"Authorization": f"Bearer {key}"} if auth and key else {}
     req = urllib.request.Request(target, headers=headers)
     try:
-        with opener.open(req, timeout=timeout) as r:  # noqa: S310 (loopback checked above)
+        with opener.open(req, timeout=timeout) as r:  # noqa: S310 (IPv4 literal 127.0.0.1 validated above; ProxyHandler({}))
             return r.status, r.read(1_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, ""
@@ -428,6 +427,7 @@ except Exception: pass' 2>/dev/null || true
 SPEND0="$(key_spend)"
 START="$(date +%s)"
 RC=0
+# run_task.sh reads KEYPOOL_MASTER_KEY and AGENT_GATEWAY_URL only; strip duplicate gateway key vars.
 OUT="$(env -u BIFROST_API_KEY -u LLM_GATEWAY_KEY -u LLM_GATEWAY_KEY_BOX_LANES \
   KEYPOOL_MASTER_KEY="$KEY" AGENT_GATEWAY_URL="$GATEWAY_URL" \
   ROXIRA_AGENTS_HOME="$STATE" ROXIRA_ETC_DIR="$STATE/etc" \

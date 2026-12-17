@@ -66,6 +66,7 @@ def test_via_bifrost_defaults_to_mistral_and_port_4010_without_public_flag(tmp_p
     env["BIFROST_API_KEY"] = "test-key"
     env.pop("BIFROST_BASE_URL", None)
     env.pop("LLM_GATEWAY_URL", None)
+    env.pop("LOCAL_REVIEW_MAX_TOKENS", None)
     env["ROXIRA_ENV_FILE"] = str(tmp_path / "missing.env")
     env["LLM_GATEWAY_ENV_FILE"] = str(tmp_path / "missing-gw.env")
 
@@ -81,6 +82,7 @@ def test_via_bifrost_defaults_to_mistral_and_port_4010_without_public_flag(tmp_p
     assert "pool/mistral/mistral-code-latest" in res.stdout
     assert "4181" not in res.stdout
     assert "--author-family mistral" in res.stdout
+    assert "--max-tokens 8192" in res.stdout
 
 
 def test_rejects_groq_models_and_enforces_public_only_on_free_tier(tmp_path: Path) -> None:
@@ -316,6 +318,26 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
         )
         assert r_plain.returncode == 0, r_plain.stderr
         assert seen[-1] == ("acme/plain-model:free", 4096)
+
+        # Model without explicit free tag passed via --gateway-models (unpriced) respects caller's 4096 cap.
+        r_untagged = subprocess.run(
+            [
+                "python3",
+                str(ROOT / "scripts/dev/review_desk.py"),
+                "--diff-file",
+                str(diff),
+                "--max-tokens",
+                "4096",
+                "--gateway-models",
+                "openrouter-paid/nvidia/nemotron-3-ultra",
+            ],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r_untagged.returncode == 0, r_untagged.stderr
+        assert seen[-1] == ("openrouter-paid/nvidia/nemotron-3-ultra", 4096)
     finally:
         srv.shutdown()
         srv.server_close()

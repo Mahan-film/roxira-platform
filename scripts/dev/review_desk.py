@@ -1446,9 +1446,12 @@ LOCAL_REVIEW_MAX_TOKENS_CAP = 16384
 
 
 def _is_free_reasoning_model(c: Candidate) -> bool:
-    """True for free-tier reasoning models likely to spend hidden tokens before answering."""
+    """True for explicitly free-tier reasoning models likely to spend hidden tokens before answering."""
     low = c.model.lower()
-    return (not c.paid) and any(
+    is_explicit_free = (not c.paid) and (
+        ":free" in low or "openrouter-free/" in low or "-free/" in low
+    )
+    return is_explicit_free and any(
         tok in low for tok in ("nemotron", "reasoner", "reasoning", "-r1", "thinking", "qwq")
     )
 
@@ -1515,7 +1518,7 @@ def review_diff_file(
                 splits,
             )
             req_max_tokens = (
-                max(max_tokens, FREE_REASONING_MIN_MAX_TOKENS)
+                min(max(max_tokens, FREE_REASONING_MIN_MAX_TOKENS), LOCAL_REVIEW_MAX_TOKENS_CAP)
                 if _is_free_reasoning_model(c)
                 else max_tokens
             )
