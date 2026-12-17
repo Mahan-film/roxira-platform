@@ -101,9 +101,10 @@ grep -q 'run-builder)' "$T/out" && grep -q 'case "\$2" in' "$T/out" && ok "wrapp
 bash "$HERE/install_root.sh" --lane-user root >/dev/null 2>&1; [ $? = 2 ] && ok "install_root refuses root as lane user" || bad "root lane user"
 
 # Bifrost compatibility: default :4010 (not :4181), BIFROST_BASE_URL override, Groq/private guards, --check-gateway
-"$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
+printf 'STATE_DIR=%s\nGATEWAY_ENV=%s\n' "$T/state" "$T/gw.env" >"$T/default.conf"
+env -u BIFROST_BASE_URL -u LLM_GATEWAY_URL LANE_RUN_CONF="$T/default.conf" "$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
 grep -q 'gateway=http://127.0.0.1:4010/v1' "$T/out" && ! grep -q ':4181' "$T/out" && ok "default gateway is :4010 (no :4181)" || bad "default gateway: $(cat "$T/out")"
-BIFROST_BASE_URL="http://127.0.0.1:4999/v1" LANE_RUN_CONF="$T/empty.conf" "$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
+env -u LLM_GATEWAY_URL BIFROST_BASE_URL="http://127.0.0.1:4999/v1" LANE_RUN_CONF="$T/default.conf" "$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
 grep -q 'gateway=http://127.0.0.1:4999/v1' "$T/out" && ok "BIFROST_BASE_URL env override works" || bad "BIFROST_BASE_URL override: $(cat "$T/out")"
 
 cp "$LANE_RUN_CONF" "$T/conf.bf"
