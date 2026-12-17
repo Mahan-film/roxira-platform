@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { fromDb, fromMinor, parseScaled, toMinor } from '../../accounting/money';
+import { fromMinor, parseScaled, toMinor } from '../../accounting/money';
 import { doubleToHundredths } from '../../sales/sales-math';
 import { SalesAvailabilityService } from '../../sales/services/sales-availability.service';
 import {
@@ -617,17 +617,16 @@ export class InventoryService {
         receivedDate: dto.receivedAt ? new Date(dto.receivedAt) : undefined,
       }, manager);
 
+      const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
+      const batchQtyH = parseScaled(String(result.batch.quantityRemaining), QUANTITY_SCALE);
+      const batchUnitCostMinor = toMinor(result.batch.unitPurchaseCost);
+      const batchValueMinor = (batchQtyH * batchUnitCostMinor) / qtyFactorBig;
       const layer: MovementLayerDto = {
         batchId: result.batch.id,
         batchNumber: result.batch.batchNumber,
         quantity: this.roundQuantity(Number(result.batch.quantityRemaining)),
-        unitPurchaseCost: this.roundMoney(
-          Number(result.batch.unitPurchaseCost),
-        ),
-        value: this.roundMoney(
-          Number(result.batch.quantityRemaining) *
-            Number(result.batch.unitPurchaseCost),
-        ),
+        unitPurchaseCost: this.minorToSafeNumber(batchUnitCostMinor),
+        value: this.minorToSafeNumber(batchValueMinor),
         warehouseId: result.batch.warehouseId,
       };
 
@@ -660,20 +659,19 @@ export class InventoryService {
         warehouseId: dto.warehouseId ?? null,
       }, manager);
 
-      const qtyFactorNum = 10 ** QUANTITY_SCALE;
       const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
       let totalCostMinor = 0n;
       const layers: MovementLayerDto[] = result.layers.map((layer) => {
         const unitCostMinor = toMinor(layer.unitPurchaseCost);
-        const qtyH = BigInt(Math.round(layer.quantity * qtyFactorNum));
+        const qtyH = parseScaled(String(layer.quantity), QUANTITY_SCALE);
         const valueMinor = (qtyH * unitCostMinor) / qtyFactorBig;
         totalCostMinor += valueMinor;
         return {
           batchId: layer.batchId,
           batchNumber: layer.batchNumber,
           quantity: this.roundQuantity(layer.quantity),
-          unitPurchaseCost: fromMinor(unitCostMinor) as number,
-          value: fromMinor(valueMinor) as number,
+          unitPurchaseCost: this.minorToSafeNumber(unitCostMinor),
+          value: this.minorToSafeNumber(valueMinor),
           warehouseId: layer.warehouseId,
         };
       });
@@ -683,7 +681,7 @@ export class InventoryService {
         sku: result.item.sku,
         quantity: this.roundQuantity(dto.quantity),
         quantityAfter: this.roundQuantity(Number(result.item.quantity)),
-        totalCost: fromMinor(totalCostMinor) as number,
+        totalCost: this.minorToSafeNumber(totalCostMinor),
         layers,
         processedAt: new Date(),
         warning: result.warning,
@@ -692,6 +690,14 @@ export class InventoryService {
       this.rethrowDomainError(error);
       throw error;
     }
+  }
+
+  private minorToSafeNumber(minor: bigint): number {
+    const wire = fromMinor(minor);
+    if (typeof wire !== 'number') {
+      throw new BadRequestException('مبلغ خارج از محدوده عددی ایمن DTO است.');
+    }
+    return wire;
   }
 
   // ---------------------------------------------------------------------------

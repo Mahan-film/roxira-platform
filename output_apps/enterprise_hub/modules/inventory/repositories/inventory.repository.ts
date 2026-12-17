@@ -608,7 +608,6 @@ export class InventoryRepository {
         let unitCostMinor = toMinor(input.unitPurchaseCost);
         let priceVariance: Money | undefined;
 
-        const qtyFactorNum = 10 ** QUANTITY_SCALE;
         const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
 
         if (item.costingMethod === CostingMethod.STANDARD) {
@@ -618,7 +617,7 @@ export class InventoryRepository {
           const stdMinor = toMinor(item.standardCost);
           unitCostMinor = stdMinor;
           const inCostMinor = toMinor(input.unitPurchaseCost);
-          const inQtyH = BigInt(Math.round(input.quantity * qtyFactorNum));
+          const inQtyH = parseScaled(String(input.quantity), QUANTITY_SCALE);
           const varianceMinor = ((stdMinor - inCostMinor) * inQtyH) / qtyFactorBig;
           priceVariance = fromMinor(varianceMinor);
         } else if (item.costingMethod === CostingMethod.AVCO) {
@@ -630,7 +629,7 @@ export class InventoryRepository {
             .andWhere('batch.quantityRemaining > 0')
             .getMany();
 
-          const inQtyH = BigInt(Math.round(input.quantity * qtyFactorNum));
+          const inQtyH = parseScaled(String(input.quantity), QUANTITY_SCALE);
           const inValueMinor = (inQtyH * toMinor(input.unitPurchaseCost)) / qtyFactorBig;
 
           let currentQtyH = 0n;
@@ -754,22 +753,23 @@ export class InventoryRepository {
           if (mode === 'refuse') {
             throw new InsufficientStockError(input.sku, input.quantity, available);
           }
-          let unitPurchaseCost = 0;
+          let unitPurchaseCost: Money = 0;
           if (layers.length > 0) {
+            const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
             let totalCostMinor = 0n;
-            let totalQtyHundredths = 0n;
+            let totalQtyH = 0n;
             for (const l of layers) {
-              const q = BigInt(Math.round(l.quantity * 100));
+              const q = parseScaled(String(l.quantity), QUANTITY_SCALE);
               const c = toMinor(l.unitPurchaseCost);
-              totalCostMinor += (q * c) / 100n;
-              totalQtyHundredths += q;
+              totalCostMinor += (q * c) / qtyFactorBig;
+              totalQtyH += q;
             }
-            if (totalQtyHundredths > 0n) {
-              const avgMinor = (totalCostMinor * 100n) / totalQtyHundredths;
-              unitPurchaseCost = Number(avgMinor) / 100;
+            if (totalQtyH > 0n) {
+              const avgMinor = (totalCostMinor * qtyFactorBig) / totalQtyH;
+              unitPurchaseCost = fromMinor(avgMinor);
             }
           }
-          if (unitPurchaseCost === 0) {
+          if (toMinor(unitPurchaseCost) === 0n) {
             const latestBatch = await manager
               .createQueryBuilder(FifoBatchEntity, 'batch')
               .where('batch.tenantId = :tenantId', { tenantId })
@@ -778,7 +778,7 @@ export class InventoryRepository {
               .addOrderBy('batch.id', 'DESC')
               .getOne();
             if (latestBatch) {
-              unitPurchaseCost = Number(latestBatch.unitPurchaseCost);
+              unitPurchaseCost = latestBatch.unitPurchaseCost;
             }
           }
           layers.push({

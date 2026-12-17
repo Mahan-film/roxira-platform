@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { parseScaled, toMinor } from '../accounting/money';
+import { QUANTITY_SCALE } from './constants/inventory.constants';
 import { CostingMethod } from './enums/costing-method.enum';
 import { StandardCostMissingError } from './errors/inventory.errors';
 import { FifoBatchEntity } from './entities/fifo-batch.entity';
@@ -6,6 +8,21 @@ import { StockItemEntity } from './entities/stock-item.entity';
 import { InventoryRepository } from './repositories/inventory.repository';
 
 const T = 'tenant-test-costing';
+const QTY_FACTOR_BIG = 10n ** BigInt(QUANTITY_SCALE);
+const sumLayersMinor = (
+  layers: ReadonlyArray<{ quantity: number; unitPurchaseCost: number | string }>,
+): bigint =>
+  layers.reduce(
+    (sum, l) =>
+      sum + (parseScaled(String(l.quantity), QUANTITY_SCALE) * toMinor(l.unitPurchaseCost)) / QTY_FACTOR_BIG,
+    0n,
+  );
+const sumBatchesMinor = (list: ReadonlyArray<FifoBatchEntity>): bigint =>
+  list.reduce(
+    (sum, b) =>
+      sum + (parseScaled(String(b.quantityRemaining), QUANTITY_SCALE) * toMinor(b.unitPurchaseCost)) / QTY_FACTOR_BIG,
+    0n,
+  );
 
 describe('Inventory Costing Methods (T195: FIFO, AVCO, STANDARD)', () => {
   let repository: InventoryRepository;
@@ -99,13 +116,11 @@ describe('Inventory Costing Methods (T195: FIFO, AVCO, STANDARD)', () => {
       warehouseId: 1,
     });
 
-    const cogs = outbound.layers.reduce((sum, l) => sum + l.quantity * Number(l.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(cogs).toBe(124);
+    const cogsMinor = sumLayersMinor(outbound.layers);
+    expect(cogsMinor).toBe(toMinor(124));
 
-    const ending = batches
-      .filter((b) => b.sku === 'SKU-FIFO')
-      .reduce((sum, b) => sum + b.quantityRemaining * Number(b.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(ending).toBe(96);
+    const endingMinor = sumBatchesMinor(batches.filter((b) => b.sku === 'SKU-FIFO'));
+    expect(endingMinor).toBe(toMinor(96));
   });
 
   it('AVCO: receive 10 @ 10 then 10 @ 12, issue 12 => COGS 132, ending 88', async () => {
@@ -151,13 +166,11 @@ describe('Inventory Costing Methods (T195: FIFO, AVCO, STANDARD)', () => {
       warehouseId: 1,
     });
 
-    const cogs = outbound.layers.reduce((sum, l) => sum + l.quantity * Number(l.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(cogs).toBe(132);
+    const cogsMinor = sumLayersMinor(outbound.layers);
+    expect(cogsMinor).toBe(toMinor(132));
 
-    const ending = batches
-      .filter((b) => b.sku === 'SKU-AVCO')
-      .reduce((sum, b) => sum + b.quantityRemaining * Number(b.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(ending).toBe(88);
+    const endingMinor = sumBatchesMinor(batches.filter((b) => b.sku === 'SKU-AVCO'));
+    expect(endingMinor).toBe(toMinor(88));
   });
 
   it('STANDARD: receive 10 @ 10 (PPV +10) then 10 @ 12 (PPV -10), issue 12 => COGS 132, ending 88', async () => {
@@ -203,13 +216,11 @@ describe('Inventory Costing Methods (T195: FIFO, AVCO, STANDARD)', () => {
       warehouseId: 1,
     });
 
-    const cogs = outbound.layers.reduce((sum, l) => sum + l.quantity * Number(l.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(cogs).toBe(132);
+    const cogsMinor = sumLayersMinor(outbound.layers);
+    expect(cogsMinor).toBe(toMinor(132));
 
-    const ending = batches
-      .filter((b) => b.sku === 'SKU-STD')
-      .reduce((sum, b) => sum + b.quantityRemaining * Number(b.unitPurchaseCost), 0); // money-ok: test assertion on small integer unit costs
-    expect(ending).toBe(88);
+    const endingMinor = sumBatchesMinor(batches.filter((b) => b.sku === 'SKU-STD'));
+    expect(endingMinor).toBe(toMinor(88));
   });
 
   it('STANDARD fails closed when standardCost is null or undefined', async () => {

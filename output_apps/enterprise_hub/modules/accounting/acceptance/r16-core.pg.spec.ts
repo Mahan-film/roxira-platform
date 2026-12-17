@@ -14,6 +14,7 @@ import { StockDocumentsService } from '../../inventory/services/stock-documents.
 import { FifoBatchEntity } from '../../inventory/entities/fifo-batch.entity';
 import { StockItemEntity } from '../../inventory/entities/stock-item.entity';
 import { WarehouseEntity } from '../../inventory/entities/warehouse.entity';
+import { CostingMethod } from '../../inventory/enums/costing-method.enum';
 import { PostingRulesRepository } from '../../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { DimensionKind, JournalEntryStatus } from '../enums/accounting.enum';
@@ -264,8 +265,8 @@ describePg('R16 core acceptance on PostgreSQL', () => {
         sku: 'SKU-AVCO',
         barcode: 'SKU-AVCO',
         name: 'SKU-AVCO',
-        costingMethod: 'AVCO',
-      } as never);
+        costingMethod: CostingMethod.AVCO,
+      });
       for (const r of T8.receipts) {
         await documents.createReceipt(T1, 'u', {
           toWarehouseId: wh,
@@ -288,9 +289,9 @@ describePg('R16 core acceptance on PostgreSQL', () => {
         sku: 'SKU-STD',
         barcode: 'SKU-STD',
         name: 'SKU-STD',
-        costingMethod: 'STANDARD',
+        costingMethod: CostingMethod.STANDARD,
         standardCost: T8.expected.standard.standardCost,
-      } as never);
+      });
       await documents.createReceipt(T1, 'u', {
         toWarehouseId: wh,
         docDate: `2026-11-0${T8.receipts[0].day}`,
