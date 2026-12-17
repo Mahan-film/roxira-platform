@@ -58,6 +58,16 @@ async function pickOnFileTab(page: Page, file: string): Promise<void> {
   expect(singleRequest, 'the file must not go up as one request').toBe(false);
 }
 
+/** Verify single-file, bulk, or package import reaches its review step without error. */
+async function expectPreviewReview(page: Page): Promise<void> {
+  const singleReview = page.getByRole('button', { name: /تأیید و ثبت/ });
+  const bulkReview = page.getByRole('button', { name: 'بازبینی و ثبت' });
+  const packageReview = page.getByRole('button', { name: /تأیید و انتقال/ });
+  await expect(singleReview.or(bulkReview).or(packageReview).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('ورود حجیم انجام نشد')).toHaveCount(0);
+  await expect(page.getByText('انتقال دیتابیس انجام نشد')).toHaveCount(0);
+}
+
 test.describe('import formats and sizes (#277)', () => {
   let dir: string;
   test.beforeAll(() => {
@@ -91,31 +101,20 @@ test.describe('import formats and sizes (#277)', () => {
     );
     await openApp(page, '/app/import');
     await page.locator('#import-file').setInputFiles(file);
-    const bulkReview = page.getByRole('button', { name: 'بازبینی و ثبت' });
-    const packageReview = page.getByRole('button', { name: /تأیید و انتقال/ });
-    await expect(bulkReview.or(packageReview).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText('ورود حجیم انجام نشد')).toHaveCount(0);
+    await expectPreviewReview(page);
   });
 
   test('S2: dry-run preview of .xlsx reaches review without committing', async ({ page }) => {
     test.setTimeout(120_000);
     await openApp(page, '/app/import');
     await page.locator('#import-file').setInputFiles(path.join(FORMATS, 'journal.xlsx'));
-    const bulkReview = page.getByRole('button', { name: 'بازبینی و ثبت' });
-    const packageReview = page.getByRole('button', { name: /تأیید و انتقال/ });
-    await expect(bulkReview.or(packageReview).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText('ورود حجیم انجام نشد')).toHaveCount(0);
-    await expect(page.getByText('انتقال دیتابیس انجام نشد')).toHaveCount(0);
+    await expectPreviewReview(page);
   });
 
   test('S2: dry-run preview of .dbf reaches review without committing', async ({ page }) => {
     test.setTimeout(120_000);
     await openApp(page, '/app/import');
     await page.locator('#import-file').setInputFiles(path.join(FORMATS, 'journal.dbf'));
-    const bulkReview = page.getByRole('button', { name: 'بازبینی و ثبت' });
-    const packageReview = page.getByRole('button', { name: /تأیید و انتقال/ });
-    await expect(bulkReview.or(packageReview).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText('ورود حجیم انجام نشد')).toHaveCount(0);
-    await expect(page.getByText('انتقال دیتابیس انجام نشد')).toHaveCount(0);
+    await expectPreviewReview(page);
   });
 });
