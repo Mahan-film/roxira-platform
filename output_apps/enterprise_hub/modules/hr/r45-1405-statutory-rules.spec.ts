@@ -179,21 +179,23 @@ describe('R45 1405 default-pack statutory rules (BigInt minor units)', () => {
     expect(withWelfare.netPay).toBe(withWelfare.grossPay - withWelfare.incomeTax);
   });
 
-  it('prorates housing and food exemptions on unpaid absence days without over-exempting', () => {
+  it('prorates housing and food exemptions on unpaid absence days while keeping child and marriage fixed', () => {
     const partialMonth = calculatePayroll({
       rates: rates1405,
       monthlyBaseWage: 450_000_000,
       housingAllowance: 30_000_000,
       foodAllowance: 22_000_000,
-      children: 0,
-      married: false,
+      children: 1,
+      married: true,
       seniorityYears: 0,
       insuranceSubject: false,
       absenceDays: 15,
     });
     expect(partialMonth.statutoryExemptAllowances.housingExempt).toBe(15_000_000);
     expect(partialMonth.statutoryExemptAllowances.foodExempt).toBe(11_000_000);
-    expect(partialMonth.statutoryExemptAllowances.totalExempt).toBe(26_000_000);
+    expect(partialMonth.statutoryExemptAllowances.childExempt).toBe(16_625_550);
+    expect(partialMonth.statutoryExemptAllowances.familyExempt).toBe(5_000_000);
+    expect(partialMonth.statutoryExemptAllowances.totalExempt).toBe(47_625_550);
     expect(partialMonth.taxableIncome).toBe(225_000_000);
   });
 

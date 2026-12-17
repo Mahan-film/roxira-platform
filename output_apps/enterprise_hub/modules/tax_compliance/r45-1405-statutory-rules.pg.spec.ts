@@ -1,6 +1,6 @@
 /**
  * R45 1405 default-pack statutory rules on REAL PostgreSQL as roxira_app (NOSUPERUSER NOBYPASSRLS).
- * Verifies migration 1789900113000 defaults, HR Art. 84/91 exemptions, BusinessTax Art. 101 caps,
+ * Verifies migration 1789900155000 defaults, HR Art. 84/91 exemptions, BusinessTax Art. 101 caps,
  * DoctorWithholding Art. 163 vs Art. 199, and FORCE RLS tenant isolation.
  */
 import 'reflect-metadata';
@@ -132,16 +132,16 @@ describePg('R45 1405 default-pack statutory rules (PostgreSQL roxira_app + FORCE
       startDate: '2026-03-21',
       jobTitle: 'کارشناس ارشد',
       department: 'فنی',
-      baseSalary: Number(500n * M), // money-ok: CreateContractDto API takes rial integer
-      housingAllowance: Number(30n * M), // money-ok: CreateContractDto API takes rial integer
-      foodAllowance: Number(22n * M), // money-ok: CreateContractDto API takes rial integer
+      baseSalary: 500_000_000,
+      housingAllowance: 30_000_000,
+      foodAllowance: 22_000_000,
       childAllowance: 0,
       insuranceRate: 0.07,
     });
     await hrRepo.replaceAllowances(T1, contract.id, [
       {
         title: 'رفاهی اختیاری',
-        amount: Number(50n * M), // money-ok: contract allowance API takes rial integer
+        amount: 50_000_000,
         insurable: false,
         taxTreatment: AllowanceTaxTreatment.PROGRESSIVE,
       },
