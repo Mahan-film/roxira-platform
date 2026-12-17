@@ -272,7 +272,15 @@ def check_key_spec(rep: Report, repo_dir: Path) -> dict:
     return spec
 
 
-def check_live_key(rep: Report, conf: dict, spec: dict, repo_dir: Path, offline: bool) -> None:
+def check_live_key(
+    rep: Report,
+    conf: dict,
+    spec: dict,
+    repo_dir: Path | None = None,
+    offline: bool = False,
+) -> None:
+    if repo_dir is None:
+        repo_dir = Path(__file__).resolve().parents[4]
     url = resolve_gateway_url(conf)
     mode = conf.get("GATEWAY_MODE", "auto").strip().lower() or "auto"
     envf = Path(conf.get("GATEWAY_ENV") or Path.home() / ".config/roxira-lane/gateway.env")
