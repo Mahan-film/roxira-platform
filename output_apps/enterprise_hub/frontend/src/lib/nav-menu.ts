@@ -163,6 +163,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         module: "banking",
         keywords: ["خسارت", "تاخیر تادیه", "شاخص بانک مرکزی", "ماده ۵۲۲"],
       },
+      {
+        href: "/app/treasury",
+        label: "تسویه فاکتورها و صورت‌حساب بانکی",
+        icon: "Banknote",
+        module: "banking",
+        keywords: ["treasury", "تسویه", "خزانه‌داری", "صورت‌حساب بانکی", "پیامک بانک", "پرداخت فاکتور"],
+      },
     ],
   },
   {
@@ -239,6 +246,27 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: "Banknote",
         module: "accounting",
         keywords: ["fx", "revaluation", "تسعیر ارز", "حساب ارزی", "سود و زیان ارزی", "مابه‌التفاوت ارز"],
+      },
+      {
+        href: "/app/accounting/period-locks",
+        label: "قفل دوره‌های مالی",
+        icon: "Lock",
+        module: "accounting",
+        keywords: ["period lock", "قفل دوره", "قفل بازه", "بازگشایی", "بستن دوره"],
+      },
+      {
+        href: "/app/parties",
+        label: "دفتر طرف‌حساب‌ها",
+        icon: "Users",
+        module: "accounting",
+        keywords: ["parties", "طرف حساب", "مشتری", "تأمین‌کننده", "تامین کننده", "شناسه ملی", "کد اقتصادی"],
+      },
+      {
+        href: "/app/approvals",
+        label: "تأییدهای چندمرحله‌ای",
+        icon: "ListChecks",
+        module: "members",
+        keywords: ["approval", "تأیید", "تایید", "سقف مبلغ", "تفویض", "مراحل تأیید"],
       },
       {
         href: "/app/accounting/recurring-vouchers",
