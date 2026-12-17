@@ -229,14 +229,31 @@ candidates = [
     pathlib.Path("scripts/infra/gateway_next/generated/bifrost.env"),
 ]
 for p in candidates:
-    if not p.is_file():
+    try:
+        lst = os.lstat(p)
+    except OSError:
         continue
-    st = os.stat(p)
-    if st.st_uid != os.getuid():
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
         continue
-    if stat.S_IMODE(st.st_mode) != 0o600:
+    fd = -1
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(p, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            continue
+        with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as fh:
+            fd = -1
+            txt = fh.read()
+    except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         continue
-    txt = p.read_text(encoding="utf-8", errors="ignore")
     for var in ("BIFROST_API_KEY", "LLM_GATEWAY_KEY_BOX_LANES", "LLM_GATEWAY_KEY"):
         m = re.search(rf'^(?:export\s+)?{var}=["\x27]?([^\s"\x27#]+)["\x27]?', txt, re.M)
         if m:

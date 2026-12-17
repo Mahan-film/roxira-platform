@@ -33,6 +33,8 @@ Stdlib + pyyaml only.
 """
 
 from __future__ import annotations
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import argparse
 import fnmatch
@@ -1002,17 +1004,33 @@ RETRY_HINT_RE = re.compile(r"(?i)try again in\s+(\d+(?:\.\d+)?)\s*s\b")
 MAX_RATE_WAIT = 60.0
 
 
+def _parse_retry_after_header(raw_val: str) -> float:
+    s = raw_val.strip()
+    if not s:
+        return 0.0
+    try:
+        val = float(s)
+        return val if 0 < val <= MAX_RATE_WAIT else 0.0
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return delta if 0 < delta <= MAX_RATE_WAIT else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 def retry_hint(body: str, headers: Mapping[str, str] | None = None) -> float:
     """Seconds a 429 response asks us to wait (Retry-After header or body hint); 0 when absent or above cap."""
     if headers is not None and hasattr(headers, "get"):
-        ra = str(headers.get("Retry-After") or "").strip()
-        if ra:
-            try:
-                val = float(ra)
-                if 0 < val <= MAX_RATE_WAIT:
-                    return val
-            except ValueError:
-                pass
+        ra = headers.get("Retry-After")
+        if ra is not None:
+            val = _parse_retry_after_header(str(ra))
+            if val > 0:
+                return val
     m = RETRY_HINT_RE.search(body or "")
     if m:
         val = float(m.group(1))
