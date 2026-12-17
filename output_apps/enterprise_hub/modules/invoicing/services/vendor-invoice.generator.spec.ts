@@ -263,6 +263,28 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
 
       expect(generator.toLedgerCreateInvoiceDto(doc).items[0].unitPrice).toBe(2.5);
     });
+
+    it('converts non-zero tax in FX across positive and negative currency exponent differences', () => {
+      // JPY (0 decimals) -> USD (2 decimals), expDiff = +2, 8% MY SST => totalTax = 800n JPY, rate 0.006667 => 533n cents
+      const jpyTaxDoc = generator.generate({
+        documentType: 'INVOICE', series: 'INV-2026', issueDate: '2026-11-21',
+        supplier: SUPPLIER_ROXIRA_MY, customer: CUSTOMER_MY_B2B,
+        currency: 'JPY' as Currency, items: [{ description: 'JP Taxed', quantity: 1, unitPriceMinor: 10000n }],
+        fxRate: { baseCurrency: Currency.USD, rate: '0.006667' },
+      }, 1);
+      expect(jpyTaxDoc.totalTaxMinor).toBe(800n);
+      expect(jpyTaxDoc.fxRate?.totalTaxInBaseCurrencyMinor).toBe(533n);
+
+      // KWD (3 decimals) -> USD (2 decimals), expDiff = -1, 8% MY SST => totalTax = 800n fils (0.800 KWD), rate 3.25 => 260n cents
+      const kwdTaxDoc = generator.generate({
+        documentType: 'INVOICE', series: 'INV-2026', issueDate: '2026-11-21',
+        supplier: SUPPLIER_ROXIRA_MY, customer: CUSTOMER_MY_B2B,
+        currency: 'KWD' as Currency, items: [{ description: 'KW Taxed', quantity: 1, unitPriceMinor: 10000n }],
+        fxRate: { baseCurrency: Currency.USD, rate: '3.25' },
+      }, 2);
+      expect(kwdTaxDoc.totalTaxMinor).toBe(800n);
+      expect(kwdTaxDoc.fxRate?.totalTaxInBaseCurrencyMinor).toBe(260n);
+    });
   });
 
   describe('8. Non-EU/MY Export & Date Validation', () => {
@@ -324,6 +346,29 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
           },
         ),
       ).rejects.toThrow('Tenant mismatch');
+
+      const scopedMock = {
+        query: jest.fn(),
+        queryRunner: { data: { appTenantId: '11111111-1111-4111-8111-111111111111' } },
+      };
+      await expect(
+        pgStore.nextNumber(
+          { tenantId: '11111111-1111-4111-8111-111111111111', series: 'INV-2026', documentType: 'DROP_TABLE' },
+          scopedMock,
+        ),
+      ).rejects.toThrow('documentType must be INVOICE or CREDIT_NOTE');
+      await expect(
+        pgStore.nextNumber(
+          { tenantId: '11111111-1111-4111-8111-111111111111', series: 'INV-2026', channel: '   ' },
+          scopedMock,
+        ),
+      ).rejects.toThrow('channel must be a non-empty string');
+      await expect(
+        pgStore.nextNumber(
+          { tenantId: '11111111-1111-4111-8111-111111111111', series: 'INV-2026', fiscalYear: -1 },
+          scopedMock,
+        ),
+      ).rejects.toThrow('fiscalYear must be a non-negative integer');
     });
 
     it('increments sequence atomically in Postgres using manager query', async () => {

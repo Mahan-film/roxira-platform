@@ -432,8 +432,20 @@ export class PostgresSequencerStore implements SequencerStore {
     ) {
       throw new BadRequestException('Valid tenantId is required for persistent document numbering.');
     }
-    if (!k.series || k.series.trim() === '') {
-      throw new BadRequestException('Series is required for persistent document numbering.');
+    if (!k.series || k.series.trim() === '' || k.series.trim().length > 64) {
+      throw new BadRequestException('Series is required and must be at most 64 characters for persistent document numbering.');
+    }
+    const documentType = k.documentType ?? 'INVOICE';
+    if (documentType !== 'INVOICE' && documentType !== 'CREDIT_NOTE') {
+      throw new BadRequestException('documentType must be INVOICE or CREDIT_NOTE.');
+    }
+    const channel = (k.channel ?? 'DEFAULT').trim();
+    if (channel === '' || channel.length > 32) {
+      throw new BadRequestException('channel must be a non-empty string of at most 32 characters.');
+    }
+    const fiscalYear = k.fiscalYear ?? 0;
+    if (!Number.isInteger(fiscalYear) || fiscalYear < 0) {
+      throw new BadRequestException('fiscalYear must be a non-negative integer.');
     }
     if (!manager?.query) throw new BadRequestException('EntityManager query runner required for Postgres sequencer.');
     const boundTenant = manager.queryRunner?.data?.appTenantId;
@@ -447,7 +459,7 @@ export class PostgresSequencerStore implements SequencerStore {
        ON CONFLICT ("tenant_id", "document_type", "channel", "fiscal_year", "series")
        DO UPDATE SET "last_number" = "fin_document_counters"."last_number" + 1, "updated_at" = now()
        RETURNING "last_number"`,
-      [k.tenantId, k.documentType ?? 'INVOICE', k.channel ?? 'DEFAULT', k.fiscalYear ?? 0, k.series.trim()],
+      [k.tenantId, documentType, channel, fiscalYear, k.series.trim()],
     );
     const rawCounter = String(rows[0].last_number).trim();
     if (!/^\d+$/.test(rawCounter)) {

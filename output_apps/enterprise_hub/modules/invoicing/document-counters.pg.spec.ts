@@ -135,6 +135,87 @@ describePg('fin_document_counters & PostgresSequencerStore (NOSUPERUSER NOBYPASS
     );
     expect(nextDoc.sequenceNumber).toBe(10);
     expect(nextDoc.documentNumber).toBe('INV-2026-000010');
+
+    // Concurrent generateAsync mixing valid invoices and failing credit notes must allocate 11..13 without gaps.
+    const mixedResults = await Promise.allSettled([
+      testDb.scope.run(TENANT_A, (manager) =>
+        generator.generateAsync(
+          {
+            tenantId: TENANT_A,
+            documentType: 'INVOICE',
+            series: 'INV-2026',
+            channel: 'WEB',
+            fiscalYear: 2026,
+            issueDate: '2026-06-15',
+            supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+            customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+            items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+            currency: Currency.EUR,
+          },
+          manager,
+        ),
+      ),
+      testDb.scope.run(TENANT_A, (manager) =>
+        generator.generateAsync(
+          {
+            tenantId: TENANT_A,
+            documentType: 'CREDIT_NOTE',
+            series: 'INV-2026',
+            channel: 'WEB',
+            fiscalYear: 2026,
+            issueDate: '2026-06-15',
+            supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+            customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+            items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+            currency: Currency.EUR,
+          },
+          manager,
+        ),
+      ),
+      testDb.scope.run(TENANT_A, (manager) =>
+        generator.generateAsync(
+          {
+            tenantId: TENANT_A,
+            documentType: 'INVOICE',
+            series: 'INV-2026',
+            channel: 'WEB',
+            fiscalYear: 2026,
+            issueDate: '2026-06-15',
+            supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+            customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+            items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+            currency: Currency.EUR,
+          },
+          manager,
+        ),
+      ),
+      testDb.scope.run(TENANT_A, (manager) =>
+        generator.generateAsync(
+          {
+            tenantId: TENANT_A,
+            documentType: 'INVOICE',
+            series: 'INV-2026',
+            channel: 'WEB',
+            fiscalYear: 2026,
+            issueDate: '2026-06-15',
+            supplier: { name: 'Roxira Co', country: 'US', isB2B: true },
+            customer: { name: 'Acme EU', country: 'DE', isB2B: true, verifiedTaxId: true },
+            items: [{ description: 'Pro Plan', quantity: 1, unitPriceMinor: 10000n }],
+            currency: Currency.EUR,
+          },
+          manager,
+        ),
+      ),
+    ]);
+    const fulfilledNums = mixedResults
+      .filter(
+        (r): r is PromiseFulfilledResult<Awaited<ReturnType<VendorInvoiceGenerator['generateAsync']>>> =>
+          r.status === 'fulfilled',
+      )
+      .map((r) => r.value.sequenceNumber)
+      .sort((a, b) => a - b);
+    expect(fulfilledNums).toEqual([11, 12, 13]);
+    expect(mixedResults[1].status).toBe('rejected');
   });
 
   it('isolates counters per tenant under FORCE RLS and rejects tenant mismatch or bare access', async () => {
