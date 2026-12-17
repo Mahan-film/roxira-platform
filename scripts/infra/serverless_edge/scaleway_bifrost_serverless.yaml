@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# Declarative Scaleway Serverless Containers specification for Roxira Bifrost AI Gateway.
+# Supported regions: nl-ams (primary), fr-par (fallback).
+# Free-tier budget-capped configuration (scale-to-zero, <=256 MB RAM, <=140 mCPU).
+
+apiVersion: serverless.scaleway.com/v1beta1
+kind: Container
+metadata:
+  name: roxira-bifrost-edge
+  namespace: roxira-serverless-edge
+  labels:
+    app.kubernetes.io/name: bifrost
+    app.kubernetes.io/part-of: roxira-serverless-edge
+    spdx-license: Apache-2.0
+    tier: free-budget-capped
+spec:
+  # Supported free-tier EU regions: nl-ams or fr-par
+  region: nl-ams
+  supportedRegions:
+    - nl-ams
+    - fr-par
+  image: maximhq/bifrost:v2.9.1
+  imageLicense: Apache-2.0
+  port: 8080
+  protocol: http1
+  privacy: public
+  timeout: 300s
+  scaling:
+    min_scale: 0
+    max_scale: 2
+    max_concurrency: 20
+  resources:
+    # Free-tier budget cap: 256 MB memory, 140 mCPU
+    memory_limit: 256
+    cpu_limit: 140
+  http_option: redirected
+  environment_variables:
+    BIFROST_HOST: "0.0.0.0"
+    BIFROST_PORT: "8080"
+    BIFROST_LOG_LEVEL: "warn"
+    BIFROST_LOG_BODIES: "false"
+    BIFROST_MODEL_REGISTRY_URL: "https://<ORIGIN_TUNNEL_OR_HOST>/config/models.yaml"
+  secret_environment_variables:
+    # Bind via Scaleway Secret Manager at deploy time; never commit secret values.
+    - key: BIFROST_AUTH_TOKEN
+      secret_ref: scw-secret-bifrost-auth-token
+    - key: OPENROUTER_API_KEY
+      secret_ref: scw-secret-openrouter-api-key
+    - key: GROQ_API_KEY
+      secret_ref: scw-secret-groq-api-key
+  healthcheck:
+    http:
+      path: /health
+      port: 8080
+    interval: 30s
+    timeout: 5s
+    failure_threshold: 3
