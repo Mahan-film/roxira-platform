@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { parseScaled } from '../../accounting/money';
+import { fromDb, fromMinor, parseScaled, toMinor } from '../../accounting/money';
 import { doubleToHundredths } from '../../sales/sales-math';
 import { SalesAvailabilityService } from '../../sales/services/sales-availability.service';
 import {
@@ -17,6 +17,7 @@ import {
 export { assertValidQuantityScale };
 import { CreateStockItemDto } from '../dto/create-stock-item.dto';
 import { CreateWarehouseDto, UpdateWarehouseDto } from '../dto/create-warehouse.dto';
+import { CostingMethod } from '../enums/costing-method.enum';
 import { FifoBatchResponseDto } from '../dto/fifo-batch-response.dto';
 import {
   FifoValuationResponseDto,
@@ -44,6 +45,7 @@ import { WarehouseEntity } from '../entities/warehouse.entity';
 import { StockMovementType } from '../enums/stock-movement-type.enum';
 import {
   InsufficientStockError,
+  StandardCostMissingError,
   StockItemMissingError,
   WarehouseInactiveError,
   WarehouseMissingError,
@@ -145,6 +147,8 @@ export class InventoryService {
       isLowStock: this.isLowStock(Number(available) / 100, Number(entity.minQuantity)),
       batchNumber: entity.batchNumber,
       fifoValuation: this.roundMoney(fifoValuation),
+      costingMethod: entity.costingMethod ?? CostingMethod.FIFO,
+      standardCost: entity.standardCost ?? null,
     };
   }
 
@@ -298,6 +302,17 @@ export class InventoryService {
       );
     }
 
+    const costingMethod = dto.costingMethod ?? CostingMethod.FIFO;
+    const standardCost = dto.standardCost !== undefined ? dto.standardCost : null;
+    if (
+      costingMethod === CostingMethod.STANDARD &&
+      (standardCost === null || standardCost === undefined)
+    ) {
+      throw new BadRequestException(
+        'برای روش قیمت‌گذاری استاندارد، تعیین بهای تمام‌شده استاندارد الزامی است.',
+      );
+    }
+
     const created = await this.inventoryRepository.createStockItem(tenantId, {
       sku: dto.sku,
       barcode: dto.barcode,
@@ -305,6 +320,9 @@ export class InventoryService {
       quantity: this.roundQuantity(dto.quantity ?? 0),
       minQuantity: this.roundQuantity(dto.minQuantity ?? 0),
       batchNumber: dto.batchNumber ?? null,
+      costingMethod,
+      standardCost:
+        standardCost !== null ? fromMinor(toMinor(standardCost)) : null,
     });
 
     return this.toStockItemResponse(created, 0);
@@ -438,6 +456,21 @@ export class InventoryService {
     if (dto.minQuantity !== undefined) {
       assertValidQuantityScale(dto.minQuantity, QUANTITY_SCALE, 'حداقل موجودی');
       entity.minQuantity = this.roundQuantity(dto.minQuantity);
+    }
+    if (dto.costingMethod !== undefined) {
+      entity.costingMethod = dto.costingMethod;
+    }
+    if (dto.standardCost !== undefined) {
+      entity.standardCost =
+        dto.standardCost !== null ? fromMinor(toMinor(dto.standardCost)) : null;
+    }
+    if (
+      entity.costingMethod === CostingMethod.STANDARD &&
+      (entity.standardCost === null || entity.standardCost === undefined)
+    ) {
+      throw new BadRequestException(
+        'برای روش قیمت‌گذاری استاندارد، تعیین بهای تمام‌شده استاندارد الزامی است.',
+      );
     }
 
     const saved = await this.inventoryRepository.saveStockItem(tenantId, entity);
@@ -606,6 +639,7 @@ export class InventoryService {
         totalCost: layer.value,
         layers: [layer],
         processedAt: new Date(),
+        priceVariance: result.priceVariance,
       };
     } catch (error) {
       this.rethrowDomainError(error);
@@ -626,23 +660,30 @@ export class InventoryService {
         warehouseId: dto.warehouseId ?? null,
       }, manager);
 
-      const layers: MovementLayerDto[] = result.layers.map((layer) => ({
-        batchId: layer.batchId,
-        batchNumber: layer.batchNumber,
-        quantity: this.roundQuantity(layer.quantity),
-        unitPurchaseCost: this.roundMoney(layer.unitPurchaseCost),
-        value: this.roundMoney(layer.quantity * layer.unitPurchaseCost),
-        warehouseId: layer.warehouseId,
-      }));
-
-      const totalCost = layers.reduce((sum, layer) => sum + layer.value, 0);
+      const qtyFactorNum = 10 ** QUANTITY_SCALE;
+      const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
+      let totalCostMinor = 0n;
+      const layers: MovementLayerDto[] = result.layers.map((layer) => {
+        const unitCostMinor = toMinor(layer.unitPurchaseCost);
+        const qtyH = BigInt(Math.round(layer.quantity * qtyFactorNum));
+        const valueMinor = (qtyH * unitCostMinor) / qtyFactorBig;
+        totalCostMinor += valueMinor;
+        return {
+          batchId: layer.batchId,
+          batchNumber: layer.batchNumber,
+          quantity: this.roundQuantity(layer.quantity),
+          unitPurchaseCost: fromMinor(unitCostMinor) as number,
+          value: fromMinor(valueMinor) as number,
+          warehouseId: layer.warehouseId,
+        };
+      });
 
       return {
         type: StockMovementType.OUTBOUND,
         sku: result.item.sku,
         quantity: this.roundQuantity(dto.quantity),
         quantityAfter: this.roundQuantity(Number(result.item.quantity)),
-        totalCost: this.roundMoney(totalCost),
+        totalCost: fromMinor(totalCostMinor) as number,
         layers,
         processedAt: new Date(),
         warning: result.warning,
@@ -737,6 +778,9 @@ export class InventoryService {
       throw new BadRequestException(error.message);
     }
     if (error instanceof InsufficientStockError) {
+      throw new BadRequestException(error.message);
+    }
+    if (error instanceof StandardCostMissingError) {
       throw new BadRequestException(error.message);
     }
   }
