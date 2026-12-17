@@ -1446,10 +1446,10 @@ LOCAL_REVIEW_MAX_TOKENS_CAP = 16384
 
 
 def _is_free_reasoning_model(c: Candidate) -> bool:
-    """True for free-tier models likely to spend tokens on hidden reasoning before answering."""
+    """True for free-tier reasoning models likely to spend hidden tokens before answering."""
     low = c.model.lower()
     return (not c.paid) and any(
-        tok in low for tok in (":free", "nemotron", "reasoner", "reasoning", "-r1", "thinking")
+        tok in low for tok in ("nemotron", "reasoner", "reasoning", "-r1", "thinking", "qwq")
     )
 
 

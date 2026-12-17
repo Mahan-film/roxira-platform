@@ -161,7 +161,7 @@ try:
 finally:
     srv.shutdown(); srv.server_close()
 PY
-python3 - "$BF_HITS" <<'PY'
+if python3 - "$BF_HITS" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 paths = [p for p, _ in d["hits"]]
@@ -170,7 +170,94 @@ assert "/health" in paths and "/v1/models" in paths, paths
 assert "/key/info" not in paths and "/health/liveliness" not in paths, paths
 assert any(a == "Bearer test-virtual-key" for p, a in d["hits"] if p == "/v1/models"), d["hits"]
 PY
-[ $? = 0 ] && ok "check-gateway uses /health and /models without /key/info or /health/liveliness" || bad "check-gateway stub failed: $(cat "$BF_HITS")"
+then
+  ok "check-gateway uses /health and /models without /key/info or /health/liveliness"
+else
+  bad "check-gateway stub failed: $(cat "$BF_HITS")"
+fi
+
+# Security tightenings: reject localhost (127.0.0.1 only), reject groq2/*, and isolate env passed to run_task.sh
+cp "$LANE_RUN_CONF" "$T/conf.sec"
+printf 'GATEWAY_URL=http://localhost:4010/v1\n' >>"$LANE_RUN_CONF"
+expect_rc "refuses localhost gateway URL (127.0.0.1 only)" 3 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.sec" "$LANE_RUN_CONF"
+printf 'MODEL_GROUP=groq2/fake-model\n' >>"$LANE_RUN_CONF"
+expect_rc "refuses groq2 variant model group" 3 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.sec" "$LANE_RUN_CONF"
+
+# Verify run_task.sh receives KEYPOOL_MASTER_KEY only (BIFROST_API_KEY / LLM_GATEWAY_KEY / LLM_GATEWAY_KEY_BOX_LANES unset)
+ENV_DUMP="$T/runner_env.json"
+if python3 - "$HERE/lane-run" "$HERE/../../../infra/server_agents/lane_budget.py" "$T" "$ENV_DUMP" <<'PY'
+import http.server, json, os, pathlib, shutil, subprocess, sys, threading
+lr, lb_src, tmp, dump_path = sys.argv[1:5]
+t = pathlib.Path(tmp)
+repo_agents = t / "repo/scripts/infra/server_agents"
+repo_agents.mkdir(parents=True, exist_ok=True)
+shutil.copy2(lb_src, repo_agents / "lane_budget.py")
+runner = repo_agents / "run_task.sh"
+runner.write_text(
+    "#!/usr/bin/env python3\n"
+    "import json, os, pathlib\n"
+    f"pathlib.Path({dump_path!r}).write_text(json.dumps({{\n"
+    "    'has_keypool': bool(os.environ.get('KEYPOOL_MASTER_KEY')),\n"
+    "    'has_bifrost_key': 'BIFROST_API_KEY' in os.environ,\n"
+    "    'has_llm_gw_key': 'LLM_GATEWAY_KEY' in os.environ,\n"
+    "    'has_box_lanes_key': 'LLM_GATEWAY_KEY_BOX_LANES' in os.environ,\n"
+    "    'gw_url': os.environ.get('AGENT_GATEWAY_URL', ''),\n"
+    "}))\n"
+    "print('{}')\n",
+    encoding="utf-8",
+)
+runner.chmod(0o755)
+envf = t / "iso.env"
+envf.write_text("LLM_GATEWAY_KEY_BOX_LANES=test-iso-key\n", encoding="utf-8")
+envf.chmod(0o600)
+bfile = t / "iso.budgets.json"
+bfile.write_text('{"global":{"attempts_per_day":10},"lanes":{"l5":{"attempts_per_day":5,"usd_per_day":1.0}}}\n', encoding="utf-8")
+state = t / "iso_state"
+state.mkdir(exist_ok=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"status":"ok"}' if self.path == "/health" else json.dumps({"data": [{"id": "acme/coder-v1"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+port = srv.server_address[1]
+th = threading.Thread(target=srv.serve_forever, daemon=True)
+th.start()
+try:
+    conf = t / "iso.conf"
+    conf.write_text(
+        f"STATE_DIR={state}\nGATEWAY_ENV={envf}\nREPO_DIR={t / 'repo'}\nBUDGETS={bfile}\n"
+        f"GATEWAY_URL=http://127.0.0.1:{port}/v1\nGATEWAY_MODE=auto\n"
+        "MODEL_GROUP=acme/coder-v1\nALLOWED_MODELS=acme/coder-v1\n",
+        encoding="utf-8",
+    )
+    e = os.environ.copy()
+    e["LANE_RUN_CONF"] = str(conf)
+    e["BIFROST_API_KEY"] = "parent-leak-1"
+    e["LLM_GATEWAY_KEY"] = "parent-leak-2"
+    e["LLM_GATEWAY_KEY_BOX_LANES"] = "parent-leak-3"
+    r = subprocess.run([lr, "--lane", "L5", "--public", "--task", "iso check"], env=e, capture_output=True, text=True)
+    assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr}"
+    d = json.loads(pathlib.Path(dump_path).read_text(encoding="utf-8"))
+    assert d["has_keypool"] is True, d
+    assert d["has_bifrost_key"] is False, d
+    assert d["has_llm_gw_key"] is False, d
+    assert d["has_box_lanes_key"] is False, d
+    assert d["gw_url"] == f"http://127.0.0.1:{port}/v1", d
+finally:
+    srv.shutdown(); srv.server_close()
+PY
+then
+  ok "run_task.sh receives KEYPOOL_MASTER_KEY only (duplicate key vars stripped)"
+else
+  bad "env isolation check failed"
+fi
 
 # no key material in the pack
 if grep -rEn '(sk-[A-Za-z0-9]{10}|gsk_[A-Za-z0-9]{10}|BEGIN [A-Z ]*PRIVATE KEY)' "$HERE" --include='*' 2>/dev/null | grep -v test_lane_run.sh; then bad "key-like string found"; else ok "no key-like strings"; fi

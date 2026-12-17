@@ -61,8 +61,7 @@ class Report:
 
 
 def _is_groq(mid: str) -> bool:
-    low = mid.strip().lower()
-    return low == "groq" or low.startswith("groq/") or "/groq/" in low or "-groq/" in low
+    return "groq" in mid.strip().lower()
 
 
 def _is_private_or_customer(mid: str) -> bool:
@@ -71,7 +70,7 @@ def _is_private_or_customer(mid: str) -> bool:
 
 
 def _is_loopback_url(url: str) -> bool:
-    return bool(re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?(/|$)", url.strip(), re.I))
+    return bool(re.match(r"^http://127\.0\.0\.1(:\d+)?(/|$)", url.strip(), re.I))
 
 
 def parse_conf(path: Path) -> dict[str, str]:
@@ -125,30 +124,47 @@ def bifrost_role_models(repo_dir: Path) -> list[str]:
         lines = p.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    in_roles = False
+
+    def _strip_comment(line: str) -> str:
+        in_s = in_d = False
+        for i, ch in enumerate(line):
+            if ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == '"' and not in_s:
+                in_d = not in_d
+            elif ch == "#" and not in_s and not in_d:
+                if i == 0 or line[i - 1].isspace():
+                    return line[:i]
+        return line
+
+    roles_indent: int | None = None
+    role_indent: int | None = None
     in_bifrost_role = False
     found: list[str] = []
-    for ln in lines:
-        if not ln.strip() or ln.lstrip().startswith("#"):
+    for raw in lines:
+        cleaned = _strip_comment(raw).rstrip()
+        if not cleaned.strip():
             continue
-        indent = len(ln) - len(ln.lstrip(" "))
-        stripped = ln.strip()
-        if indent == 0:
-            in_roles = stripped.startswith("roles:")
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        stripped = cleaned.strip()
+        if roles_indent is None:
+            if stripped == "roles:" or stripped.startswith("roles: "):
+                roles_indent = indent
+            continue
+        if indent <= roles_indent:
+            roles_indent = indent if (stripped == "roles:" or stripped.startswith("roles: ")) else None
+            role_indent = None
             in_bifrost_role = False
             continue
-        if not in_roles:
-            continue
-        if indent == 2 and stripped.endswith(":"):
-            role_name = stripped[:-1].strip()
-            in_bifrost_role = role_name.startswith("bifrost_")
+        if role_indent is None or indent <= role_indent:
+            if re.match(r"^[A-Za-z0-9_.-]+:\s*$", stripped):
+                role_indent = indent
+                in_bifrost_role = stripped[:-1].strip().startswith("bifrost_")
             continue
         if in_bifrost_role:
-            m = re.match(r"^\s*-\s*id:\s*([^\s#]+)", ln)
+            m = re.match(r"^-\s*id:\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s#]+))", stripped)
             if m:
-                mid = m.group(1).strip().strip("\"'")
-                if mid.startswith("pool/"):
-                    mid = mid[len("pool/"):]
+                mid = (m.group(1) or m.group(2) or m.group(3)).strip().removeprefix("pool/")
                 if mid and mid not in found:
                     found.append(mid)
     return found
@@ -301,7 +317,7 @@ def check_live_key(rep: Report, conf: dict, spec: dict, repo_dir: Path, offline:
         return
 
     # Legacy LiteLLM mode compares against exact agent-* groups.
-    is_legacy = mode == "litellm" or (ids and all("/" not in m for m in ids) and ids.issubset(LEGACY_GROUPS | {"best-all"}))
+    is_legacy = mode == "litellm"
     if is_legacy:
         want = set(spec.get("models", [])) or set(LEGACY_GROUPS)
         extra, missing = sorted(ids - want), sorted(want - ids)

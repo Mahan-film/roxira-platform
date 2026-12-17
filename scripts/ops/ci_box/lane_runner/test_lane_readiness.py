@@ -160,3 +160,47 @@ def test_readiness_lane_run_conf_blocks_groq_and_allows_bifrost_model(tmp_path: 
     rep_ok = lr.Report()
     lr.check_lane_run(rep_ok, repo_root, {"MODEL_GROUP": "acme/coder-v1"}, conf_path)
     assert any(i.key == "lane-conf" and i.status == "PASS" for i in rep_ok.items)
+
+
+def test_readiness_tightened_guards_yaml_parser_and_explicit_legacy_mode(tmp_path: Path) -> None:
+    assert lr._is_groq("groq2/fake-model") is True
+    assert lr._is_loopback_url("http://localhost:4010/v1") is False
+    assert lr._is_loopback_url("http://127.0.0.1:4010/v1") is True
+
+    cfg = tmp_path / "config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "models.yaml").write_text(
+        "roles:\n"
+        "    bifrost_executor: # local role\n"
+        "        models:\n"
+        '            - id: "acme/indented-v1" # inline comment\n'
+        "            - id: 'acme/single-v2'\n"
+        "            - id: pool/acme/prefixed-v3\n"
+        "    other_role:\n"
+        "        models:\n"
+        "            - id: acme/ignore-me\n",
+        encoding="utf-8",
+    )
+    assert lr.bifrost_role_models(tmp_path) == [
+        "acme/indented-v1",
+        "acme/single-v2",
+        "acme/prefixed-v3",
+    ]
+
+    envf = tmp_path / "gw.env"
+    envf.write_text("KEYPOOL_MASTER_KEY=secret-placeholder\n", encoding="utf-8")
+    srv, port, _ = _start_server(["agent-free"])
+    try:
+        rep = lr.Report()
+        lr.check_live_key(
+            rep,
+            {"GATEWAY_URL": f"http://127.0.0.1:{port}/v1", "GATEWAY_ENV": str(envf), "GATEWAY_MODE": "auto"},
+            {"models": ["agent-free"]},
+            tmp_path,
+            offline=False,
+        )
+        # auto mode must NOT fall back to legacy equality check; it validates configured bifrost_* models.
+        assert any(i.key == "live-key" and i.status == "FAIL" and "missing=" in i.detail for i in rep.items)
+    finally:
+        srv.shutdown()
+        srv.server_close()

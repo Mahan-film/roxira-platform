@@ -266,8 +266,8 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
                 str(diff),
                 "--max-tokens",
                 "4096",
-                "--author-family",
-                "mistral",
+                "--gateway-models",
+                "acme/nemotron-reasoning-test:free",
             ],
             cwd=str(ROOT),
             env=env,
@@ -275,8 +275,7 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
             text=True,
         )
         assert r_free.returncode == 0, r_free.stderr
-        assert seen[-1][0].endswith(":free")
-        assert seen[-1][1] >= 12000
+        assert seen[-1] == ("acme/nemotron-reasoning-test:free", 12000)
 
         # Higher explicit limit (16000) is no longer clamped down to 8192.
         r_high = subprocess.run(
@@ -287,8 +286,8 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
                 str(diff),
                 "--max-tokens",
                 "16000",
-                "--author-family",
-                "mistral",
+                "--gateway-models",
+                "acme/nemotron-reasoning-test:free",
             ],
             cwd=str(ROOT),
             env=env,
@@ -296,10 +295,10 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
             text=True,
         )
         assert r_high.returncode == 0, r_high.stderr
-        assert seen[-1][1] == 16000
+        assert seen[-1] == ("acme/nemotron-reasoning-test:free", 16000)
 
-        # Paid model still respects caller's explicit 4096 cap.
-        r_paid = subprocess.run(
+        # Non-reasoning model (even with :free suffix) respects caller's explicit 4096 cap.
+        r_plain = subprocess.run(
             [
                 "python3",
                 str(ROOT / "scripts/dev/review_desk.py"),
@@ -308,15 +307,15 @@ def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
                 "--max-tokens",
                 "4096",
                 "--gateway-models",
-                "acme/paid-reviewer",
+                "acme/plain-model:free",
             ],
             cwd=str(ROOT),
             env=env,
             capture_output=True,
             text=True,
         )
-        assert r_paid.returncode == 0, r_paid.stderr
-        assert seen[-1] == ("acme/paid-reviewer", 4096)
+        assert r_plain.returncode == 0, r_plain.stderr
+        assert seen[-1] == ("acme/plain-model:free", 4096)
     finally:
         srv.shutdown()
         srv.server_close()
