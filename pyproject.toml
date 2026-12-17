@@ -69,7 +69,7 @@ documents = [
 # در نبود آن، بازیابی به لایهٔ SQL بومی dual_retrieval تنزل می‌کند.
 legal-graph = [
     "lightrag-hku==1.5.8",
-    "openai==3.65.0",
+    "openai==3.68.0",
 ]
 
 # ── سرور MCP رادار فناوری (W9 Phase B) ──────────────────────────────────────
