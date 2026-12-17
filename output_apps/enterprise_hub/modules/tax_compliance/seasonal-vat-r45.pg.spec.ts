@@ -3,7 +3,6 @@
  * under the `roxira_app` (NOSUPERUSER NOBYPASSRLS) role.
  */
 import 'reflect-metadata';
-import * as path from 'path';
 import { BadRequestException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { Currency } from '../currency/enums/currency.enum';
@@ -33,7 +32,7 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
 
   beforeAll(async () => {
     testDb = await createTestDatabase('seasonal_vat_r45', {
-      entities: [path.join(__dirname, '../**/*.entity.ts'), CaptureDocumentEntity],
+      entities: [InvoiceEntity, CaptureDocumentEntity],
     });
     const ds = testDb.app;
     const scope = testDb.scope;

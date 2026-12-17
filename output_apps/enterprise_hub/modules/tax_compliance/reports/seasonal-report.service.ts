@@ -239,7 +239,7 @@ export class SeasonalReportService {
     const invoices = await this.repository.findIssuedBetween(tenantId, range.from, range.to);
     const filteredInvoices =
       scope === 'off_system'
-        ? invoices.filter((invoice) => Number(invoice.einvoiceType) !== EInvoiceType.WITH_BUYER)
+        ? invoices.filter((invoice) => invoice.einvoiceType !== EInvoiceType.WITH_BUYER)
         : invoices;
     const rows = filteredInvoices.map((invoice): SeasonalTransactionRow => {
       const amounts = invoiceRialAmounts(invoice);
@@ -256,6 +256,7 @@ export class SeasonalReportService {
       };
     });
     const rawPurchases = (await this.loadPurchases(tenantId, range)).rows;
+    // PurchaseAmounts.source is exclusively 'invoice' | 'capture'; 'capture' represents off-system/petty documents.
     const filteredPurchases =
       scope === 'off_system' ? rawPurchases.filter((r) => r.source === 'capture') : rawPurchases;
     const purchaseRows = filteredPurchases.map(

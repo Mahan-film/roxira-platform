@@ -25,13 +25,14 @@ const R45_EINVOICE_BAN_MSG =
 const R45_PRE_CUTOVER_ONLY_MSG =
   'ردیف تعدیل دستی کاهش خرید فقط برای اسناد پیش از تاریخ استقرار صورتحساب الکترونیکی و خارج از سامانه مجاز است (قانون R45).';
 
+/** Parses major-unit rial string (with up to 2 decimal places per `MONEY_SCALE`) into `bigint` minor units. */
 function parseOptionalMinor(raw: string | undefined, label: string): bigint {
   if (raw === undefined || raw.trim() === '') return 0n;
   const trimmed = raw.trim();
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
     throw new BadRequestException(`${label} باید عدد غیرمنفی معتبر باشد.`);
   }
-  // toMinor(string) delegates to parseMinor(), scaling decimal strings by MONEY_SCALE (2).
+  // toMinor(string) delegates to parseMinor(), scaling major-unit decimal strings by MONEY_SCALE (2).
   return toMinor(trimmed);
 }
 

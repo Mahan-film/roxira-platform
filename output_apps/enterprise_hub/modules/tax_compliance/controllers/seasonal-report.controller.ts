@@ -114,6 +114,7 @@ export class SeasonalReportController {
     };
   }
 
+  @RequireAction(AccessAction.READ)
   @Get('vat-return')
   @ApiOperation({ summary: 'پیش‌نویس اظهارنامه ارزش افزوده فصل، تطبیق‌شده با دفتر کل' })
   vatReturn(@Req() request: AuthenticatedRequest, @Query() query: VatReturnQueryDto): Promise<VatReturn> {
