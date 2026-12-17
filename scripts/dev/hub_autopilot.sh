@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Hub autopilot: deterministic periodic hub loop (~5m timer), zero LLM tokens.
-#   bash scripts/dev/hub_autopilot.sh [--dry-run] [--auto-fix-migrations] [--no-lock]
+#   bash scripts/dev/hub_autopilot.sh [--dry-run] [--maintenance-only]
+#     [--no-merge] [--no-dispatch] [--allow-merge] [--allow-dispatch]
+#     [--auto-fix-migrations] [--no-lock]
 #
-# 1. Uses flock + kill-switch ($HOME/.cache/roxira/hub_autopilot.KILL) for safe 5-minute timer runs.
-# 2. Dispatches review-desk.yml selectively with `-f pr=<n>` only when no review-desk run is active
-#    (`in_progress`/`queued`/`waiting`) and an open non-draft PR has missing/stale desk verdict.
-# 3. Detects migration ID conflicts/stale IDs via check_migration_ids.py (dynamically checking `--open-prs`)
-#    and optionally rebases + bumps migration IDs in an isolated temp worktree (0 LLM tokens),
-#    skipping reserved IDs (e.g. 1789900155000 for #1740) and PRs with active OWNER-OK.
-# 4. Enqueues PRs whose CI is green, MERGEABLE/CLEAN, and latest desk review says "Verdict: no blocker"
-#    for the current head SHA using `gh pr edit --add-label merge-queue` + `gh pr merge --squash`
-#    (fallback `--auto --squash`), while skipping PRs touching merge_gate `protected_globs` without
-#    a matching `OWNER-OK #<PR> <sha7>` comment.
-# 5. Prints new REPORT comments on issue 592 since the last run.
+# Safe-by-default: merging and review-desk dispatch default to OFF (HUB_NO_MERGE=1,
+# HUB_NO_DISPATCH=1) so hub_autopilot never races roxira-merge-gate.service unless
+# explicitly enabled with --allow-merge / --allow-dispatch.
+#
+# 1. Uses flock + kill-switch ($HOME/.cache/roxira/hub_autopilot.KILL) and checks merge-gate PAUSE.
+# 2. Filters draft, owner-held title, and block-labeled PRs from `gh pr list` BEFORE `gh pr view`.
+# 3. Validates OWNER-OK and Cross-family comments via REST numeric `user.id` (matching merge_gate.py).
+# 4. Optionally dispatches review-desk.yml (--allow-dispatch) and enqueues clean PRs (--allow-merge).
+# 5. Optionally bumps conflicting migration IDs (--auto-fix-migrations; disabled by --maintenance-only).
+# 6. Prints new REPORT comments on issue 592 since the last run.
 set -euo pipefail
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 REPO="${ROXIRA_REPO:-Mahan-film/roxira-platform}"
 STATE="${HUB_AUTOPILOT_STATE:-$HOME/.cache/roxira/hub_autopilot.last}"
 LOCK_FILE="${HUB_AUTOPILOT_LOCK:-$HOME/.cache/roxira/hub_autopilot.lock}"
@@ -29,16 +29,30 @@ MERGE_GATE_EXAMPLE="${MERGE_GATE_EXAMPLE_CONFIG:-$REPO_ROOT/scripts/ops/ci_box/m
 DRY=0
 AUTO_FIX_MIG="${HUB_AUTO_FIX_MIGRATIONS:-0}"
 NO_LOCK=0
+MAINTENANCE_ONLY="${HUB_MAINTENANCE_ONLY:-0}"
+NO_MERGE="${HUB_NO_MERGE:-1}"
+NO_DISPATCH="${HUB_NO_DISPATCH:-1}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
+    --maintenance-only) MAINTENANCE_ONLY=1; NO_MERGE=1; NO_DISPATCH=1; shift ;;
+    --no-merge) NO_MERGE=1; shift ;;
+    --no-dispatch) NO_DISPATCH=1; shift ;;
+    --allow-merge) NO_MERGE=0; shift ;;
+    --allow-dispatch) NO_DISPATCH=0; shift ;;
     --auto-fix-migrations) AUTO_FIX_MIG=1; shift ;;
     --no-lock) NO_LOCK=1; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ "$MAINTENANCE_ONLY" -eq 1 ]; then
+  NO_MERGE=1
+  NO_DISPATCH=1
+  AUTO_FIX_MIG=0
+fi
 
 mkdir -p "$(dirname "$STATE")" "$(dirname "$LOCK_FILE")"
 
@@ -57,9 +71,10 @@ fi
 
 since=$(cat "$STATE" 2>/dev/null || date -u -d '-1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-echo "== hub autopilot $now (since $since)"
+echo "== hub autopilot $now (since $since, maintenance=$MAINTENANCE_ONLY, no_merge=$NO_MERGE, no_dispatch=$NO_DISPATCH)"
 
-export REPO REPO_ROOT DRY AUTO_FIX_MIG MAX_DESK_DISPATCH RESERVED_MIG_IDS MERGE_GATE_CFG MERGE_GATE_EXAMPLE
+export REPO REPO_ROOT DRY AUTO_FIX_MIG MAINTENANCE_ONLY NO_MERGE NO_DISPATCH
+export MAX_DESK_DISPATCH RESERVED_MIG_IDS MERGE_GATE_CFG MERGE_GATE_EXAMPLE since
 
 python3 - <<'PY_HUB_AUTOPILOT'
 from __future__ import annotations
@@ -78,6 +93,10 @@ REPO = os.environ["REPO"]
 REPO_ROOT = Path(os.environ["REPO_ROOT"])
 DRY = os.environ.get("DRY", "0") == "1"
 AUTO_FIX_MIG = os.environ.get("AUTO_FIX_MIG", "0") == "1"
+MAINTENANCE_ONLY = os.environ.get("MAINTENANCE_ONLY", "0") == "1"
+NO_MERGE = os.environ.get("NO_MERGE", "1") == "1"
+NO_DISPATCH = os.environ.get("NO_DISPATCH", "1") == "1"
+SINCE = os.environ.get("since", "")
 MAX_DESK_DISPATCH = max(0, int(os.environ.get("MAX_DESK_DISPATCH", "3")))
 RESERVED_IDS = {
     x.strip()
@@ -93,7 +112,9 @@ OWNER_OK_RE = re.compile(
     r"^OWNER-OK\s+#(?P<n>\d+)\s+(?P<sha>[0-9a-fA-F]{7,40})\s*$",
     re.MULTILINE | re.IGNORECASE,
 )
-BLOCK_LABELS = {"needs-human", "do-not-merge"}
+DEFAULT_BLOCK_LABELS = {"needs-human", "do-not-merge"}
+DEFAULT_BLOCK_TITLE_MARKERS = ("[needs owner]",)
+DEFAULT_REVIEW_AUTHORS = {"github-actions[bot]"}
 ACTIVE_RUN_STATES = {"in_progress", "queued", "waiting", "pending", "requested"}
 
 
@@ -108,14 +129,94 @@ def gh_json(args: list[str]) -> object:
     return json.loads(p.stdout or "null")
 
 
-def load_protected_globs() -> list[str]:
+def _parse_int_id_env(name: str) -> set[int] | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    return {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
+
+
+def _decode_json_stream(raw: str) -> list[dict]:
+    """Decode one JSON array or concatenated arrays returned by `gh api --paginate`."""
+    raw = raw.strip()
+    if not raw:
+        return []
+    dec = json.JSONDecoder()
+    idx = 0
+    out: list[dict] = []
+    while idx < len(raw):
+        while idx < len(raw) and raw[idx].isspace():
+            idx += 1
+        if idx >= len(raw):
+            break
+        obj, idx = dec.raw_decode(raw, idx)
+        if isinstance(obj, list):
+            out.extend(x for x in obj if isinstance(x, dict))
+        elif isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def fetch_issue_comments(issue_num: int) -> list[dict] | None:
+    """Fetch REST issue comments (includes numeric `user.id`). Returns None on API error."""
+    p = run(["gh", "api", f"repos/{REPO}/issues/{issue_num}/comments", "--paginate"])
+    if p.returncode != 0:
+        print(f"WARN could not fetch REST comments for #{issue_num}: {p.stderr.strip()[:120]}")
+        return None
+    try:
+        return _decode_json_stream(p.stdout or "")
+    except ValueError:
+        print(f"WARN unparsable REST comments for #{issue_num}")
+        return None
+
+
+def load_gate_policy() -> dict:
+    data: dict = {}
     for cfg in (MERGE_GATE_CFG, MERGE_GATE_EXAMPLE):
         if cfg.is_file():
-            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-            globs = data.get("protected_globs")
-            if isinstance(globs, list):
-                return [str(g) for g in globs]
-    return []
+            loaded = tomllib.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+                break
+
+    protected_globs = [str(g) for g in (data.get("protected_globs") or []) if isinstance(g, str)]
+    block_labels = {
+        str(x).lower() for x in (data.get("block_labels") or sorted(DEFAULT_BLOCK_LABELS))
+    }
+    block_title_markers = tuple(
+        str(x).lower() for x in (data.get("block_title_markers") or list(DEFAULT_BLOCK_TITLE_MARKERS))
+    )
+    owner_ids_env = _parse_int_id_env("HUB_OWNER_APPROVER_IDS")
+    owner_ids = (
+        owner_ids_env
+        if owner_ids_env is not None
+        else {int(x) for x in (data.get("owner_approver_ids") or []) if isinstance(x, int)}
+    )
+    rev_ids_env = _parse_int_id_env("HUB_REVIEW_AUTHOR_IDS")
+    review_author_ids = (
+        rev_ids_env
+        if rev_ids_env is not None
+        else {int(x) for x in (data.get("review_comment_author_ids") or []) if isinstance(x, int)}
+    )
+    review_authors = {
+        str(x) for x in (data.get("review_comment_authors") or sorted(DEFAULT_REVIEW_AUTHORS))
+    }
+    env_pause = os.environ.get("MERGE_GATE_PAUSE_FILE", "").strip()
+    if env_pause:
+        pause_file = Path(env_pause).expanduser()
+    else:
+        state_dir = str(data.get("state_dir") or "~/.local/state/roxira-merge-gate")
+        pause_file = Path(state_dir).expanduser() / "PAUSE"
+
+    return {
+        "protected_globs": protected_globs,
+        "block_labels": block_labels,
+        "block_title_markers": block_title_markers,
+        "owner_approver_ids": owner_ids,
+        "review_author_ids": review_author_ids,
+        "review_authors": review_authors,
+        "pause_file": pause_file,
+    }
 
 
 def glob_to_regex(pat: str) -> re.Pattern[str]:
@@ -147,9 +248,31 @@ def protected_hits(paths: list[str], globs: list[str]) -> list[str]:
     return [p for p in paths if any(rx.match(p) for rx in compiled)]
 
 
-def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict]) -> bool:
+def is_review_author(comment: dict, policy: dict) -> bool:
+    user = comment.get("user") or {}
+    if not isinstance(user, dict):
+        return False
+    author_ids: set[int] = policy["review_author_ids"]
+    if author_ids:
+        uid = user.get("id")
+        return isinstance(uid, int) and not isinstance(uid, bool) and uid in author_ids
+    login = str(user.get("login") or "")
+    return bool(login) and login in policy["review_authors"]
+
+
+def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict) -> bool:
+    """Fail-closed OWNER-OK verification requiring REST numeric `user.id` in owner_approver_ids."""
+    owner_ids: set[int] = policy["owner_approver_ids"]
+    if not owner_ids:
+        return False
     head_low = head_sha.lower()
     for c in comments:
+        user = c.get("user") or {}
+        if not isinstance(user, dict):
+            continue
+        uid = user.get("id")
+        if not isinstance(uid, int) or isinstance(uid, bool) or uid not in owner_ids:
+            continue
         body = str(c.get("body") or "")
         for m in OWNER_OK_RE.finditer(body):
             if int(m.group("n")) == pr_num and head_low.startswith(m.group("sha").lower()):
@@ -157,8 +280,12 @@ def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict]) -> bool:
     return False
 
 
-def desk_verdict(head_sha: str, comments: list[dict]) -> str:
-    desk = [c for c in comments if str(c.get("body") or "").startswith("Cross-family")]
+def desk_verdict(head_sha: str, comments: list[dict], policy: dict) -> str:
+    desk = [
+        c
+        for c in comments
+        if is_review_author(c, policy) and str(c.get("body") or "").startswith("Cross-family")
+    ]
     if not desk:
         return "none"
     body = str(desk[-1].get("body") or "")
@@ -285,7 +412,13 @@ def auto_fix_pr_migrations(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def enqueue_pr(pr_num: int, label_prefix: str = "") -> None:
+def enqueue_pr(pr_num: int, label_prefix: str = "", *, gate_paused: bool = False) -> None:
+    if gate_paused:
+        print(f"merge-gate-paused: would queue {label_prefix}#{pr_num}")
+        return
+    if NO_MERGE:
+        print(f"no-merge: would queue {label_prefix}#{pr_num}")
+        return
     if DRY:
         print(f"would queue {label_prefix}#{pr_num}")
         return
@@ -301,8 +434,28 @@ def enqueue_pr(pr_num: int, label_prefix: str = "") -> None:
         print(f"WARN could not queue {label_prefix}#{pr_num}")
 
 
+def print_issue_592_reports() -> None:
+    print("== new reports on 592")
+    comments = fetch_issue_comments(592)
+    if not comments:
+        return
+    for c in comments:
+        created = str(c.get("created_at") or "")
+        body = str(c.get("body") or "")
+        if created > SINCE and body.startswith("REPORT"):
+            first = body.splitlines()[0] if body.splitlines() else ""
+            print(f"{created[:16]} {c.get('html_url') or ''} {first}")
+
+
 def main() -> int:
-    protected = load_protected_globs()
+    policy = load_gate_policy()
+    protected: list[str] = policy["protected_globs"]
+    block_labels: set[str] = policy["block_labels"]
+    block_title_markers: tuple[str, ...] = policy["block_title_markers"]
+    gate_paused = policy["pause_file"].exists()
+    if gate_paused:
+        print(f"merge-gate PAUSE active ({policy['pause_file']}): merge/enqueue disabled")
+
     supports_open_prs = check_migration_ids_supports_open_prs()
     if (REPO_ROOT / ".git").exists() and os.environ.get("HUB_NO_GIT_FETCH", "0") != "1":
         run(["git", "fetch", "origin", "main", "--quiet"], cwd=REPO_ROOT)
@@ -311,7 +464,7 @@ def main() -> int:
 
     prs = gh_json([
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "60", "--json",
-        "number,title,isDraft,headRefName,files",
+        "number,title,isDraft,headRefName,files,labels",
     ])
     if not isinstance(prs, list):
         prs = []
@@ -325,45 +478,55 @@ def main() -> int:
                 mids.add(m.group(1))
         pr_mig_ids[int(pr["number"])] = mids
 
-    desk_runs = gh_json([
-        "run", "list", "--repo", REPO, "--workflow", "review-desk.yml", "--limit", "10", "--json", "status,databaseId"
-    ])
-    desk_busy = any(
-        str(r.get("status") or "").lower() in ACTIVE_RUN_STATES
-        for r in (desk_runs if isinstance(desk_runs, list) else [])
-    )
-    if desk_busy:
-        print("desk run active (skipping workflow_dispatch)")
+    desk_busy = False
+    if not NO_DISPATCH:
+        desk_runs = gh_json([
+            "run", "list", "--repo", REPO, "--workflow", "review-desk.yml", "--limit", "10", "--json", "status,databaseId"
+        ])
+        desk_busy = any(
+            str(r.get("status") or "").lower() in ACTIVE_RUN_STATES
+            for r in (desk_runs if isinstance(desk_runs, list) else [])
+        )
+        if desk_busy:
+            print("desk run active (skipping workflow_dispatch)")
 
     print("== merge candidates")
     dispatched = 0
     for pr in prs:
         if pr.get("isDraft"):
             continue
-        title = str(pr.get("title") or "")
-        if re.search(r"needs owner|^WIP", title, re.IGNORECASE):
-            continue
         n = int(pr["number"])
+        title = str(pr.get("title") or "")
+        title_low = title.lower()
+        if re.search(r"needs owner|^WIP", title, re.IGNORECASE) or any(
+            m in title_low for m in block_title_markers
+        ):
+            print(f"held     #{n} (title)")
+            continue
+        list_labels = {str(lbl.get("name") or "").lower() for lbl in (pr.get("labels") or [])}
+        if list_labels & block_labels:
+            print(f"held     #{n} (label)")
+            continue
+
         head_ref = str(pr.get("headRefName") or "")
         file_paths = [str(f.get("path") or "") for f in (pr.get("files") or [])]
 
         view = gh_json([
             "pr", "view", str(n), "--repo", REPO, "--json",
-            "headRefOid,comments,statusCheckRollup,mergeable,mergeStateStatus,autoMergeRequest,labels,files",
+            "headRefOid,statusCheckRollup,mergeable,mergeStateStatus,autoMergeRequest,labels,files",
         ])
         if not isinstance(view, dict):
             continue
         head_sha = str(view.get("headRefOid") or "")
-        comments = view.get("comments") or []
         rollup = view.get("statusCheckRollup") or []
         mergeable = str(view.get("mergeable") or "")
         merge_state = str(view.get("mergeStateStatus") or "")
         auto_merge = view.get("autoMergeRequest") is not None
-        labels = {str(lbl.get("name") or "").lower() for lbl in (view.get("labels") or [])}
+        labels = list_labels | {str(lbl.get("name") or "").lower() for lbl in (view.get("labels") or [])}
         if not file_paths:
             file_paths = [str(f.get("path") or "") for f in (view.get("files") or [])]
 
-        if labels & BLOCK_LABELS:
+        if labels & block_labels:
             print(f"held     #{n} (label)")
             continue
 
@@ -373,7 +536,12 @@ def main() -> int:
             re.match(r"^data/legal/staged/[^/]+\.jsonl$", p) for p in file_paths
         ):
             if not bad and mergeable == "MERGEABLE" and not auto_merge and "merge-queue" not in labels:
-                enqueue_pr(n, "relay ")
+                enqueue_pr(n, "relay ", gate_paused=gate_paused)
+            continue
+
+        comments = fetch_issue_comments(n)
+        if comments is None:
+            print(f"held     #{n} (comments-unavailable)")
             continue
 
         own_mids = pr_mig_ids.get(n, set())
@@ -388,18 +556,21 @@ def main() -> int:
         )
         if mig_check_failed or mig_id_conflict:
             suggested = next_free_migration_id(main_ids, other_open_ids)
-            if has_owner_ok(n, head_sha, comments):
+            if has_owner_ok(n, head_sha, comments, policy):
                 print(f"migration-conflict #{n} (skipped auto-fix: OWNER-OK active)")
-            elif AUTO_FIX_MIG and not DRY:
+            elif AUTO_FIX_MIG and not DRY and not MAINTENANCE_ONLY:
                 auto_fix_pr_migrations(n, head_ref, main_ids, other_open_ids, supports_open_prs)
             else:
-                print(f"would fix-migration #{n} (next_id={suggested}, open_prs_flag={supports_open_prs})")
+                prefix = "maintenance-only:" if MAINTENANCE_ONLY else "would"
+                print(f"{prefix} fix-migration #{n} (next_id={suggested}, open_prs_flag={supports_open_prs})")
             continue
 
-        verdict = desk_verdict(head_sha, comments)
+        verdict = desk_verdict(head_sha, comments, policy)
 
         if verdict in ("none", "stale") and not desk_busy and dispatched < MAX_DESK_DISPATCH:
-            if DRY:
+            if NO_DISPATCH:
+                print(f"no-dispatch: would dispatch review-desk -f pr={n} (verdict={verdict})")
+            elif DRY:
                 print(f"would dispatch review-desk -f pr={n} (verdict={verdict})")
             else:
                 r_d = run(["gh", "workflow", "run", "review-desk.yml", "--repo", REPO, "-f", f"pr={n}"])
@@ -417,11 +588,12 @@ def main() -> int:
         already_queued = auto_merge or ("merge-queue" in labels)
         if not bad and verdict == "ok" and mergeable == "MERGEABLE" and merge_state == "CLEAN" and not already_queued:
             hits = protected_hits(file_paths, protected)
-            if hits and not has_owner_ok(n, head_sha, comments):
+            if hits and not has_owner_ok(n, head_sha, comments, policy):
                 print(f"needs-owner-ok #{n} {head_sha[:7]} ({hits[0]})")
             else:
-                enqueue_pr(n)
+                enqueue_pr(n, gate_paused=gate_paused)
 
+    print_issue_592_reports()
     return 0
 
 
@@ -429,7 +601,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 PY_HUB_AUTOPILOT
 
-echo "== new reports on 592"
-gh api "repos/$REPO/issues/592/comments" --paginate \
-  --jq ".[] | select(.created_at > \"$since\") | select(.body|startswith(\"REPORT\")) | \"\(.created_at[0:16]) \(.html_url) \(.body|split(\"\n\")[0])\"" || true
 [ "$DRY" -eq 1 ] || echo "$now" > "$STATE"

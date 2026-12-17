@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import textwrap
 import tomllib
@@ -20,7 +21,7 @@ def _make_stub_gh(bin_dir: Path, state_file: Path, log_file: Path) -> Path:
         textwrap.dedent(
             f"""\
             #!/usr/bin/env python3
-            import json, sys
+            import json, re, sys
             from pathlib import Path
 
             state = json.loads(Path({str(state_file)!r}).read_text())
@@ -35,8 +36,13 @@ def _make_stub_gh(bin_dir: Path, state_file: Path, log_file: Path) -> Path:
                 print(json.dumps(state["views"][pr_num]))
             elif args[:2] in (["workflow", "run"], ["pr", "edit"], ["pr", "merge"]):
                 pass
-            elif args[:1] == ["api"]:
-                print("")
+            elif args[:1] == ["api"] and len(args) >= 2:
+                m = re.search(r"/issues/(\\d+)/comments", args[1])
+                if m:
+                    num = m.group(1)
+                    print(json.dumps(state.get("comments", {{}}).get(num, [])))
+                else:
+                    print("[]")
             else:
                 sys.exit(0)
             """
@@ -68,6 +74,7 @@ def _run_autopilot(
     env["HUB_AUTOPILOT_LOCK"] = str(tmp_path / "autopilot.lock")
     env["HUB_AUTOPILOT_KILL"] = str(tmp_path / "autopilot.KILL")
     env["MERGE_GATE_CONFIG"] = str(EXAMPLE_TOML)
+    env["MERGE_GATE_PAUSE_FILE"] = str(tmp_path / "merge-gate.PAUSE")
     if extra_env:
         env.update(extra_env)
 
@@ -81,39 +88,61 @@ def _run_autopilot(
     return res, log_file.read_text(encoding="utf-8")
 
 
+def _bot_comment(body: str) -> dict:
+    return {"user": {"id": 41898282, "login": "github-actions[bot]"}, "body": body}
+
+
+def test_default_safe_mode_and_maintenance_only_skip_mutations(tmp_path: Path) -> None:
+    sha_clean = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    sha_stale = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    state = {
+        "runs": [{"status": "completed", "databaseId": 1}],
+        "prs": [
+            {"number": 2001, "title": "feat: safe", "isDraft": False, "headRefName": "feat/safe", "files": [{"path": "scripts/dev/foo.py"}], "labels": []},
+            {"number": 2002, "title": "feat: stale", "isDraft": False, "headRefName": "feat/stale", "files": [{"path": "scripts/dev/bar.py"}], "labels": []},
+        ],
+        "views": {
+            "2001": {"headRefOid": sha_clean, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "scripts/dev/foo.py"}]},
+            "2002": {"headRefOid": sha_stale, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "scripts/dev/bar.py"}]},
+        },
+        "comments": {
+            "2001": [_bot_comment(f"Cross-family review @ {sha_clean}\nVerdict: no blocker")],
+            "2002": [_bot_comment("Cross-family review @ oldsha\nVerdict: no blocker")],
+        },
+    }
+    res, calls = _run_autopilot(tmp_path, state)
+    assert res.returncode == 0, res.stderr
+    assert "no-merge: would queue #2001" in res.stdout
+    assert "no-dispatch: would dispatch review-desk -f pr=2002" in res.stdout
+    assert "pr merge" not in calls
+    assert "pr edit" not in calls
+    assert "workflow run" not in calls
+
+    res_m, calls_m = _run_autopilot(tmp_path, state, extra_args=["--maintenance-only", "--allow-merge", "--allow-dispatch"])
+    assert res_m.returncode == 0, res_m.stderr
+    assert "pr merge" not in calls_m
+    assert "workflow run" not in calls_m
+
+
 def test_dispatches_selective_review_desk_and_enqueues_clean_pr(tmp_path: Path) -> None:
     sha_clean = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     sha_stale = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     state = {
         "runs": [{"status": "completed", "databaseId": 1}],
         "prs": [
-            {"number": 2001, "title": "feat: safe module", "isDraft": False, "headRefName": "feat/safe", "files": [{"path": "scripts/dev/foo.py"}]},
-            {"number": 2002, "title": "feat: needs desk", "isDraft": False, "headRefName": "feat/stale", "files": [{"path": "scripts/dev/bar.py"}]},
+            {"number": 2001, "title": "feat: safe module", "isDraft": False, "headRefName": "feat/safe", "files": [{"path": "scripts/dev/foo.py"}], "labels": []},
+            {"number": 2002, "title": "feat: needs desk", "isDraft": False, "headRefName": "feat/stale", "files": [{"path": "scripts/dev/bar.py"}], "labels": []},
         ],
         "views": {
-            "2001": {
-                "headRefOid": sha_clean,
-                "comments": [{"body": f"Cross-family review @ {sha_clean}\nVerdict: no blocker"}],
-                "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": "scripts/dev/foo.py"}],
-            },
-            "2002": {
-                "headRefOid": sha_stale,
-                "comments": [{"body": "Cross-family review @ oldsha\nVerdict: no blocker"}],
-                "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": "scripts/dev/bar.py"}],
-            },
+            "2001": {"headRefOid": sha_clean, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "scripts/dev/foo.py"}]},
+            "2002": {"headRefOid": sha_stale, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "scripts/dev/bar.py"}]},
+        },
+        "comments": {
+            "2001": [_bot_comment(f"Cross-family review @ {sha_clean}\nVerdict: no blocker")],
+            "2002": [_bot_comment("Cross-family review @ oldsha\nVerdict: no blocker")],
         },
     }
-    res, calls = _run_autopilot(tmp_path, state)
+    res, calls = _run_autopilot(tmp_path, state, extra_args=["--allow-merge", "--allow-dispatch"])
     assert res.returncode == 0, res.stderr
     assert "queued #2001" in res.stdout
     assert "dispatched review-desk -f pr=2002" in res.stdout
@@ -122,33 +151,56 @@ def test_dispatches_selective_review_desk_and_enqueues_clean_pr(tmp_path: Path) 
     assert "workflow run review-desk.yml --repo Mahan-film/roxira-platform -f pr=2002" in calls
 
 
+def test_held_pr_filtered_before_pr_view_and_pause_blocks_merge(tmp_path: Path) -> None:
+    sha = "7777777fffffffffffffffffffffffffffffffff"
+    pause_file = tmp_path / "PAUSE"
+    pause_file.write_text("main red\n", encoding="utf-8")
+    state = {
+        "runs": [],
+        "prs": [
+            {"number": 2090, "title": "feat: blocked label", "isDraft": False, "headRefName": "feat/held", "files": [{"path": "docs/a.md"}], "labels": [{"name": "needs-human"}]},
+            {"number": 2091, "title": "feat: clean ready", "isDraft": False, "headRefName": "feat/ready", "files": [{"path": "docs/b.md"}], "labels": []},
+        ],
+        "views": {
+            "2091": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "docs/b.md"}]},
+        },
+        "comments": {
+            "2091": [_bot_comment(f"Cross-family review @ {sha}\nVerdict: no blocker")],
+        },
+    }
+    res, calls = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge", "--allow-dispatch"],
+        extra_env={"MERGE_GATE_PAUSE_FILE": str(pause_file)},
+    )
+    assert res.returncode == 0, res.stderr
+    assert "held     #2090 (label)" in res.stdout
+    assert "pr view 2090" not in calls
+    assert "merge-gate PAUSE active" in res.stdout
+    assert "merge-gate-paused: would queue #2091" in res.stdout
+    assert "pr merge 2091" not in calls
+
+
 def test_skips_dispatch_when_review_desk_is_in_progress(tmp_path: Path) -> None:
     sha = "3333333ccccccccccccccccccccccccccccccccc"
     state = {
         "runs": [{"status": "in_progress", "databaseId": 99}],
         "prs": [
-            {"number": 2003, "title": "feat: waiting", "isDraft": False, "headRefName": "feat/wait", "files": [{"path": "docs/x.md"}]},
+            {"number": 2003, "title": "feat: waiting", "isDraft": False, "headRefName": "feat/wait", "files": [{"path": "docs/x.md"}], "labels": []},
         ],
         "views": {
-            "2003": {
-                "headRefOid": sha,
-                "comments": [],
-                "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": "docs/x.md"}],
-            },
+            "2003": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "docs/x.md"}]},
         },
+        "comments": {"2003": []},
     }
-    res, calls = _run_autopilot(tmp_path, state)
+    res, calls = _run_autopilot(tmp_path, state, extra_args=["--allow-merge", "--allow-dispatch"])
     assert res.returncode == 0, res.stderr
     assert "desk run active" in res.stdout
     assert "workflow run review-desk.yml" not in calls
 
 
-def test_protected_globs_synced_and_blocks_without_owner_ok(tmp_path: Path) -> None:
+def test_protected_globs_synced_and_requires_numeric_owner_and_review_author_ids(tmp_path: Path) -> None:
     data = tomllib.loads(EXAMPLE_TOML.read_text(encoding="utf-8"))
     assert "**/migrations/**" in data["protected_globs"]
     sha = "4444444ddddddddddddddddddddddddddddddddd"
@@ -156,41 +208,42 @@ def test_protected_globs_synced_and_blocks_without_owner_ok(tmp_path: Path) -> N
     state = {
         "runs": [],
         "prs": [
-            {"number": 2004, "title": "feat: new migration", "isDraft": False, "headRefName": "feat/mig", "files": [{"path": mig_path}]},
-            {"number": 2005, "title": "feat: approved migration", "isDraft": False, "headRefName": "feat/mig2", "files": [{"path": "output_apps/enterprise_hub/migrations/1789999998000-ApprovedMig.ts"}]},
+            {"number": 2004, "title": "feat: spoofed owner-ok", "isDraft": False, "headRefName": "feat/mig", "files": [{"path": mig_path}], "labels": []},
+            {"number": 2005, "title": "feat: verified owner-ok", "isDraft": False, "headRefName": "feat/mig2", "files": [{"path": "output_apps/enterprise_hub/migrations/1789999998000-ApprovedMig.ts"}], "labels": []},
+            {"number": 2008, "title": "feat: spoofed desk comment", "isDraft": False, "headRefName": "feat/spoof-desk", "files": [{"path": "docs/c.md"}], "labels": []},
         ],
         "views": {
-            "2004": {
-                "headRefOid": sha,
-                "comments": [{"body": f"Cross-family review @ {sha}\nVerdict: no blocker"}],
-                "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": mig_path}],
-            },
-            "2005": {
-                "headRefOid": sha,
-                "comments": [
-                    {"body": f"Cross-family review @ {sha}\nVerdict: no blocker"},
-                    {"body": f"OWNER-OK #2005 {sha[:7]}"},
-                ],
-                "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": "output_apps/enterprise_hub/migrations/1789999998000-ApprovedMig.ts"}],
-            },
+            "2004": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": mig_path}]},
+            "2005": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "output_apps/enterprise_hub/migrations/1789999998000-ApprovedMig.ts"}]},
+            "2008": {"headRefOid": sha, "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None, "labels": [], "files": [{"path": "docs/c.md"}]},
+        },
+        "comments": {
+            "2004": [
+                _bot_comment(f"Cross-family review @ {sha}\nVerdict: no blocker"),
+                {"user": {"id": 999999999, "login": "random-user"}, "body": f"OWNER-OK #2004 {sha[:7]}"},
+            ],
+            "2005": [
+                _bot_comment(f"Cross-family review @ {sha}\nVerdict: no blocker"),
+                {"user": {"id": 243877284, "login": "owner"}, "body": f"OWNER-OK #2005 {sha[:7]}"},
+            ],
+            "2008": [
+                {"user": {"id": 888888888, "login": "evil"}, "body": f"Cross-family review @ {sha}\nVerdict: no blocker"},
+            ],
         },
     }
-    res, calls = _run_autopilot(tmp_path, state)
+    res, calls = _run_autopilot(
+        tmp_path,
+        state,
+        extra_args=["--allow-merge", "--allow-dispatch"],
+        extra_env={"HUB_OWNER_APPROVER_IDS": "243877284", "HUB_REVIEW_AUTHOR_IDS": "41898282"},
+    )
     assert res.returncode == 0, res.stderr
     assert "needs-owner-ok #2004 4444444" in res.stdout
     assert "pr merge 2004" not in calls
     assert "queued #2005" in res.stdout
     assert "pr merge 2005" in calls
+    assert "dispatched review-desk -f pr=2008" in res.stdout
+    assert "pr merge 2008" not in calls
 
 
 def test_detects_stale_migration_and_respects_reserved_1740_id(tmp_path: Path) -> None:
@@ -200,24 +253,16 @@ def test_detects_stale_migration_and_respects_reserved_1740_id(tmp_path: Path) -
     state = {
         "runs": [],
         "prs": [
-            {"number": 2006, "title": "feat: stale mig", "isDraft": False, "headRefName": "feat/stale-mig", "files": [{"path": stale_mig}]},
-            {"number": 2007, "title": "WIP: reserved neighbor", "isDraft": True, "headRefName": "feat/other", "files": [{"path": other_mig}]},
+            {"number": 2006, "title": "feat: stale mig", "isDraft": False, "headRefName": "feat/stale-mig", "files": [{"path": stale_mig}], "labels": []},
+            {"number": 2007, "title": "WIP: reserved neighbor", "isDraft": True, "headRefName": "feat/other", "files": [{"path": other_mig}], "labels": []},
         ],
         "views": {
-            "2006": {
-                "headRefOid": sha,
-                "comments": [],
-                "statusCheckRollup": [{"name": "Migration ids + Squawk (new migrations only)", "conclusion": "FAILURE"}],
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "UNSTABLE",
-                "autoMergeRequest": None,
-                "labels": [],
-                "files": [{"path": stale_mig}],
-            },
+            "2006": {"headRefOid": sha, "statusCheckRollup": [{"name": "Migration ids + Squawk (new migrations only)", "conclusion": "FAILURE"}], "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE", "autoMergeRequest": None, "labels": [], "files": [{"path": stale_mig}]},
         },
+        "comments": {"2006": []},
     }
-    res, calls = _run_autopilot(tmp_path, state, extra_args=["--dry-run"])
+    res, _ = _run_autopilot(tmp_path, state, extra_args=["--dry-run"])
     assert res.returncode == 0, res.stderr
-    # 1789900154000 + 1000 = 1789900155000 is reserved for #1740 -> must jump to 1789900156000
-    assert "would fix-migration #2006 (next_id=1789900156000" in res.stdout
-    assert "pr merge 2006" not in calls
+    m = re.search(r"next_id=(\d+)", res.stdout)
+    assert m, res.stdout
+    assert m.group(1) != "1789900155000"

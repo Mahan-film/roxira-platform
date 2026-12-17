@@ -539,6 +539,23 @@ Verdict: <blocker or no blocker>
 Write "- none" under a heading with no findings. The last line must be exactly "Verdict: blocker" when there is at least one Blocker, otherwise exactly "Verdict: no blocker".
 """
 
+OUTPUT_FORMAT_JSON = """
+Answer with ONLY a single JSON object (no prose before or after, no markdown fences):
+
+{
+  "blocker": ["path:line — real merge-blocking bug, why it matters, and the fix"],
+  "major": ["path:line — non-blocking major issue or risk"],
+  "minor": ["path:line — minor nit or suggestion"],
+  "notes": ["observations marked ok, acceptable, not a blocker, or files not checked"],
+  "verdict": "blocker"
+}
+
+Rules:
+- Put ONLY real, merge-blocking defects in "blocker". Never place "Not a blocker", "Acceptable", "Okay", "Good", "Major", "Minor", or unchecked-file remarks inside "blocker"; put them in "major", "minor", or "notes".
+- Use empty arrays [] for categories with no findings.
+- Set "verdict" to "blocker" iff "blocker" is non-empty, otherwise "no blocker".
+"""
+
 
 def load_lessons() -> str:
     try:
@@ -558,6 +575,7 @@ def build_messages(
     lessons: str,
     nonce: str | None = None,
     part: bool = False,
+    structured: bool = False,
 ) -> list[dict[str, str]]:
     nonce = nonce or _secrets.token_hex(6)
     system = SYSTEM_PROMPT.replace("{nonce}", nonce).replace("{lessons}", lessons)
@@ -567,7 +585,7 @@ def build_messages(
         system += CRITICAL_ADDENDUM.replace(
             "{paths}", ", ".join(crit_here[:12]) + (" ..." if len(crit_here) > 12 else "")
         )
-    system += OUTPUT_FORMAT
+    system += OUTPUT_FORMAT_JSON if structured else OUTPUT_FORMAT
     files = [
         f"{f.get('path')} (+{f.get('additions', 0)} -{f.get('deletions', 0)})"
         for f in pr.get("files") or []
@@ -614,10 +632,23 @@ def build_messages(
 # ---- parsing the model answer ----------------------------------------------------------------------
 
 SECTION_RE = re.compile(
-    r"^\s*(?:#{1,6}\s*|\*\*\s*)?(blockers?|majors?|minors?)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$", re.I
+    r"^\s*(?:#{1,6}\s*|\*\*\s*)?(blockers?|majors?|minors?|notes?)\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$", re.I
 )
 VERDICT_RE = re.compile(r"^\s*\**\s*verdict\s*\**\s*:\s*\**\s*(no blocker|blocker)\b", re.I)
 NONE_RE = re.compile(r"^\s*[-*]?\s*\(?(none|n/a|no findings?|nothing)\)?\.?\s*$", re.I)
+
+_TRAILING_NOT_BLOCKER_RE = re.compile(
+    r"(?:\*\*|\b)(?:not\s+a\s+blocker|non[-\s]?blocker|no\s+blocker)\b[.!]?\s*\**[.!]?\s*$",
+    re.I,
+)
+_TRAILING_ACCEPTABLE_RE = re.compile(
+    r"(?:[.!;:—-]\s*|\s+\*\*)(?:acceptable|okay|ok|good|fine|looks\s+good)(?:\s+for\s+[a-z0-9_\- ]{1,32})?[.!]?\s*\**[.!]?\s*$",
+    re.I,
+)
+_TRAILING_SEVERITY_TAG_RE = re.compile(
+    r"\*\*(major|minor)[.!]?\*\*(?:\s*\([^)]{0,80}\))?[.!]?\s*$",
+    re.I,
+)
 
 
 @dataclass
@@ -626,18 +657,122 @@ class Review:
     major: list[str] = field(default_factory=list)
     minor: list[str] = field(default_factory=list)
     verdict: str | None = None
+    notes: list[str] = field(default_factory=list)
 
 
 def strip_thinking(text: str) -> str:
     return re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>", "", text).strip()
 
 
+def _classify_blocker_item(item: str) -> tuple[str, str]:
+    """Reclassify explicit non-blocker / Major / Minor / Acceptable remarks emitted under Blocker."""
+    cleaned = item.strip()
+    if not cleaned or NONE_RE.match(cleaned):
+        return "drop", ""
+    if _TRAILING_NOT_BLOCKER_RE.search(cleaned):
+        return "note", cleaned
+    m_sev = _TRAILING_SEVERITY_TAG_RE.search(cleaned)
+    if m_sev:
+        return m_sev.group(1).lower(), cleaned
+    if _TRAILING_ACCEPTABLE_RE.search(cleaned):
+        return "note", cleaned
+    return "blocker", cleaned
+
+
+def _format_structured_item(entry: object) -> tuple[str | None, str]:
+    if isinstance(entry, str):
+        return None, entry.strip()
+    if isinstance(entry, dict):
+        sev_raw = str(entry.get("severity") or "").strip().lower()
+        sev_map = {
+            "blocker": "blocker",
+            "major": "major",
+            "minor": "minor",
+            "note": "note",
+            "notes": "note",
+            "info": "note",
+            "ok": "note",
+            "okay": "note",
+            "acceptable": "note",
+            "non-blocker": "note",
+            "none": "drop",
+        }
+        loc = str(entry.get("location") or entry.get("path") or "").strip()
+        summary = str(entry.get("summary") or entry.get("message") or entry.get("detail") or "").strip()
+        if loc and summary:
+            text = f"`{loc}` — {summary}"
+        else:
+            text = summary or (f"`{loc}`" if loc else "")
+        return sev_map.get(sev_raw), text
+    return None, str(entry).strip()
+
+
+def _parse_json_review(cleaned: str) -> Review | None:
+    """Parse structured JSON review response; return None when text is not a JSON review object."""
+    candidate = cleaned.strip()
+    fence = re.match(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```\s*$", candidate, re.S | re.I)
+    if fence:
+        candidate = fence.group(1).strip()
+    if not (candidate.startswith("{") and candidate.endswith("}")):
+        return None
+    try:
+        data = json.loads(candidate)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    has_keys = [k for k in ("blocker", "major", "minor") if isinstance(data.get(k), list)]
+    if not has_keys:
+        return None
+    rev = Review()
+    for bucket in ("blocker", "major", "minor", "notes"):
+        raw_items = data.get(bucket)
+        if not isinstance(raw_items, list):
+            continue
+        target_default = "note" if bucket == "notes" else bucket
+        for entry in raw_items:
+            explicit_sev, text = _format_structured_item(entry)
+            if not text or NONE_RE.match(text):
+                continue
+            target = explicit_sev or target_default
+            if target == "blocker":
+                target, text = _classify_blocker_item(text)
+            if target == "drop" or not text:
+                continue
+            if target == "blocker":
+                rev.blocker.append(text)
+            elif target == "major":
+                rev.major.append(text)
+            elif target == "minor":
+                rev.minor.append(text)
+            else:
+                rev.notes.append(text)
+    raw_verdict = str(data.get("verdict") or "").strip().lower()
+    if rev.blocker:
+        rev.verdict = "blocker"
+    elif raw_verdict in ("no blocker", "no_blocker", "pass", "ok"):
+        rev.verdict = "no blocker"
+    elif raw_verdict == "blocker":
+        # No actual blocker items survived structured parsing/reclassification.
+        rev.verdict = "no blocker"
+    elif set(has_keys) == {"blocker", "major", "minor"}:
+        rev.verdict = "no blocker"
+    else:
+        raise ValueError("no Verdict line")
+    return rev
+
+
 def parse_review(text: str) -> Review:
-    """Parse Blocker/Major/Minor bullets and the Verdict line. Raises ValueError when there is no verdict."""
+    """Parse structured JSON or Markdown Blocker/Major/Minor findings and Verdict."""
+    cleaned = strip_thinking(text)
+    json_rev = _parse_json_review(cleaned)
+    if json_rev is not None:
+        return json_rev
+
     rev = Review()
     section: list[str] | None = None
     seen: set[str] = set()
-    for raw in strip_thinking(text).splitlines():
+    for raw in cleaned.splitlines():
         line = raw.rstrip()
         v = VERDICT_RE.match(line)
         if v:
@@ -648,7 +783,12 @@ def parse_review(text: str) -> Review:
         if s:
             key = s.group(1).lower().rstrip("s")
             seen.add(key)
-            section = {"blocker": rev.blocker, "major": rev.major, "minor": rev.minor}[key]
+            section = {
+                "blocker": rev.blocker,
+                "major": rev.major,
+                "minor": rev.minor,
+                "note": rev.notes,
+            }[key]
             continue
         if section is None or not line.strip() or NONE_RE.match(line):
             continue
@@ -656,29 +796,48 @@ def parse_review(text: str) -> Review:
             section.append(re.sub(r"^\s*[-*]\s+", "", line).strip())
         elif section:
             section[-1] += " " + line.strip()  # wrapped continuation of the previous bullet
-    if rev.verdict is None and seen == {"blocker", "major", "minor"}:
-        # complete answer that only lost its last line (gpt-oss does this): the sections decide
+
+    had_blocker_items = bool(rev.blocker)
+    if rev.blocker:
+        kept_blockers: list[str] = []
+        for item in rev.blocker:
+            cls, text = _classify_blocker_item(item)
+            if cls == "drop" or not text:
+                continue
+            if cls == "blocker":
+                kept_blockers.append(text)
+            elif cls == "major":
+                rev.major.append(text)
+            elif cls == "minor":
+                rev.minor.append(text)
+            else:
+                rev.notes.append(text)
+        rev.blocker = kept_blockers
+
+    if had_blocker_items and not rev.blocker and rev.verdict == "blocker":
+        rev.verdict = "no blocker"
+    if rev.verdict is None and {"blocker", "major", "minor"}.issubset(seen):
         rev.verdict = "blocker" if rev.blocker else "no blocker"
     if rev.verdict is None:
         raise ValueError("no Verdict line")
     if rev.blocker:
-        rev.verdict = "blocker"  # a listed blocker always wins over a "no blocker" verdict line
+        rev.verdict = "blocker"  # a real listed blocker always wins over a "no blocker" verdict line
     return rev
 
 
 def merge_reviews(reviews: list[Review]) -> Review:
     out = Review(verdict="no blocker")
     for r in reviews:
-        for name in ("blocker", "major", "minor"):
+        for name in ("blocker", "major", "minor", "notes"):
+            dest = getattr(out, name)
             for item in getattr(r, name):
-                if item not in getattr(out, name):
-                    getattr(out, name).append(item)
+                if item not in dest:
+                    dest.append(item)
         if r.verdict == "blocker":
             out.verdict = "blocker"
     if out.blocker:
         out.verdict = "blocker"
     return out
-
 
 @dataclass
 class Served:
@@ -843,11 +1002,27 @@ RETRY_HINT_RE = re.compile(r"(?i)try again in\s+(\d+(?:\.\d+)?)\s*s\b")
 MAX_RATE_WAIT = 60.0
 
 
-def retry_hint(body: str) -> float:
-    """Seconds a 429 body asks us to wait ("Please try again in 5.43s"); 0 when absent or above the cap."""
+def retry_hint(body: str, headers: object | None = None) -> float:
+    """Seconds a 429 response asks us to wait (Retry-After header or body hint); 0 when absent or above cap."""
+    if headers is not None and hasattr(headers, "get"):
+        ra = str(headers.get("Retry-After") or "").strip()
+        if ra:
+            try:
+                val = float(ra)
+                if 0 < val <= MAX_RATE_WAIT:
+                    return val
+            except ValueError:
+                pass
     m = RETRY_HINT_RE.search(body or "")
-    wait = float(m.group(1)) if m else 0.0
-    return wait if 0 < wait <= MAX_RATE_WAIT else 0.0
+    if m:
+        val = float(m.group(1))
+        return val if 0 < val <= MAX_RATE_WAIT else 0.0
+    return 0.0
+
+
+def _is_mistral_capacity_429(body: str) -> bool:
+    low = (body or "").lower()
+    return '"code":1300' in low.replace(" ", "") or "service tier capacity exceeded" in low
 
 
 class TooLarge(llm_route.AttemptError):
@@ -1323,6 +1498,11 @@ def check_models(log=print) -> int:
 
 BIFROST_REVIEW_ROLE = "bifrost_review"
 DEFAULT_BIFROST_URL = "http://127.0.0.1:4010/v1"
+LOCAL_DEFAULT_CHUNK_CHARS = 30_000
+LOCAL_MAX_CHUNK_CHARS = 45_000
+DEFAULT_CHUNK_PAUSE = float(os.environ.get("REVIEW_DESK_CHUNK_PAUSE", "1.5"))
+GATEWAY_429_MAX_RETRIES = 2
+GATEWAY_429_BACKOFF_BASE = 2.0
 GATEWAY_ENV_FILE = "~/Secrets/roxira/llm-gateway.env"
 
 
@@ -1392,6 +1572,8 @@ def make_gateway_attempt(
     served_log: list[Served],
     *,
     timeout: float,
+    max_429_retries: int = GATEWAY_429_MAX_RETRIES,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> llm_route.Attempt:
     base = gateway_url.rstrip("/")
 
@@ -1410,31 +1592,42 @@ def make_gateway_attempt(
         if api_key:
             headers["Authorization"] = "Bearer " + api_key
         t0 = time.time()
-        req = urllib.request.Request(base + "/chat/completions", json.dumps(body).encode(), headers)
-        try:
-            with opener.open(req, timeout=timeout) as r:
-                text, tin, tout = llm_route._parse_openai(r.read())
-        except urllib.error.HTTPError as e:
-            last = f"http{e.code}"
-            if e.code in (400, 413, 429):
-                try:
-                    err_body = e.read(4000).decode("utf-8", "replace")
-                except (OSError, ValueError):
-                    err_body = ""
-                if is_too_large(e.code, err_body):
-                    raise TooLarge(last) from None
-            raise llm_route.AttemptError(last) from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            raise llm_route.AttemptError("timeout") from None
-        text = strip_thinking(text or "")
-        try:
-            parse_review(text)
-        except ValueError:
-            _dump_bad_answer(c, text)
-            raise llm_route.AttemptError("badformat") from None
-        ms = int((time.time() - t0) * 1000)
-        served_log.append(Served(c.model, c.provider, c.family, ms))
-        return text, tin, tout
+        last = "error"
+        for attempt_no in range(max_429_retries + 1):
+            req = urllib.request.Request(base + "/chat/completions", json.dumps(body).encode(), headers)
+            try:
+                with opener.open(req, timeout=timeout) as r:
+                    text, tin, tout = llm_route._parse_openai(r.read())
+            except urllib.error.HTTPError as e:
+                last = f"http{e.code}"
+                err_body = ""
+                if e.code in (400, 413, 429):
+                    try:
+                        err_body = e.read(4000).decode("utf-8", "replace")
+                    except (OSError, ValueError):
+                        err_body = ""
+                    if is_too_large(e.code, err_body):
+                        raise TooLarge(last) from None
+                if e.code == 429 and attempt_no < max_429_retries:
+                    hint = retry_hint(err_body, e.headers)
+                    wait = hint if hint > 0 else GATEWAY_429_BACKOFF_BASE * (2 ** attempt_no)
+                    if _is_mistral_capacity_429(err_body) and hint == 0:
+                        wait = max(wait, 3.0 * (attempt_no + 1))
+                    sleep(min(wait, MAX_RATE_WAIT))
+                    continue
+                raise llm_route.AttemptError(last) from None
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                raise llm_route.AttemptError("timeout") from None
+            text = strip_thinking(text or "")
+            try:
+                parse_review(text)
+            except ValueError:
+                _dump_bad_answer(c, text)
+                raise llm_route.AttemptError("badformat") from None
+            ms = int((time.time() - t0) * 1000)
+            served_log.append(Served(c.model, c.provider, c.family, ms))
+            return text, tin, tout
+        raise llm_route.AttemptError(last)
 
     return llm_route.Attempt(
         f"{c.provider}/{c.model}", BIFROST_REVIEW_ROLE, c.paid, call, c.price, public_only=not c.paid
@@ -1453,6 +1646,9 @@ def review_diff_file(
     chunk_chars: int = 90_000,
     registry_path: pathlib.Path | None = None,
     opener: urllib.request.OpenerDirector | None = None,
+    chunk_pause: float = DEFAULT_CHUNK_PAUSE,
+    sleep: Callable[[float], None] = time.sleep,
+    output_format: str = "json",
     log=print,
 ) -> Outcome:
     """Preflight cross-family review of a local unified diff via local Bifrost (never calls GitHub)."""
@@ -1468,7 +1664,13 @@ def review_diff_file(
         ladder = json.loads(LADDER.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         ladder = None
-    plan = plan_diff(diff, chunk_chars=chunk_chars, ladder=ladder)
+    effective_chunk_chars = min(max(1_000, chunk_chars), LOCAL_MAX_CHUNK_CHARS)
+    if chunk_chars > LOCAL_MAX_CHUNK_CHARS:
+        log(
+            f"local-diff: capping chunk_chars {chunk_chars} -> {LOCAL_MAX_CHUNK_CHARS} to avoid http504",
+            file=sys.stderr,
+        )
+    plan = plan_diff(diff, chunk_chars=effective_chunk_chars, ladder=ladder)
     if not plan.chunks:
         plan.chunks = [["(no reviewable text diff: every file was summarised)"]]
     gw_opener = opener or make_gateway_opener(gateway_url)
@@ -1485,18 +1687,31 @@ def review_diff_file(
     trail: list[str] = list(skipped)
     split_notes: list[str] = []
     for i, chunk in enumerate(plan.chunks, 1):
+        if i > 1 and chunk_pause > 0:
+            sleep(chunk_pause)
         served_log: list[Served] = []
         splits: dict[str, int] = {}
 
         def build(sub: list[str], is_part: bool, i: int = i) -> list[dict[str, str]]:
-            return build_messages(pr_stub, sub, i, len(plan.chunks), plan, lessons=lessons, part=is_part)
+            return build_messages(
+                pr_stub,
+                sub,
+                i,
+                len(plan.chunks),
+                plan,
+                lessons=lessons,
+                part=is_part,
+                structured=(output_format == "json"),
+            )
 
         msgs = build(chunk, False)
         ok_text: str | None = None
         ok_name = ""
         for c in cands:
             att = with_split(
-                make_gateway_attempt(c, gateway_url, api_key, gw_opener, served_log, timeout=timeout),
+                make_gateway_attempt(
+                    c, gateway_url, api_key, gw_opener, served_log, timeout=timeout, sleep=sleep
+                ),
                 c,
                 chunk,
                 build,
@@ -1555,7 +1770,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gateway-models", default="", help="comma-separated model IDs for --diff-file mode (default: config/models.yaml bifrost_review)")
     ap.add_argument("--author-family", default="", help="comma-separated author model families to skip in --diff-file mode (e.g. mistral,deepseek)")
     ap.add_argument("--fail-on-blocker", action="store_true", help="exit 4 when Verdict: blocker (for preflight checks)")
-    ap.add_argument("--chunk-chars", type=int, default=90_000)
+    ap.add_argument("--chunk-chars", type=int, default=None, help="max chars per diff chunk (default: 30000 for --diff-file, 90000 for PR)")
+    ap.add_argument("--chunk-pause", type=float, default=None, help="seconds to wait between chunks to avoid HTTP 429 (default: 1.5)")
+    ap.add_argument("--output-format", choices=("json", "markdown"), default="json", help="model response format (rendered comment stays Markdown)")
     ap.add_argument("--max-tokens", type=int, default=12000)
     ap.add_argument("--timeout", type=float, default=150.0)
     a = ap.parse_args(argv)
@@ -1582,7 +1799,9 @@ def main(argv: list[str] | None = None) -> int:
             gateway_models=gmodels,
             max_tokens=local_max_tok,
             timeout=a.timeout,
-            chunk_chars=a.chunk_chars,
+            chunk_chars=a.chunk_chars if a.chunk_chars is not None else LOCAL_DEFAULT_CHUNK_CHARS,
+            chunk_pause=a.chunk_pause if a.chunk_pause is not None else DEFAULT_CHUNK_PAUSE,
+            output_format=a.output_format,
         )
         if out.status.startswith("failed"):
             print(f"local-review: {out.status}", file=sys.stderr)
@@ -1609,7 +1828,7 @@ def main(argv: list[str] | None = None) -> int:
                 force=a.force,
                 max_tokens=a.max_tokens,
                 timeout=a.timeout,
-                chunk_chars=a.chunk_chars,
+                chunk_chars=a.chunk_chars if a.chunk_chars is not None else 90_000,
             )
         except (
             RuntimeError,
