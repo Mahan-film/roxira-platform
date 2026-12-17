@@ -353,6 +353,16 @@ def check_live_key(
         rep.add("live-key", "configured models exclude Groq and private routes", "FAIL",
                 f"forbidden entries in {source}: {bad_local}", cmd)
         return
+    if source == "none" or not want_list:
+        rep.add(
+            "live-key",
+            "live Bifrost gateway: expected allowed models configured",
+            "FAIL",
+            f"mode={effective_mode} source={source} active_safe={len(safe_ids)} total={len(ids)} "
+            "(set ALLOWED_MODELS in lane-run.conf or define bifrost_* roles in config/models.yaml)",
+            cmd,
+        )
+        return
     missing = sorted(set(want_list) - ids)
     detail = f"mode={effective_mode} source={source} active_safe={len(safe_ids)} total={len(ids)}"
     if missing:

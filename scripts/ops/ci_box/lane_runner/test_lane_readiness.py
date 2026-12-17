@@ -204,3 +204,61 @@ def test_readiness_tightened_guards_yaml_parser_and_explicit_legacy_mode(tmp_pat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_live_key_empty_allowed_models_fails_closed(tmp_path):
+    """Fail closed when neither ALLOWED_MODELS nor bifrost_* roles define expected models."""
+    import http.server
+    import importlib.util
+    import json
+    import sys
+    import threading
+    from pathlib import Path
+
+    mod_name = "lane_readiness_empty_allowlist_test"
+    spec = importlib.util.spec_from_file_location(
+        mod_name,
+        Path(__file__).resolve().parent / "lane_readiness.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/health":
+                body = b'{"status":"ok"}'
+            elif self.path == "/v1/models":
+                body = json.dumps({"data": [{"id": "mistral/mistral-code-latest"}]}).encode()
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        env_file = tmp_path / "gw.env"
+        env_file.write_text("KEYPOOL_MASTER_KEY=placeholder-unit-test-value-123456\n", encoding="utf-8")
+        env_file.chmod(0o600)
+        conf = {
+            "GATEWAY_MODE": "bifrost",
+            "GATEWAY_URL": f"http://127.0.0.1:{srv.server_port}/v1",
+            "GATEWAY_ENV": str(env_file),
+        }
+        rep = mod.Report()
+        mod.check_live_key(rep, conf, {}, repo_dir=tmp_path, offline=False)
+        item = rep.items[0]
+        assert item.key == "live-key"
+        assert item.status == "FAIL", item.detail
+        assert "source=none" in item.detail
+    finally:
+        srv.shutdown()
+        srv.server_close()
