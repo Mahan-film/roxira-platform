@@ -12,6 +12,7 @@ import { TenantRole } from '../../tenants/enums/tenant-role.enum';
 import { accessTestProviders } from '../../../test/support/access-stub';
 import { DataImportService } from '../services/data-import.service';
 import { EntityImportService } from '../services/entity-import.service';
+import { ImportBatchRollbackService } from '../services/import-batch-rollback.service';
 import { PackageImportService } from '../services/package-import.service';
 import { ChunkedUploadService } from '../services/chunked-upload.service';
 import { SepidarPersistenceService } from '../services/sepidar-persistence.service';
@@ -58,6 +59,17 @@ describe('DataImportController (access control)', () => {
           },
         },
         JwtAuthGuard,
+        {
+          provide: ImportBatchRollbackService,
+          useValue: {
+            rollbackBatch: jest.fn().mockResolvedValue({
+              batchId: VALID_UUID,
+              reversedVouchers: 0,
+              deletedRows: 0,
+              rolledBackAt: new Date(),
+            }),
+          },
+        },
         { provide: ChunkedUploadService, useValue: {} },
         {
           provide: SepidarPersistenceService,
@@ -339,6 +351,90 @@ describe('DataImportController (access control)', () => {
           ],
         })
         .expect(400);
+    });
+  });
+
+  describe('POST /enterprise-hub/data-import/batches/:batchId/rollback', () => {
+    const rollbackUrl = `/enterprise-hub/data-import/batches/${VALID_UUID}/rollback`;
+
+    it('rejects unauthenticated requests with 401', async () => {
+      await request(app.getHttpServer()).post(rollbackUrl).expect(401);
+    });
+
+    it('rejects a plain USER with no tenant role with 403', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({ role: UserRole.USER, tenantId: 'tenant-1' })}`,
+        )
+        .expect(403);
+    });
+
+    it('rejects a tenant MEMBER without data_import:create permission with 403', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(403);
+    });
+
+    it('allows the tenant OWNER with 200', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.OWNER,
+          })}`,
+        )
+        .expect(200);
+    });
+
+    it('allows the platform ADMIN with 200', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({ role: UserRole.ADMIN, tenantId: 'tenant-1' })}`,
+        )
+        .expect(200);
+    });
+
+    it('allows tenant ACCOUNTANT (200) and rejects SALES (403)', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            sub: 'accountant',
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            sub: 'sales',
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(403);
     });
   });
 });

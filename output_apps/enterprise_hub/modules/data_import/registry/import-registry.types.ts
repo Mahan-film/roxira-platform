@@ -85,6 +85,8 @@ export interface AdapterCommitContext {
   bankAccountId?: number;
   /** Reserved for future atomic adapters: optional tenant-scoped transaction manager. */
   manager?: EntityManager;
+  /** Migration / package import batch ID stamped at INSERT time on immutable ledger tables. */
+  migrationBatchId?: string;
 }
 
 /**
