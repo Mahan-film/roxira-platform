@@ -131,9 +131,10 @@ def gh_json(args: list[str]) -> object:
 
 def _parse_int_id_env(name: str) -> set[int] | None:
     raw = os.environ.get(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return None
-    return {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
+    ids = {int(x.strip()) for x in raw.split(",") if x.strip().isdigit()}
+    return ids or None
 
 
 def _decode_json_stream(raw: str) -> list[dict]:
@@ -264,6 +265,11 @@ def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict)
     """Fail-closed OWNER-OK verification requiring REST numeric `user.id` in owner_approver_ids."""
     owner_ids: set[int] = policy["owner_approver_ids"]
     if not owner_ids:
+        print(
+            f"ERROR #{pr_num}: owner_approver_ids is empty/missing in both config and HUB_OWNER_APPROVER_IDS; "
+            "failing closed on OWNER-OK",
+            file=sys.stderr,
+        )
         return False
     head_low = head_sha.lower()
     for c in comments:

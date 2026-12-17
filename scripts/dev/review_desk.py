@@ -48,7 +48,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -1002,7 +1002,7 @@ RETRY_HINT_RE = re.compile(r"(?i)try again in\s+(\d+(?:\.\d+)?)\s*s\b")
 MAX_RATE_WAIT = 60.0
 
 
-def retry_hint(body: str, headers: object | None = None) -> float:
+def retry_hint(body: str, headers: Mapping[str, str] | None = None) -> float:
     """Seconds a 429 response asks us to wait (Retry-After header or body hint); 0 when absent or above cap."""
     if headers is not None and hasattr(headers, "get"):
         ra = str(headers.get("Retry-After") or "").strip()

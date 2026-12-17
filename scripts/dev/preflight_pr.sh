@@ -231,7 +231,10 @@ candidates = [
 for p in candidates:
     if not p.is_file():
         continue
-    if stat.S_IMODE(os.stat(p).st_mode) != 0o600:
+    st = os.stat(p)
+    if st.st_uid != os.getuid():
+        continue
+    if stat.S_IMODE(st.st_mode) != 0o600:
         continue
     txt = p.read_text(encoding="utf-8", errors="ignore")
     for var in ("BIFROST_API_KEY", "LLM_GATEWAY_KEY_BOX_LANES", "LLM_GATEWAY_KEY"):
