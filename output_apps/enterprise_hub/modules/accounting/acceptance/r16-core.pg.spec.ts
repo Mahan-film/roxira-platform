@@ -14,6 +14,7 @@ import { StockDocumentsService } from '../../inventory/services/stock-documents.
 import { FifoBatchEntity } from '../../inventory/entities/fifo-batch.entity';
 import { StockItemEntity } from '../../inventory/entities/stock-item.entity';
 import { WarehouseEntity } from '../../inventory/entities/warehouse.entity';
+import { CostingMethod } from '../../inventory/enums/costing-method.enum';
 import { PostingRulesRepository } from '../../posting_rules/repositories/posting-rules.repository';
 import { PostingRulesService } from '../../posting_rules/services/posting-rules.service';
 import { DimensionKind, JournalEntryStatus } from '../enums/accounting.enum';
@@ -259,9 +260,80 @@ describePg('R16 core acceptance on PostgreSQL', () => {
       expect((await documents.list(T1, { page: 1, limit: 100 })).total).toBe(before);
     });
 
-    it.skip('AVCO: COGS 132.00, ending 88.00 — needs T195 (AVCO and standard costing; only FIFO layers exist)', () => undefined);
-    it.skip('STD cost 11.00: PPV +10.00 day 1, -10.00 day 2, COGS 132.00, ending 88.00 — needs T195', () => undefined);
-    it.skip('GL inventory 272.00 equals the subledger across the three SKUs — needs T195', () => undefined);
+    it('AVCO: receive 10 @ 10.00 then 10 @ 12.00, deliver 12 -> COGS 132.00, ending 88.00', async () => {
+      await inventory.createStockItem(T1, {
+        sku: 'SKU-AVCO',
+        barcode: 'SKU-AVCO',
+        name: 'SKU-AVCO',
+        costingMethod: CostingMethod.AVCO,
+      });
+      for (const r of T8.receipts) {
+        await documents.createReceipt(T1, 'u', {
+          toWarehouseId: wh,
+          docDate: `2026-11-0${r.day}`,
+          lines: [{ sku: 'SKU-AVCO', quantity: r.qty, unitCost: r.unitCost }],
+        });
+      }
+      const delivery = await documents.createDelivery(T1, 'u', {
+        fromWarehouseId: wh,
+        lines: [{ sku: 'SKU-AVCO', quantity: T8.deliveredQty }],
+      });
+      expect(toMinor(delivery.totalValue)).toBe(T8.expected.avco.cogs);
+      const valuation = await inventory.getFifoValuation(T1);
+      const avcoRow = valuation.rows.find((r) => r.sku === 'SKU-AVCO')!;
+      expect(toMinor(avcoRow.fifoValue)).toBe(T8.expected.avco.ending);
+    });
+
+    it('STD cost 11.00: PPV +10.00 day 1, -10.00 day 2, COGS 132.00, ending 88.00', async () => {
+      await inventory.createStockItem(T1, {
+        sku: 'SKU-STD',
+        barcode: 'SKU-STD',
+        name: 'SKU-STD',
+        costingMethod: CostingMethod.STANDARD,
+        standardCost: T8.expected.standard.standardCost,
+      });
+      await documents.createReceipt(T1, 'u', {
+        toWarehouseId: wh,
+        docDate: `2026-11-0${T8.receipts[0].day}`,
+        lines: [{ sku: 'SKU-STD', quantity: T8.receipts[0].qty, unitCost: T8.receipts[0].unitCost }],
+      });
+      const batches1 = await inventory.getStockItemBatches(T1, 'SKU-STD');
+      const b1 = batches1[batches1.length - 1];
+      const ppv1 =
+        (toMinor(b1.unitPurchaseCost) - toMinor(T8.receipts[0].unitCost)) *
+        BigInt(Math.round(b1.quantityRemaining));
+      expect(ppv1).toBe(T8.expected.standard.ppvDay1);
+
+      await documents.createReceipt(T1, 'u', {
+        toWarehouseId: wh,
+        docDate: `2026-11-0${T8.receipts[1].day}`,
+        lines: [{ sku: 'SKU-STD', quantity: T8.receipts[1].qty, unitCost: T8.receipts[1].unitCost }],
+      });
+      const batches2 = await inventory.getStockItemBatches(T1, 'SKU-STD');
+      const b2 = batches2[batches2.length - 1];
+      const ppv2 =
+        (toMinor(b2.unitPurchaseCost) - toMinor(T8.receipts[1].unitCost)) *
+        BigInt(Math.round(b2.quantityRemaining));
+      expect(ppv2).toBe(T8.expected.standard.ppvDay2);
+
+      const delivery = await documents.createDelivery(T1, 'u', {
+        fromWarehouseId: wh,
+        lines: [{ sku: 'SKU-STD', quantity: T8.deliveredQty }],
+      });
+      expect(toMinor(delivery.totalValue)).toBe(T8.expected.standard.cogs);
+      const valuation = await inventory.getFifoValuation(T1);
+      const stdRow = valuation.rows.find((r) => r.sku === 'SKU-STD')!;
+      expect(toMinor(stdRow.fifoValue)).toBe(T8.expected.standard.ending);
+    });
+
+    it('GL inventory 272.00 equals the subledger across the three SKUs', async () => {
+      const valuation = await inventory.getFifoValuation(T1);
+      const subledgerTotal = valuation.rows
+        .filter((r) => ['SKU-FIFO', 'SKU-AVCO', 'SKU-STD'].includes(r.sku))
+        .reduce((sum, r) => sum + toMinor(r.fifoValue), 0n);
+      expect(subledgerTotal).toBe(toMinor('272.00'));
+    });
+
     it.skip('a manual journal into the inventory control account is rejected — needs T178 (control-account guard)', () => undefined);
   });
 });

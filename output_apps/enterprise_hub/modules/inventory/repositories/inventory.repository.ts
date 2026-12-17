@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
-import { parseScaled, toMinor } from '../../accounting/money';
+import { fromMinor, Money, parseScaled, toMinor } from '../../accounting/money';
 import {
   assertValidQuantityScale,
   MONEY_SCALE,
@@ -12,8 +12,10 @@ import { FifoBatchEntity } from '../entities/fifo-batch.entity';
 import { StoreEntity } from '../entities/store.entity';
 import { StockItemEntity } from '../entities/stock-item.entity';
 import { WarehouseEntity } from '../entities/warehouse.entity';
+import { CostingMethod } from '../enums/costing-method.enum';
 import {
   InsufficientStockError,
+  StandardCostMissingError,
   StockItemMissingError,
   WarehouseInactiveError,
   WarehouseMissingError,
@@ -43,6 +45,7 @@ export interface InboundPersistInput {
 export interface InboundPersistResult {
   item: StockItemEntity;
   batch: FifoBatchEntity;
+  priceVariance?: Money;
 }
 
 /** ورودی پرسیستنس خروج کالا در یک Transaction. */
@@ -57,7 +60,7 @@ export interface ConsumedLayer {
   batchId: number;
   batchNumber: string;
   quantity: number;
-  unitPurchaseCost: number;
+  unitPurchaseCost: Money;
   warehouseId: number | null;
 }
 
@@ -602,12 +605,62 @@ export class InventoryRepository {
 
         assertValidQuantityScale(input.quantity, QUANTITY_SCALE, 'مقدار ورودی کالا');
 
+        let unitCostMinor = toMinor(input.unitPurchaseCost);
+        let priceVariance: Money | undefined;
+
+        const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
+
+        if (item.costingMethod === CostingMethod.STANDARD) {
+          if (item.standardCost === null || item.standardCost === undefined) {
+            throw new StandardCostMissingError(input.sku);
+          }
+          const stdMinor = toMinor(item.standardCost);
+          unitCostMinor = stdMinor;
+          const inCostMinor = toMinor(input.unitPurchaseCost);
+          const inQtyH = parseScaled(String(input.quantity), QUANTITY_SCALE);
+          const varianceMinor = ((stdMinor - inCostMinor) * inQtyH) / qtyFactorBig;
+          priceVariance = fromMinor(varianceMinor);
+        } else if (item.costingMethod === CostingMethod.AVCO) {
+          const existingBatches = await manager
+            .createQueryBuilder(FifoBatchEntity, 'batch')
+            .setLock('pessimistic_write')
+            .where('batch.tenantId = :tenantId', { tenantId })
+            .andWhere('batch.sku = :sku', { sku: input.sku })
+            .andWhere('batch.quantityRemaining > 0')
+            .getMany();
+
+          const inQtyH = parseScaled(String(input.quantity), QUANTITY_SCALE);
+          const inValueMinor = (inQtyH * toMinor(input.unitPurchaseCost)) / qtyFactorBig;
+
+          let currentQtyH = 0n;
+          let currentValueMinor = 0n;
+          for (const b of existingBatches) {
+            const bQtyH = parseScaled(String(b.quantityRemaining), QUANTITY_SCALE);
+            currentQtyH += bQtyH;
+            currentValueMinor += (bQtyH * toMinor(b.unitPurchaseCost)) / qtyFactorBig;
+          }
+
+          const newTotalQtyH = currentQtyH + inQtyH;
+          const newTotalValueMinor = currentValueMinor + inValueMinor;
+          const avgCostMinor = newTotalQtyH > 0n
+            ? (newTotalValueMinor * qtyFactorBig + newTotalQtyH / 2n) / newTotalQtyH
+            : toMinor(input.unitPurchaseCost);
+
+          unitCostMinor = avgCostMinor;
+          const avgCost = fromMinor(avgCostMinor);
+
+          for (const existingBatch of existingBatches) {
+            existingBatch.unitPurchaseCost = avgCost;
+            await manager.save(existingBatch);
+          }
+        }
+
         const batch = manager.create(FifoBatchEntity, {
           tenantId,
           sku: input.sku,
           batchNumber: input.batchNumber,
           quantityRemaining: this.roundQuantity(input.quantity),
-          unitPurchaseCost: this.roundMoney(input.unitPurchaseCost),
+          unitPurchaseCost: fromMinor(unitCostMinor),
           receivedDate: input.receivedDate ?? new Date(),
           warehouseId: input.warehouseId,
         });
@@ -619,7 +672,7 @@ export class InventoryRepository {
         }
         const savedItem = await manager.save(item);
 
-        return { item: savedItem, batch: savedBatch };
+        return { item: savedItem, batch: savedBatch, priceVariance };
       },
       outerManager,
     );
@@ -700,22 +753,23 @@ export class InventoryRepository {
           if (mode === 'refuse') {
             throw new InsufficientStockError(input.sku, input.quantity, available);
           }
-          let unitPurchaseCost = 0;
+          let unitPurchaseCost: Money = 0;
           if (layers.length > 0) {
+            const qtyFactorBig = 10n ** BigInt(QUANTITY_SCALE);
             let totalCostMinor = 0n;
-            let totalQtyHundredths = 0n;
+            let totalQtyH = 0n;
             for (const l of layers) {
-              const q = BigInt(Math.round(l.quantity * 100));
+              const q = parseScaled(String(l.quantity), QUANTITY_SCALE);
               const c = toMinor(l.unitPurchaseCost);
-              totalCostMinor += (q * c) / 100n;
-              totalQtyHundredths += q;
+              totalCostMinor += (q * c) / qtyFactorBig;
+              totalQtyH += q;
             }
-            if (totalQtyHundredths > 0n) {
-              const avgMinor = (totalCostMinor * 100n) / totalQtyHundredths;
-              unitPurchaseCost = Number(avgMinor) / 100;
+            if (totalQtyH > 0n) {
+              const avgMinor = (totalCostMinor * qtyFactorBig) / totalQtyH;
+              unitPurchaseCost = fromMinor(avgMinor);
             }
           }
-          if (unitPurchaseCost === 0) {
+          if (toMinor(unitPurchaseCost) === 0n) {
             const latestBatch = await manager
               .createQueryBuilder(FifoBatchEntity, 'batch')
               .where('batch.tenantId = :tenantId', { tenantId })
@@ -724,7 +778,7 @@ export class InventoryRepository {
               .addOrderBy('batch.id', 'DESC')
               .getOne();
             if (latestBatch) {
-              unitPurchaseCost = Number(latestBatch.unitPurchaseCost);
+              unitPurchaseCost = latestBatch.unitPurchaseCost;
             }
           }
           layers.push({

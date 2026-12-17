@@ -42,3 +42,13 @@ export class WarehouseInactiveError extends Error {
     this.name = 'WarehouseInactiveError';
   }
 }
+
+/** کالای با روش قیمت‌گذاری استاندارد بدون بهای استاندارد تعریف‌شده است. */
+export class StandardCostMissingError extends Error {
+  constructor(readonly sku: string) {
+    super(
+      `برای روش قیمت‌گذاری استاندارد کالای ${sku}، تعیین بهای تمام‌شده استاندارد الزامی است.`,
+    );
+    this.name = 'StandardCostMissingError';
+  }
+}
