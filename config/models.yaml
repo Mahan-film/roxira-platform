@@ -697,6 +697,57 @@ roles:
         price_per_1m: { in: 0.079, out: 4.80 }
         extra_body: { reasoning: { enabled: false } }
 
+  # ---- Local Bifrost gateway roles (scripts/dev/dispatch_opencode.sh & local review_desk, no Groq) ----
+  bifrost_executor:
+    description: >
+      Local Bifrost gateway executor ladder for OpenCode (`pool/<id>`). Mistral Code Latest is the
+      active E2E-verified primary; paid OpenRouter models remain registered as ordered fallbacks so
+      they activate automatically once credit is topped up. Groq is intentionally excluded.
+    data_policy: standard
+    models:
+      - id: mistral/mistral-code-latest
+        alias: mistral-code
+        provider: bifrost
+        price_per_1m: null
+        catalogue_listed: false
+      - id: openrouter-paid/deepseek/deepseek-v4.1-flash
+        alias: bifrost-ds-flash
+        provider: bifrost
+        price_per_1m: { in: 0.036, out: 0.405, cache_read: 0.0054 }
+        catalogue_listed: false
+      - id: openrouter-paid/z-ai/glm-5.3-flash
+        alias: bifrost-glm-flash
+        provider: bifrost
+        price_per_1m: { in: 0.016, out: 0.405, cache_read: 0.011 }
+        catalogue_listed: false
+
+  bifrost_review:
+    description: >
+      Local preflight review_desk ladder routed through local Bifrost (`--diff-file --gateway-url`).
+      Free OpenRouter and Mistral come first so preflight review works without paid OpenRouter credit
+      and without Groq. Cross-family filtering skips the author/executor model family automatically.
+    data_policy: non_sensitive_only
+    models:
+      - id: openrouter-free/nvidia/nemotron-3-ultra-550b-a55b:free
+        provider: bifrost
+        price_per_1m: { in: 0, out: 0 }
+        catalogue_listed: false
+        public_code_only: true
+      - id: mistral/mistral-code-latest
+        provider: bifrost
+        price_per_1m: null
+        catalogue_listed: false
+      - id: openrouter-paid/z-ai/glm-5.3-flash
+        provider: bifrost
+        price_per_1m: { in: 0.016, out: 0.405, cache_read: 0.011 }
+        catalogue_listed: false
+        extra_body: { reasoning: { enabled: false } }
+      - id: openrouter-paid/deepseek/deepseek-v4.1-flash
+        provider: bifrost
+        price_per_1m: { in: 0.036, out: 0.405, cache_read: 0.0054 }
+        catalogue_listed: false
+        extra_body: { reasoning: { enabled: false } }
+
 # ---- Routing: per-task chains and daily cost caps (issue #288, docs/ops/MODEL_ROUTING.md) ----
 # `tasks` maps each AI call site (by task name) to a chain of roles tried in order:
 # free -> cheapest paid -> strong only when needed. A role in a chain is expanded to its
@@ -725,6 +776,8 @@ budgets:
     mechanical: 0.05
     agent_runner: 0.20
     review_desk: 0.10
+    bifrost_executor: 0.20
+    bifrost_review: 0.10
     free: 0
     stt: 0.10
     tts: 0

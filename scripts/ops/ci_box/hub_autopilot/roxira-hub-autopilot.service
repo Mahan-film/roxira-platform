@@ -1,0 +1,11 @@
+[Unit]
+Description=Roxira Hub Autopilot (deterministic 5-minute PR review-desk & merge-queue loop)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=ROXIRA_REPO=Mahan-film/roxira-platform
+Environment=HUB_AUTO_FIX_MIGRATIONS=1
+ExecStart=/usr/bin/env bash %h/roxira-platform/scripts/dev/hub_autopilot.sh --auto-fix-migrations
+TimeoutStartSec=240
+Nice=10

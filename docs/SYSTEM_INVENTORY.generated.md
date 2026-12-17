@@ -66,6 +66,8 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent_runner | openai/gpt-oss-120b, openai/gpt-oss-20b, deepseek/deepseek-v4.1-flash |
 | agent_runner_public | qwen/qwen3.8-27b:free |
 | architect | anthropic/claude-opus-5 |
+| bifrost_executor | mistral/mistral-code-latest, openrouter-paid/deepseek/deepseek-v4.1-flash, openrouter-paid/z-ai/glm-5.3-flash |
+| bifrost_review | openrouter-free/nvidia/nemotron-3-ultra-550b-a55b:free, mistral/mistral-code-latest, openrouter-paid/z-ai/glm-5.3-flash, openrouter-paid/deepseek/deepseek-v4.1-flash |
 | cheap | deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4-flash-0731, qwen/qwen3.8-flash, google/gemini-3.1-flash-lite, deepseek/deepseek-v4-flash |
 | cheap_agent | z-ai/glm-5.3-flash, deepseek/deepseek-v4.1-flash |
 | drafting | deepseek/deepseek-v4-pro, deepseek/deepseek-v4.1-flash, nvidia/nemotron-3-ultra-550b-a55b:free |
