@@ -201,3 +201,122 @@ def test_opencode_json_has_pool_provider_with_output_limit_and_no_groq() -> None
         assert mid in models
         assert models[mid]["limit"]["output"] <= 8192
     assert not any("groq" in k.lower() for k in models)
+
+
+def test_small_model_and_free_reasoning_token_ceiling(tmp_path: Path) -> None:
+    cfg = json.loads((ROOT / "opencode.json").read_text(encoding="utf-8"))
+    assert cfg["small_model"] == "pool/mistral/ministral-8b-latest"
+    small = cfg["provider"]["pool"]["models"]["mistral/ministral-8b-latest"]
+    assert small["limit"]["output"] <= 8192
+
+    seen: list[tuple[str, int]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen.append((body["model"], int(body["max_tokens"])))
+            resp = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "**Blocker**\n- none\n\n"
+                                "**Major**\n- none\n\n"
+                                "**Minor**\n- none\n\n"
+                                "Verdict: no blocker"
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            }
+            payload = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+    diff = tmp_path / "sample.diff"
+    diff.write_text(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n",
+        encoding="utf-8",
+    )
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = os.environ.copy()
+        env["BIFROST_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
+        env["BIFROST_API_KEY"] = "test-key"
+        env["LLM_GATEWAY_ENV_FILE"] = str(tmp_path / "missing.env")
+        env["REVIEW_DESK_SECRETS"] = str(tmp_path / "missing-sec.env")
+
+        # Free reasoning model gets floored to >= 12000 even when caller asks for 4096.
+        r_free = subprocess.run(
+            [
+                "python3",
+                str(ROOT / "scripts/dev/review_desk.py"),
+                "--diff-file",
+                str(diff),
+                "--max-tokens",
+                "4096",
+                "--author-family",
+                "mistral",
+            ],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r_free.returncode == 0, r_free.stderr
+        assert seen[-1][0].endswith(":free")
+        assert seen[-1][1] >= 12000
+
+        # Higher explicit limit (16000) is no longer clamped down to 8192.
+        r_high = subprocess.run(
+            [
+                "python3",
+                str(ROOT / "scripts/dev/review_desk.py"),
+                "--diff-file",
+                str(diff),
+                "--max-tokens",
+                "16000",
+                "--author-family",
+                "mistral",
+            ],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r_high.returncode == 0, r_high.stderr
+        assert seen[-1][1] == 16000
+
+        # Paid model still respects caller's explicit 4096 cap.
+        r_paid = subprocess.run(
+            [
+                "python3",
+                str(ROOT / "scripts/dev/review_desk.py"),
+                "--diff-file",
+                str(diff),
+                "--max-tokens",
+                "4096",
+                "--gateway-models",
+                "acme/paid-reviewer",
+            ],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r_paid.returncode == 0, r_paid.stderr
+        assert seen[-1] == ("acme/paid-reviewer", 4096)
+    finally:
+        srv.shutdown()
+        srv.server_close()

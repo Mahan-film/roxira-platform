@@ -100,6 +100,77 @@ bash "$HERE/install_root.sh" --lane-user "$(id -un)" >"$T/out" 2>&1; rc=$?
 grep -q 'run-builder)' "$T/out" && grep -q 'case "\$2" in' "$T/out" && ok "wrapper has the run-builder verb with a digits-only argument check" || bad "run-builder verb missing"
 bash "$HERE/install_root.sh" --lane-user root >/dev/null 2>&1; [ $? = 2 ] && ok "install_root refuses root as lane user" || bad "root lane user"
 
+# Bifrost compatibility: default :4010 (not :4181), BIFROST_BASE_URL override, Groq/private guards, --check-gateway
+"$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
+grep -q 'gateway=http://127.0.0.1:4010/v1' "$T/out" && ! grep -q ':4181' "$T/out" && ok "default gateway is :4010 (no :4181)" || bad "default gateway: $(cat "$T/out")"
+BIFROST_BASE_URL="http://127.0.0.1:4999/v1" LANE_RUN_CONF="$T/empty.conf" "$HERE/lane-run" --lane L5 --public --task x --dry-run >"$T/out" 2>&1
+grep -q 'gateway=http://127.0.0.1:4999/v1' "$T/out" && ok "BIFROST_BASE_URL env override works" || bad "BIFROST_BASE_URL override: $(cat "$T/out")"
+
+cp "$LANE_RUN_CONF" "$T/conf.bf"
+printf 'MODEL_GROUP=groq/fake-model\n' >>"$LANE_RUN_CONF"
+expect_rc "refuses Groq model group" 3 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.bf" "$LANE_RUN_CONF"
+printf 'ALLOWED_MODELS=groq/fake-model\n' >>"$LANE_RUN_CONF"
+expect_rc "refuses Groq in ALLOWED_MODELS" 3 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.bf" "$LANE_RUN_CONF"
+printf 'MODEL_GROUP=openrouter-private/fake-model\n' >>"$LANE_RUN_CONF"
+expect_rc "refuses private model group" 3 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.bf" "$LANE_RUN_CONF"
+printf 'MODEL_GROUP=acme/coder-v1\nALLOWED_MODELS=acme/coder-v1\n' >>"$LANE_RUN_CONF"
+expect_rc "allows non-Groq Bifrost model in dry-run" 0 "$HERE/lane-run" --lane L5 --public --task x --dry-run
+cp "$T/conf.bf" "$LANE_RUN_CONF"
+
+# Stub Bifrost HTTP server: verifies /health + /v1/models are hit, /key/info & /health/liveliness are NOT hit,
+# and LLM_GATEWAY_KEY_BOX_LANES is accepted from a mode-600 gateway.env.
+printf 'LLM_GATEWAY_KEY_BOX_LANES=test-virtual-key\n' >"$T/bf.env"
+chmod 600 "$T/bf.env"
+BF_HITS="$T/bf.hits"
+python3 - "$HERE/lane-run" "$T/bf.env" "$T/bf.conf" "$T/state" "$BF_HITS" <<'PY'
+import http.server, json, os, subprocess, sys, threading
+lr, envf, conf, state, hits_path = sys.argv[1:6]
+hits = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits.append((self.path, self.headers.get("Authorization", "")))
+        if self.path == "/health":
+            body = b'{"status":"ok"}'
+        elif self.path == "/v1/models":
+            body = json.dumps({"data": [{"id": "acme/coder-v1"}]}).encode()
+        else:
+            self.send_response(404); self.end_headers(); return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+port = srv.server_address[1]
+th = threading.Thread(target=srv.serve_forever, daemon=True)
+th.start()
+try:
+    open(conf, "w").write(
+        f"STATE_DIR={state}\nGATEWAY_ENV={envf}\nGATEWAY_URL=http://127.0.0.1:{port}/v1\n"
+        "GATEWAY_MODE=auto\nMODEL_GROUP=acme/coder-v1\nALLOWED_MODELS=acme/coder-v1\n"
+    )
+    e = os.environ.copy()
+    e["LANE_RUN_CONF"] = conf
+    r = subprocess.run([lr, "--check-gateway"], env=e, capture_output=True, text=True)
+    open(hits_path, "w").write(json.dumps({"rc": r.returncode, "out": r.stdout + r.stderr, "hits": hits}))
+finally:
+    srv.shutdown(); srv.server_close()
+PY
+python3 - "$BF_HITS" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+paths = [p for p, _ in d["hits"]]
+assert d["rc"] == 0, d
+assert "/health" in paths and "/v1/models" in paths, paths
+assert "/key/info" not in paths and "/health/liveliness" not in paths, paths
+assert any(a == "Bearer test-virtual-key" for p, a in d["hits"] if p == "/v1/models"), d["hits"]
+PY
+[ $? = 0 ] && ok "check-gateway uses /health and /models without /key/info or /health/liveliness" || bad "check-gateway stub failed: $(cat "$BF_HITS")"
+
 # no key material in the pack
 if grep -rEn '(sk-[A-Za-z0-9]{10}|gsk_[A-Za-z0-9]{10}|BEGIN [A-Z ]*PRIVATE KEY)' "$HERE" --include='*' 2>/dev/null | grep -v test_lane_run.sh; then bad "key-like string found"; else ok "no key-like strings"; fi
 

@@ -161,7 +161,7 @@ BASE_SHA="$(git -C "$WT" rev-parse HEAD)"
 CMD=(opencode run --dir "$WT" --agent "$AGENT" --model "$MODEL" --format default "$PROMPT")
 AUTHOR_FAM="$(python3 -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("c",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.family(sys.argv[2]))' "$HERE/check_reviewer_family.py" "$MODEL" 2>/dev/null || true)"
 
-REVIEW_CMD=(python3 "$HERE/review_desk.py" --diff-file "$DIFF" --gateway-url "$BIFROST_BASE_URL" --max-tokens "${LOCAL_REVIEW_MAX_TOKENS:-4096}")
+REVIEW_CMD=(python3 "$HERE/review_desk.py" --diff-file "$DIFF" --gateway-url "$BIFROST_BASE_URL" --max-tokens "${LOCAL_REVIEW_MAX_TOKENS:-8192}")
 [ -n "$AUTHOR_FAM" ] && REVIEW_CMD+=(--author-family "$AUTHOR_FAM")
 [ -n "$REVIEW_MODEL" ] && REVIEW_CMD+=(--gateway-models "$REVIEW_MODEL")
 [ "$FAIL_ON_BLOCKER" = 1 ] && REVIEW_CMD+=(--fail-on-blocker)

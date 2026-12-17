@@ -1,11 +1,15 @@
 # lane-run config: install_user.sh copies this to ~/.config/roxira-lane/lane-run.conf. KEY=VALUE, no shell syntax
 # (the file is parsed, never sourced, and "~" is not expanded: leave the defaults unless you need to change them).
-# Gateway: the local end of the ssh tunnel. Must be loopback; lane-run refuses anything else.
-GATEWAY_URL=http://127.0.0.1:4181/v1
-# Tier picks the gateway group: light=agent-light-free, strong=agent-strong-free, best=best-all.
-# Model ids live in config/key_pool.yaml and config/models.yaml; never write one here.
+# Gateway: local Bifrost loopback URL (:4010/v1 during soak, :4000/v1 post-cutover). Must be loopback; lane-run refuses anything else.
+GATEWAY_URL=http://127.0.0.1:4010/v1
+# Gateway mode: auto (default: Bifrost /health + /v1/models, skips LiteLLM /key/info), bifrost, or litellm.
+GATEWAY_MODE=auto
+# Tier picks the legacy group alias for run_task.sh compatibility: light=agent-light-free, strong=agent-strong-free, best=best-all.
+# Model ids live in config/models.yaml (bifrost_* roles); never hardcode Groq or private routes here.
 TIER=strong
 MODEL_GROUP=agent-strong-free
+# Optional comma-separated allowlist of Bifrost provider/model IDs (Groq and private routes are refused):
+# ALLOWED_MODELS=
 # Bot-loop guard: events by these logins (or any "[bot]" account) and events labelled OWN_LABEL are ignored.
 BOT_LOGINS=github-actions,dependabot,renovate,copilot
 OWN_LABEL=lane-runner
