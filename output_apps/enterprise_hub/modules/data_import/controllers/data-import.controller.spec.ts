@@ -408,5 +408,33 @@ describe('DataImportController (access control)', () => {
         )
         .expect(200);
     });
+
+    it('allows tenant ACCOUNTANT (200) and rejects SALES (403)', async () => {
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            sub: 'accountant',
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post(rollbackUrl)
+        .set(
+          'Authorization',
+          `Bearer ${token({
+            sub: 'sales',
+            role: UserRole.USER,
+            tenantId: 'tenant-1',
+            tenantRole: TenantRole.MEMBER,
+          })}`,
+        )
+        .expect(403);
+    });
   });
 });

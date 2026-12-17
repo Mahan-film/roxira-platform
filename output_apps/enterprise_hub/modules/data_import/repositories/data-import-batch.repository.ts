@@ -144,6 +144,7 @@ export class DataImportBatchRepository {
     const mappingHash = data.mappingHash ?? '';
     const execute = async (m: EntityManager): Promise<boolean> => {
       if (data.fileHash) {
+        // tenant-scope-ok: executes inside scope.run(tenantId) or caller's TenantScope manager with tenant_id bound
         const rows = (await m.query(
           `INSERT INTO "data_import_batches"
              ("id", "tenant_id", "entity", "file_name", "file_hash", "mapping_hash", "inserted", "undone", "created_at")
@@ -316,8 +317,9 @@ export class DataImportBatchRepository {
   async findItems(
     tenantId: string,
     batchId: string,
+    manager?: EntityManager,
   ): Promise<DataImportBatchItemEntity[]> {
-    return this.withItems(tenantId, (repo) => repo.find({ where: { tenantId, batchId } }));
+    return this.withItems(tenantId, (repo) => repo.find({ where: { tenantId, batchId } }), manager);
   }
 
   /** شمارش دسته‌های ورود ایجادشده یک مستأجر از یک زمان مشخص تا کنون. */
@@ -435,6 +437,7 @@ export class DataImportBatchRepository {
       switch (entityKey) {
         case 'accounting-accounts':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "fin_chart_of_accounts" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -448,6 +451,7 @@ export class DataImportBatchRepository {
           break;
         case 'parties':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "erp_parties" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -456,10 +460,12 @@ export class DataImportBatchRepository {
           break;
         case 'inventory-items':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "erp_stock_items" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
             );
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "inventory_fifo_batches" b
                  SET "migration_batch_id" = $1,
@@ -476,6 +482,7 @@ export class DataImportBatchRepository {
           break;
         case 'inventory-fifo-batches':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "inventory_fifo_batches"
                  SET "migration_batch_id" = $1,
@@ -487,6 +494,7 @@ export class DataImportBatchRepository {
           break;
         case 'inventory-stock-documents':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "erp_stock_documents" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -495,6 +503,7 @@ export class DataImportBatchRepository {
           break;
         case 'cheques':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "fin_cheques" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -503,6 +512,7 @@ export class DataImportBatchRepository {
           break;
         case 'sales-invoices':
           if (stringIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "invoices" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::uuid[])`,
               [batchId, tenantId, stringIds],
@@ -511,6 +521,7 @@ export class DataImportBatchRepository {
           break;
         case 'crm-leads':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "crm_leads" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -519,6 +530,7 @@ export class DataImportBatchRepository {
           break;
         case 'crm-activities':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "crm_activities" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -527,6 +539,7 @@ export class DataImportBatchRepository {
           break;
         case 'hr-employees':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "hr_employees" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -535,6 +548,7 @@ export class DataImportBatchRepository {
           break;
         case 'bank-statement':
           if (numericIds.length > 0) {
+            // tenant-scope-ok: runs inside TenantScope.run/caller transaction manager with tenant_id bound
             await m.query(
               `UPDATE "fin_bank_statement_lines" SET "migration_batch_id" = $1 WHERE "tenant_id" = $2 AND "id" = ANY($3::int[])`,
               [batchId, tenantId, numericIds],
@@ -542,6 +556,7 @@ export class DataImportBatchRepository {
           }
           break;
         default:
+          // Non-stamped entity keys have no migration_batch_id column.
           break;
       }
     };

@@ -17,6 +17,33 @@ export const IMPORT_ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const IMPORT_ROLLBACK_CLOCK = Symbol('IMPORT_ROLLBACK_CLOCK');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const INT_ID_BATCH_TABLES = [
+  'fin_chart_of_accounts',
+  'fin_journal_entries',
+  'erp_parties',
+  'erp_stock_items',
+  'inventory_fifo_batches',
+  'erp_stock_documents',
+  'fin_cheques',
+  'crm_leads',
+  'crm_activities',
+  'hr_employees',
+  'fin_bank_statement_lines',
+] as const;
+type IntIdBatchTable = (typeof INT_ID_BATCH_TABLES)[number];
+const INT_ID_BATCH_TABLE_SET = new Set<string>(INT_ID_BATCH_TABLES);
+
+const UUID_ID_BATCH_TABLES = ['invoices'] as const;
+type UuidIdBatchTable = (typeof UUID_ID_BATCH_TABLES)[number];
+const UUID_ID_BATCH_TABLE_SET = new Set<string>(UUID_ID_BATCH_TABLES);
+
+function assertWhitelistedTable<T extends string>(table: T, allowed: Set<string>): T {
+  if (!allowed.has(table)) {
+    throw new Error(`Disallowed batch rollback table identifier: ${table}`);
+  }
+  return table;
+}
+
 export interface RollbackBatchOptions {
   actorUserId?: string | null;
   now?: Date;
@@ -61,6 +88,7 @@ export class ImportBatchRollbackService {
     const now = options.now ?? this.clock();
 
     return this.scope.run(tenantId, async (manager: EntityManager) => {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($2)
       const batchRows = (await manager.query(
         `SELECT "id", "entity", "undone", "created_at"
            FROM "data_import_batches"
@@ -91,6 +119,7 @@ export class ImportBatchRollbackService {
 
       let reversedVouchers = 0;
       if (ids.journalEntryIds.length > 0) {
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const entries = (await manager.query(
           `SELECT "id", "date", "status"
              FROM "fin_journal_entries"
@@ -183,7 +212,7 @@ export class ImportBatchRollbackService {
     employeeIds: number[];
     bankLineIds: number[];
   }> {
-    const items = await this.batchRepository.findItems(tenantId, batchId);
+    const items = await this.batchRepository.findItems(tenantId, batchId, manager);
 
     const numSet = new Map<string, Set<number>>();
     const strSet = new Map<string, Set<string>>();
@@ -202,9 +231,11 @@ export class ImportBatchRollbackService {
       }
     }
 
-    const queryIntIds = async (table: string, seed?: Set<number>): Promise<number[]> => {
+    const queryIntIds = async (table: IntIdBatchTable, seed?: Set<number>): Promise<number[]> => {
+      const safeTable = assertWhitelistedTable(table, INT_ID_BATCH_TABLE_SET);
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with whitelisted table and tenant_id bound ($1)
       const rows = (await manager.query(
-        `SELECT "id" FROM "${table}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2`,
+        `SELECT "id" FROM "${safeTable}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2`,
         [tenantId, batchId],
       )) as Array<{ id: number }>;
       const merged = new Set<number>(seed ?? []);
@@ -214,9 +245,11 @@ export class ImportBatchRollbackService {
       return Array.from(merged);
     };
 
-    const queryUuidIds = async (table: string, seed?: Set<string>): Promise<string[]> => {
+    const queryUuidIds = async (table: UuidIdBatchTable, seed?: Set<string>): Promise<string[]> => {
+      const safeTable = assertWhitelistedTable(table, UUID_ID_BATCH_TABLE_SET);
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with whitelisted table and tenant_id bound ($1)
       const rows = (await manager.query(
-        `SELECT "id" FROM "${table}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2`,
+        `SELECT "id" FROM "${safeTable}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2`,
         [tenantId, batchId],
       )) as Array<{ id: string }>;
       const merged = new Set<string>(seed ?? []);
@@ -260,6 +293,7 @@ export class ImportBatchRollbackService {
     const dates = new Set<string>();
 
     if (ids.journalEntryIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const rows = (await manager.query(
         `SELECT DISTINCT TO_CHAR("date"::date, 'YYYY-MM-DD') AS d
            FROM "fin_journal_entries"
@@ -270,6 +304,7 @@ export class ImportBatchRollbackService {
     }
 
     if (ids.invoiceIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const rows = (await manager.query(
         `SELECT DISTINCT TO_CHAR(COALESCE("issued_at", "createdAt")::date, 'YYYY-MM-DD') AS d
            FROM "invoices"
@@ -280,6 +315,7 @@ export class ImportBatchRollbackService {
     }
 
     if (ids.chequeIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const rows = (await manager.query(
         `SELECT DISTINCT TO_CHAR("due_date"::date, 'YYYY-MM-DD') AS d
            FROM "fin_cheques"
@@ -290,6 +326,7 @@ export class ImportBatchRollbackService {
     }
 
     if (ids.stockDocumentIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const rows = (await manager.query(
         `SELECT DISTINCT TO_CHAR("doc_date"::date, 'YYYY-MM-DD') AS d
            FROM "erp_stock_documents"
@@ -300,6 +337,7 @@ export class ImportBatchRollbackService {
     }
 
     for (const d of dates) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const locks = (await manager.query(
         `SELECT "id", "period_start", "period_end"
            FROM "fin_period_locks"
@@ -316,6 +354,7 @@ export class ImportBatchRollbackService {
         );
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const closedYears = (await manager.query(
         `SELECT "name", "status"
            FROM "fin_fiscal_years"
@@ -352,6 +391,7 @@ export class ImportBatchRollbackService {
   ): Promise<void> {
     // 1. Journal entries: external reversal, stock doc / cheque event ref, or subsequent posting on touched accounts.
     if (ids.journalEntryIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const reversed = (await manager.query(
         `SELECT "id" FROM "fin_journal_entries"
            WHERE "tenant_id" = $1 AND "reverses_entry_id" = ANY($2::int[])
@@ -362,6 +402,7 @@ export class ImportBatchRollbackService {
         throw new ConflictException('سندهای این دسته پیش‌تر عطف/معکوس شده‌اند و قابل بازگردانی نیستند.');
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const stockRef = (await manager.query(
         `SELECT "id" FROM "erp_stock_documents"
            WHERE "tenant_id" = $1
@@ -375,6 +416,7 @@ export class ImportBatchRollbackService {
       }
 
       const maxEntryId = Math.max(...ids.journalEntryIds);
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const touchedAccounts = (await manager.query(
         `SELECT DISTINCT "account_id"
            FROM "fin_journal_entry_lines"
@@ -383,6 +425,7 @@ export class ImportBatchRollbackService {
       )) as Array<{ account_id: number }>;
       const touchedIds = touchedAccounts.map((r) => r.account_id);
       if (touchedIds.length > 0) {
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const laterPosting = (await manager.query(
           `SELECT e."id"
              FROM "fin_journal_entry_lines" l
@@ -406,6 +449,7 @@ export class ImportBatchRollbackService {
 
     // 2. Accounts imported by this batch: referenced outside batch or having child accounts outside batch.
     if (ids.accountIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const extLines = (await manager.query(
         `SELECT l."id"
            FROM "fin_journal_entry_lines" l
@@ -423,6 +467,7 @@ export class ImportBatchRollbackService {
         throw new ConflictException('حساب‌های این دسته در اسناد بعدی گردش داشته‌اند.');
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const childAcc = (await manager.query(
         `SELECT c."id"
            FROM "fin_chart_of_accounts" c
@@ -441,12 +486,14 @@ export class ImportBatchRollbackService {
 
     // 3. Parties imported by this batch: referenced by external invoices, cheques, or journal lines.
     if (ids.partyIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const partyCodesRows = (await manager.query(
         `SELECT "code", "name" FROM "erp_parties" WHERE "tenant_id" = $1 AND "id" = ANY($2::int[])`,
         [tenantId, ids.partyIds],
       )) as Array<{ code: string | null; name: string }>;
       const partyCodes = partyCodesRows.map((r) => r.code).filter((c): c is string => Boolean(c));
       if (partyCodes.length > 0) {
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const extInv = (await manager.query(
           `SELECT "id" FROM "invoices"
              WHERE "tenant_id" = $1
@@ -459,6 +506,7 @@ export class ImportBatchRollbackService {
           throw new ConflictException('طرف‌حساب‌های این دسته در فاکتورهای بعدی ارجاع شده‌اند.');
         }
 
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const extChq = (await manager.query(
           `SELECT "id" FROM "fin_cheques"
              WHERE "tenant_id" = $1
@@ -471,6 +519,7 @@ export class ImportBatchRollbackService {
           throw new ConflictException('طرف‌حساب‌های این دسته در چک‌های بعدی ارجاع شده‌اند.');
         }
 
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const extPartyLines = (await manager.query(
           `SELECT l."id"
              FROM "fin_journal_entry_lines" l
@@ -492,6 +541,7 @@ export class ImportBatchRollbackService {
 
     // 4. Stock items & FIFO layers: consumed FIFO quantity or non-batch stock documents/layers.
     if (ids.fifoBatchIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const consumed = (await manager.query(
         `SELECT "id"
            FROM "inventory_fifo_batches"
@@ -508,12 +558,14 @@ export class ImportBatchRollbackService {
     }
 
     if (ids.stockItemIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const skuRows = (await manager.query(
         `SELECT "sku" FROM "erp_stock_items" WHERE "tenant_id" = $1 AND "id" = ANY($2::int[])`,
         [tenantId, ids.stockItemIds],
       )) as Array<{ sku: string }>;
       const skus = skuRows.map((r) => r.sku);
       if (skus.length > 0) {
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const extLayers = (await manager.query(
           `SELECT "id" FROM "inventory_fifo_batches"
              WHERE "tenant_id" = $1
@@ -526,6 +578,7 @@ export class ImportBatchRollbackService {
           throw new ConflictException('برای کالاهای این دسته لایه FIFO جدیدی ثبت شده است.');
         }
 
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
         const extDocLines = (await manager.query(
           `SELECT l."id"
              FROM "erp_stock_document_lines" l
@@ -544,6 +597,7 @@ export class ImportBatchRollbackService {
 
     // 5. Invoices imported by this batch: paid, credited, or linked to stock documents.
     if (ids.invoiceIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const mutatedInv = (await manager.query(
         `SELECT "id" FROM "invoices"
            WHERE "tenant_id" = $1
@@ -561,6 +615,7 @@ export class ImportBatchRollbackService {
         throw new ConflictException('برای فاکتورهای این دسته دریافت/پرداخت یا تغییر وضعیت ثبت شده است.');
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const childInv = (await manager.query(
         `SELECT "id" FROM "invoices"
            WHERE "tenant_id" = $1
@@ -573,6 +628,7 @@ export class ImportBatchRollbackService {
         throw new ConflictException('فاکتورهای این دسته دارای برگه برگشت/ارجاع بعدی هستند.');
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const invStockDocs = (await manager.query(
         `SELECT "id" FROM "erp_stock_documents"
            WHERE "tenant_id" = $1
@@ -588,6 +644,7 @@ export class ImportBatchRollbackService {
 
     // 6. Cheques imported by this batch: transitioned after cutover (from_status IS NOT NULL or journal_entry_id IS NOT NULL).
     if (ids.chequeIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const chqMutated = (await manager.query(
         `SELECT "id" FROM "fin_cheque_events"
            WHERE "tenant_id" = $1
@@ -603,6 +660,7 @@ export class ImportBatchRollbackService {
 
     // 7. CRM leads imported by this batch: external CRM activities or invoices.
     if (ids.leadIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const extAct = (await manager.query(
         `SELECT "id" FROM "crm_activities"
            WHERE "tenant_id" = $1
@@ -615,6 +673,7 @@ export class ImportBatchRollbackService {
         throw new ConflictException('برای سرنخ‌های این دسته فعالیت CRM بعدی ثبت شده است.');
       }
 
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const extLeadInv = (await manager.query(
         `SELECT "id" FROM "invoices"
            WHERE "tenant_id" = $1
@@ -649,18 +708,21 @@ export class ImportBatchRollbackService {
   ): Promise<number> {
     let deleted = 0;
 
-    const deleteByIntIds = async (table: string, idList: number[]): Promise<number> => {
+    const deleteByIntIds = async (table: IntIdBatchTable, idList: number[]): Promise<number> => {
+      const safeTable = assertWhitelistedTable(table, INT_ID_BATCH_TABLE_SET);
       if (idList.length > 0) {
+        // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with whitelisted table and tenant_id bound ($1)
         const res = (await manager.query(
-          `DELETE FROM "${table}"
+          `DELETE FROM "${safeTable}"
              WHERE "tenant_id" = $1 AND ("migration_batch_id" = $2 OR "id" = ANY($3::int[]))
              RETURNING "id"`,
           [tenantId, batchId, idList],
         )) as Array<{ id: number }>;
         return res.length;
       }
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with whitelisted table and tenant_id bound ($1)
       const res = (await manager.query(
-        `DELETE FROM "${table}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2 RETURNING "id"`,
+        `DELETE FROM "${safeTable}" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2 RETURNING "id"`,
         [tenantId, batchId],
       )) as Array<{ id: number }>;
       return res.length;
@@ -670,6 +732,7 @@ export class ImportBatchRollbackService {
     deleted += await deleteByIntIds('fin_bank_statement_lines', ids.bankLineIds);
 
     if (ids.stockDocumentIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       await manager.query(
         `DELETE FROM "erp_stock_document_lines" WHERE "tenant_id" = $1 AND "document_id" = ANY($2::int[])`,
         [tenantId, ids.stockDocumentIds],
@@ -678,10 +741,11 @@ export class ImportBatchRollbackService {
     deleted += await deleteByIntIds('erp_stock_documents', ids.stockDocumentIds);
 
     // Delete batch FIFO layers, remove batch-created stock items, then decrement surviving parent stock items.
+    // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
     const batchFifoRows = (await manager.query(
       `DELETE FROM "inventory_fifo_batches"
          WHERE "tenant_id" = $1 AND ("migration_batch_id" = $2 ${ids.fifoBatchIds.length > 0 ? 'OR "id" = ANY($3::int[])' : ''})
-         RETURNING "id", "sku", "quantity_remaining"`,
+         RETURNING "id", "sku", "quantity_remaining"::numeric AS quantity_remaining`,
       ids.fifoBatchIds.length > 0 ? [tenantId, batchId, ids.fifoBatchIds] : [tenantId, batchId],
     )) as Array<{ id: number; sku: string; quantity_remaining: string }>;
     deleted += batchFifoRows.length;
@@ -697,6 +761,8 @@ export class ImportBatchRollbackService {
     deleted += await deleteByIntIds('erp_stock_items', ids.stockItemIds);
 
     for (const [sku, q] of deletedFifoBySku) {
+      // assumes quantity == sum of FIFO layers; manual adjustments not supported in rollback
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       await manager.query(
         `UPDATE "erp_stock_items"
            SET "quantity" = GREATEST(0, "quantity" - $3)
@@ -706,6 +772,7 @@ export class ImportBatchRollbackService {
     }
 
     if (ids.chequeIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       await manager.query(
         `DELETE FROM "fin_cheque_events" WHERE "tenant_id" = $1 AND "cheque_id" = ANY($2::int[])`,
         [tenantId, ids.chequeIds],
@@ -714,6 +781,7 @@ export class ImportBatchRollbackService {
     deleted += await deleteByIntIds('fin_cheques', ids.chequeIds);
 
     if (ids.invoiceIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const invRows = (await manager.query(
         `DELETE FROM "invoices"
            WHERE "tenant_id" = $1 AND ("migration_batch_id" = $2 OR "id" = ANY($3::uuid[]))
@@ -722,6 +790,7 @@ export class ImportBatchRollbackService {
       )) as Array<{ id: string }>;
       deleted += invRows.length;
     } else {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const invRows = (await manager.query(
         `DELETE FROM "invoices" WHERE "tenant_id" = $1 AND "migration_batch_id" = $2 RETURNING "id"`,
         [tenantId, batchId],
@@ -737,6 +806,7 @@ export class ImportBatchRollbackService {
     // deleted because of FK_fin_journal_entry_lines_account; delete unreferenced batch accounts
     // while leaving reversed-voucher accounts at zero balance.
     if (ids.accountIds.length > 0) {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const accRes = (await manager.query(
         `DELETE FROM "fin_chart_of_accounts" a
            WHERE a."tenant_id" = $1
@@ -750,6 +820,7 @@ export class ImportBatchRollbackService {
       )) as Array<{ id: number }>;
       deleted += accRes.length;
     } else {
+      // tenant-scope-ok: runs inside this.scope.run(tenantId, ...) with tenant_id bound ($1)
       const accRes = (await manager.query(
         `DELETE FROM "fin_chart_of_accounts" a
            WHERE a."tenant_id" = $1

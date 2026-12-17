@@ -563,6 +563,8 @@ export class SepidarPersistenceService {
         }
       }
 
+      // Allocated before persistOpeningVoucher because posted vouchers are immutable after INSERT,
+      // while data_import_batches is only persisted inside this same transaction when totalInserted > 0.
       const plannedBatchId =
         !isIdempotencyReplay && this.batchRepository && typeof em.query === 'function'
           ? crypto.randomUUID()
