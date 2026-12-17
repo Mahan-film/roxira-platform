@@ -5,7 +5,7 @@ import { StatutoryRepository } from '../../hr/statutory/statutory.repository';
 import { StatutoryKey } from '../../hr/statutory/statutory-catalogue';
 import { CountryPackRegistry } from '../../country_packs/country-pack.registry';
 import { tryResolvePack } from '../../country_packs/try-resolve-pack';
-import { DoctorWithholdingPreviewDto } from '../dto/doctor-withholding-preview.dto';
+import { DoctorWithholdingPreviewDto, DoctorWithholdingRegime } from '../dto/doctor-withholding-preview.dto';
 import { applyRate, readStatutory, StatutoryUse } from '../utils/progressive-tax';
 
 export const DOCTOR_WITHHOLDING_NOTES: readonly string[] = [
@@ -33,6 +33,7 @@ export interface DoctorWithholdingLine {
 export interface DoctorWithholdingPreview {
   status: 'preview';
   fiscalYear: number;
+  regime: DoctorWithholdingRegime;
   currency: 'IRR';
   lines: DoctorWithholdingLine[];
   byDoctor: Array<{ doctorRef: string; gross: string; withheld: string }>;
@@ -74,9 +75,12 @@ export class DoctorWithholdingService {
   ) {}
 
   async preview(tenantId: string, dto: DoctorWithholdingPreviewDto): Promise<DoctorWithholdingPreview> {
+    const regime: DoctorWithholdingRegime = dto.regime ?? 'MEDICAL_CENTER';
     const pack = tryResolvePack(this.countryPackRegistry);
     const rule = pack?.taxRules.find((r) => r.kind === 'doctor_withholding');
-    const keys = rule ? (rule.statutoryKeys as readonly StatutoryKey[]) : KEYS;
+    const packKeys = rule ? (rule.statutoryKeys as readonly StatutoryKey[]) : KEYS;
+    const keys: readonly StatutoryKey[] =
+      regime === 'MEDICAL_CONTRACT_ART163' ? ['doctor_fee_withholding_rate'] : packKeys;
     const country = pack?.country || 'IR';
     const used = await readStatutory(this.statutory, tenantId, dto.fiscalYear, keys, country);
     const rate = String(used.get('doctor_fee_withholding_rate')!.value);
@@ -108,7 +112,7 @@ export class DoctorWithholdingService {
     const totalWithheld = lines.reduce((a, l) => a + parseMinor(l.withheld), 0n);
 
     let latePenalty: DoctorWithholdingPreview['latePenalty'] = null;
-    if (dto.remittedOn) {
+    if (dto.remittedOn && regime !== 'MEDICAL_CONTRACT_ART163') {
       // Late tax of each line: 10% of the unpaid tax plus 2.5% for each month of delay (Act, Art. 199).
       const flat = String(used.get('withholding_late_penalty_rate')!.value);
       const monthly = String(used.get('withholding_late_penalty_monthly_rate')!.value);
@@ -129,6 +133,7 @@ export class DoctorWithholdingService {
     return {
       status: 'preview',
       fiscalYear: dto.fiscalYear,
+      regime,
       currency: 'IRR',
       lines,
       byDoctor: [...totals.entries()].map(([doctorRef, t]) => ({
