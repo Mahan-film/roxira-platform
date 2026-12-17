@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# lane-run: run ONE L5-L7 task on the box through OpenCode and the free-first key-pool gateway (loopback tunnel).
-# No Claude/Antigravity/consumer login. Wraps scripts/infra/server_agents/run_task.sh. Public data only.
+# lane-run: run ONE L5-L7 task on the box through OpenCode and the local Bifrost gateway (loopback only).
+# No Claude/Antigravity/consumer login. No Groq. Wraps scripts/infra/server_agents/run_task.sh. Public data only.
 #
 #   lane-run --lane L5 --public (--task TEXT | --task-file F) [--scope PATH]... [--tier light|strong|paid|best]
 #            [--issue-file F] [--comment-file F] [--author LOGIN] [--labels a,b] [--timeout S] [--dry-run]
 #   lane-run --smoke [--lane L5]      runs: run_task.sh --smoke --gateway --public (nothing pushed)
 #   lane-run --budget [--lane L5]     print today's usage against the lane caps
+#   lane-run --check-gateway          read-only check of /health and /v1/models (no model call, no /key/info on Bifrost)
 #
 # Config (one file, KEY=VALUE, never sourced): $LANE_RUN_CONF or ~/.config/roxira-lane/lane-run.conf
-#   GATEWAY_URL (loopback only), TIER, MODEL_GROUP, GATEWAY_ENV, STATE_DIR, REPO_DIR, BUDGETS, OPENCODE_BIN,
-#   BOT_LOGINS, OWN_LABEL, ALLOWED_GROUPS, STOP_FILE.  The gateway key is read from GATEWAY_ENV (mode 600, outside the repo), name KEYPOOL_MASTER_KEY.
-# Exit: 0 ok or skipped (bot event); 2 usage/config; 3 refused (private data, not --public, bad group/URL);
+#   GATEWAY_URL (loopback only; falls back to BIFROST_BASE_URL / LLM_GATEWAY_URL / http://127.0.0.1:4010/v1),
+#   GATEWAY_MODE (auto|bifrost|litellm; default auto), TIER, MODEL_GROUP, ALLOWED_MODELS, GATEWAY_ENV,
+#   STATE_DIR, REPO_DIR, BUDGETS, OPENCODE_BIN, BOT_LOGINS, OWN_LABEL, ALLOWED_GROUPS, STOP_FILE.
+#   The gateway key is read from GATEWAY_ENV (mode 600, outside the repo):
+#   KEYPOOL_MASTER_KEY -> LLM_GATEWAY_KEY_BOX_LANES -> BIFROST_API_KEY -> LLM_GATEWAY_KEY.
+# Exit: 0 ok or skipped (bot event); 2 usage/config; 3 refused (private data, Groq, not --public, bad group/URL, gateway down);
 #       4 over the daily budget; otherwise the exit code of run_task.sh.
 #       Kill switch: a file named STOP in the state dir (or STOP_FILE) makes every run exit 4 before any model call.
 set -euo pipefail
@@ -28,7 +32,16 @@ conf_get() { # KEY DEFAULT -> value from the config file (last assignment wins),
   printf '%s' "${v:-$2}"
 }
 
-LANE="" TASK="" TASK_FILE="" PUBLIC=0 SMOKE=0 DRY=0 BUDGET_ONLY=0 TIMEOUT=900 TIER_ARG="" AUTHOR="" LABELS=""
+is_forbidden_model() { # 0 when model/group is Groq or private/customer/confidential
+  local low
+  low="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$low" in
+    *groq* | *private* | *customer* | *confidential*) return 0 ;;
+  esac
+  return 1
+}
+
+LANE="" TASK="" TASK_FILE="" PUBLIC=0 SMOKE=0 DRY=0 BUDGET_ONLY=0 CHECK_GW=0 TIMEOUT=900 TIER_ARG="" AUTHOR="" LABELS=""
 ISSUE_FILE="" COMMENT_FILE=""
 SCOPES=()
 while [ $# -gt 0 ]; do
@@ -44,20 +57,26 @@ while [ $# -gt 0 ]; do
     --smoke) SMOKE=1 ;;
     --dry-run) DRY=1 ;;
     --budget) BUDGET_ONLY=1 ;;
+    --check-gateway) CHECK_GW=1 ;;
     --timeout) TIMEOUT="${2?}"; shift ;;
     --issue-file) ISSUE_FILE="${2?}"; shift ;;
     --comment-file) COMMENT_FILE="${2?}"; shift ;;
     --author) AUTHOR="${2?}"; shift ;;
     --labels) LABELS="${2?}"; shift ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
   shift
 done
 
-GATEWAY_URL="$(conf_get GATEWAY_URL http://127.0.0.1:4181/v1)"
+DEFAULT_GW_URL="${BIFROST_BASE_URL:-${LLM_GATEWAY_URL:-http://127.0.0.1:4010/v1}}"
+GATEWAY_URL="$(conf_get GATEWAY_URL "$DEFAULT_GW_URL")"
+GATEWAY_URL="${GATEWAY_URL%/}"
+GATEWAY_MODE="$(conf_get GATEWAY_MODE auto)"
+case "$GATEWAY_MODE" in auto | bifrost | litellm) ;; *) die "GATEWAY_MODE must be auto, bifrost or litellm" ;; esac
 TIER="${TIER_ARG:-$(conf_get TIER strong)}"
 CONF_GROUP="$(conf_get MODEL_GROUP '')"
+ALLOWED_MODELS="$(conf_get ALLOWED_MODELS '')"
 GATEWAY_ENV="$(conf_get GATEWAY_ENV "$HOME/.config/roxira-lane/gateway.env")"
 STATE="$(conf_get STATE_DIR "$HOME/.local/state/roxira-lane")"
 SELF="$0"
@@ -68,23 +87,136 @@ BUDGETS="$(conf_get BUDGETS "$SELF_DIR/lane_budgets.box.json")"
 OPENCODE_BIN="$(conf_get OPENCODE_BIN opencode)"
 BOT_LOGINS="$(conf_get BOT_LOGINS 'github-actions,dependabot,renovate,copilot')"
 OWN_LABEL="$(conf_get OWN_LABEL lane-runner)"
-# Groups the box key may call (config/key_pool.yaml, virtual key box-lanes). Anything else is refused locally, before a 401.
+# Legacy LiteLLM group allowlist (kept for taskq-runner.sh / run_task.sh compatibility during cutover).
 ALLOWED_GROUPS="$(conf_get ALLOWED_GROUPS agent-free,agent-light-free,agent-strong-free,agent-free-paid)"
 RUNNER="$REPO/scripts/infra/server_agents/run_task.sh"
-# Builder separation (docs/ops/BUILDER_EGRESS.md), OFF unless ROXIRA_BUILDER=1: the agent process (OpenCode) runs as the
-# unprivileged builder user through the root wrapper verb `run-builder`; this script and run_task.sh stay under the lane
-# user. Mechanism: OPENCODE_BIN becomes the shim; run_task.sh itself is unchanged.
+# Builder separation (docs/ops/BUILDER_EGRESS.md), OFF unless ROXIRA_BUILDER=1.
 BUILDER_ON="${ROXIRA_BUILDER:-0}"
 case "$BUILDER_ON" in 0 | 1) ;; *) die "ROXIRA_BUILDER must be 0 or 1" ;; esac
 if [ "$BUILDER_ON" = 1 ]; then
   OPENCODE_BIN="$SELF_DIR/../builder_egress/builder-shim"
+elif [ "$OPENCODE_BIN" = "opencode" ] && ! command -v opencode >/dev/null 2>&1 && [ -x "$HOME/.local/bin/opencode" ]; then
+  OPENCODE_BIN="$HOME/.local/bin/opencode"
 fi
 LOGFILE="$STATE/logs/lane-run.jsonl"
 STOP_FILE="$(conf_get STOP_FILE "$STATE/STOP")"
+
+# Guard configured model/group names before any call (zero Groq, zero private/customer routes).
+if [ -n "$ALLOWED_MODELS" ]; then
+  IFS=',' read -r -a _am <<<"$ALLOWED_MODELS"
+  for _m in ${_am[@]+"${_am[@]}"}; do
+    _m="$(printf '%s' "$_m" | tr -d ' ')"
+    if [ -n "$_m" ] && is_forbidden_model "$_m"; then
+      refuse "ALLOWED_MODELS contains forbidden model '$_m' (Groq/private routes are disabled on this box)"
+    fi
+  done
+fi
+if [ -n "$CONF_GROUP" ] && is_forbidden_model "$CONF_GROUP"; then
+  refuse "model group '$CONF_GROUP' is forbidden on this box (Groq/private routes are disabled)"
+fi
+
+if ! printf '%s' "$GATEWAY_URL" | grep -Eq '^http://127\.0\.0\.1(:[0-9]+)?(/.*)?$'; then
+  refuse "GATEWAY_URL must be an explicit 127.0.0.1 loopback URL (e.g. http://127.0.0.1:4010/v1, :4000/v1 or /v1)"
+fi
+
+load_gateway_key() { # enforces mode 600 before reading key from GATEWAY_ENV (never printed)
+  [ -r "$GATEWAY_ENV" ] || return 2
+  local perm k="" var
+  perm="$(stat -c '%a' "$GATEWAY_ENV" 2>/dev/null || stat -f '%Lp' "$GATEWAY_ENV")"
+  [ "$perm" = 600 ] || return 2
+  for var in KEYPOOL_MASTER_KEY LLM_GATEWAY_KEY_BOX_LANES BIFROST_API_KEY LLM_GATEWAY_KEY; do
+    k="$(grep -E "^${var}=" "$GATEWAY_ENV" | tail -n1 | cut -d= -f2- | sed -E "s/^[\"']//; s/[\"']\$//" || true)"
+    if [ -n "$k" ]; then
+      printf '%s' "$k"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_gateway_live() { # read-only /health + /v1/models check via loopback-only Python opener (key passed via env only)
+  LR_GW_URL="$GATEWAY_URL" LR_GW_MODE="$GATEWAY_MODE" LR_GW_KEY="$KEY" \
+    LR_ALLOWED_MODELS="$ALLOWED_MODELS" LR_MODEL_GROUP="$MODEL_GROUP" python3 - <<'PY'
+import json, os, re, sys, urllib.error, urllib.request
+
+url = os.environ["LR_GW_URL"].rstrip("/")
+mode = os.environ["LR_GW_MODE"]
+key = os.environ["LR_GW_KEY"]
+allowed = [x.strip() for x in os.environ.get("LR_ALLOWED_MODELS", "").split(",") if x.strip()]
+model_group = os.environ.get("LR_MODEL_GROUP", "").strip()
+
+if not re.match(r"^http://127\.0\.0\.1(:\d+)?(/|$)", url):
+    print("non-loopback gateway URL rejected", file=sys.stderr)
+    sys.exit(3)
+
+root = url[:-3] if url.endswith("/v1") else url
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def _is_forbidden(mid: str) -> bool:
+    low = mid.lower()
+    return any(tok in low for tok in ("groq", "private", "customer", "confidential"))
+
+def _get(target: str, auth: bool = False, timeout: int = 8) -> tuple[int, str]:
+    headers = {"Authorization": f"Bearer {key}"} if auth and key else {}
+    req = urllib.request.Request(target, headers=headers)
+    try:
+        with opener.open(req, timeout=timeout) as r:  # noqa: S310 (IPv4 literal 127.0.0.1 validated above; ProxyHandler({}))
+            return r.status, r.read(1_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        return 0, str(exc)
+
+h_code, _ = _get(f"{root}/health", timeout=6)
+if h_code != 200 and mode == "litellm":
+    h_code, _ = _get(f"{root}/health/liveliness", timeout=6)
+if h_code != 200:
+    print(f"gateway health check failed at {root}/health (http={h_code})", file=sys.stderr)
+    sys.exit(3)
+
+m_code, m_body = _get(f"{url}/models", auth=True, timeout=8)
+if m_code != 200:
+    print(f"gateway /models check failed at {url}/models (http={m_code})", file=sys.stderr)
+    sys.exit(3)
+
+try:
+    ids = sorted({m["id"] for m in json.loads(m_body).get("data", []) if isinstance(m, dict) and isinstance(m.get("id"), str)})
+except (ValueError, KeyError, TypeError, AttributeError):
+    print("gateway /models returned unparsable JSON", file=sys.stderr)
+    sys.exit(3)
+
+safe_ids = [m for m in ids if not _is_forbidden(m)]
+if not safe_ids:
+    print("gateway /models returned zero non-Groq, non-private models", file=sys.stderr)
+    sys.exit(3)
+
+missing_allowed = [m for m in allowed if m not in ids]
+if missing_allowed:
+    print(f"ALLOWED_MODELS missing from live /models: {','.join(missing_allowed)}", file=sys.stderr)
+    sys.exit(3)
+
+if "/" in model_group and model_group not in ids:
+    print(f"MODEL_GROUP={model_group} not listed in live /models", file=sys.stderr)
+    sys.exit(3)
+
+print(json.dumps({"gateway": url, "mode": mode, "health_http": h_code, "models_total": len(ids), "models_safe": len(safe_ids)}))
+PY
+}
+
+if [ "$CHECK_GW" = 1 ]; then
+  [ -r "$GATEWAY_ENV" ] || die "gateway env file missing: $GATEWAY_ENV (see docs/ops/BOX_LANE_RUNNER.md)"
+  perm="$(stat -c '%a' "$GATEWAY_ENV" 2>/dev/null || stat -f '%Lp' "$GATEWAY_ENV")"
+  [ "$perm" = 600 ] || die "$GATEWAY_ENV must be mode 600 (is $perm)"
+  KEY="$(load_gateway_key)" || die "no gateway key found in $GATEWAY_ENV (expected KEYPOOL_MASTER_KEY, LLM_GATEWAY_KEY_BOX_LANES, BIFROST_API_KEY or LLM_GATEWAY_KEY)"
+  MODEL_GROUP="$CONF_GROUP"
+  check_gateway_live
+  exit $?
+fi
+
 # lane_budget treats a missing file as "no caps": refuse instead of running uncapped
 [ -r "$BUDGETS" ] || die "budgets file not readable: $BUDGETS (a missing file means NO daily caps; refusing to run)"
 
-# tier -> gateway group (same mapping as run_task.sh; model ids live in config/key_pool.yaml, never here)
+# tier -> legacy gateway group alias (for taskq-runner.sh / run_task.sh compatibility; no hardcoded model IDs here)
 case "$TIER" in
   light) EXPECT_GROUP=agent-light-free ;;
   strong) EXPECT_GROUP=agent-strong-free ;;
@@ -92,35 +224,45 @@ case "$TIER" in
   best) EXPECT_GROUP=best-all ;;
   *) die "TIER must be light, strong, paid or best" ;;
 esac
-# A per-call --tier (a taskq ladder step) decides the group. The config's MODEL_GROUP is only a consistency check for
-# the config's own TIER: it must not veto a step the key allows (that turned every non-default step into a refusal).
-case "$CONF_GROUP" in '' | agent-* | best-*) ;; *) refuse "model group '$CONF_GROUP' is not an agent group; this box never uses 'private' or product groups" ;; esac
+
 if [ -n "$TIER_ARG" ]; then
   MODEL_GROUP="$EXPECT_GROUP"
 else
   MODEL_GROUP="${CONF_GROUP:-$EXPECT_GROUP}"
-  [ "$MODEL_GROUP" = "$EXPECT_GROUP" ] || refuse "MODEL_GROUP=$MODEL_GROUP does not match tier $TIER ($EXPECT_GROUP)"
+  if [ "${MODEL_GROUP#*/}" != "$MODEL_GROUP" ]; then
+    # Explicit Bifrost provider/model ID in lane-run.conf (no Groq, no private; checked against ALLOWED_MODELS if set).
+    if [ -n "$ALLOWED_MODELS" ]; then
+      case ",$(printf '%s' "$ALLOWED_MODELS" | tr -d ' ')," in
+        *",$MODEL_GROUP,"*) ;;
+        *) refuse "MODEL_GROUP=$MODEL_GROUP is not in ALLOWED_MODELS ($ALLOWED_MODELS)" ;;
+      esac
+    fi
+  else
+    case "$MODEL_GROUP" in agent-* | best-*) ;; *) refuse "model group '$MODEL_GROUP' is not an agent group; this box never uses 'private' or product groups" ;; esac
+    [ "$MODEL_GROUP" = "$EXPECT_GROUP" ] || refuse "MODEL_GROUP=$MODEL_GROUP does not match tier $TIER ($EXPECT_GROUP)"
+  fi
 fi
-case "$MODEL_GROUP" in agent-* | best-*) ;; *) refuse "model group '$MODEL_GROUP' is not an agent group; this box never uses 'private' or product groups" ;; esac
-case ",$ALLOWED_GROUPS," in
-  *",$MODEL_GROUP,"*) ;;
-  *) refuse "model group '$MODEL_GROUP' (tier $TIER) is not allowed for this box key; allowed: $ALLOWED_GROUPS" ;;
-esac
-case "$GATEWAY_URL" in
-  http://127.0.0.1:* | http://localhost:*) ;;
-  *) refuse "GATEWAY_URL must be a loopback URL (the ssh tunnel); got a non-loopback address" ;;
-esac
+
+if [ "${MODEL_GROUP#*/}" = "$MODEL_GROUP" ]; then
+  case "$MODEL_GROUP" in agent-* | best-*) ;; *) refuse "model group '$MODEL_GROUP' is not an agent group; this box never uses 'private' or product groups" ;; esac
+  case ",$ALLOWED_GROUPS," in
+    *",$MODEL_GROUP,"*) ;;
+    *) refuse "model group '$MODEL_GROUP' (tier $TIER) is not allowed for this box key; allowed: $ALLOWED_GROUPS" ;;
+  esac
+fi
 
 if [ "$SMOKE" = 1 ] && [ -z "$LANE" ]; then LANE=smoke; fi
 LANE_LC="$(printf '%s' "${LANE:-default}" | tr '[:upper:]' '[:lower:]')"
 
 log_json() { # status exit -> one JSON line without a run (skips, refusals, budget stops)
   mkdir -p "$STATE/logs"
-  LR_LANE="$LANE" LR_STATUS="$1" LR_RC="$2" LR_GROUP="$MODEL_GROUP" python3 -c '
+  LR_LANE="$LANE" LR_STATUS="$1" LR_RC="$2" LR_GROUP="$MODEL_GROUP" LR_MODE="$GATEWAY_MODE" python3 -c '
 import json, os, datetime
 e = os.environ
+mg = e["LR_GROUP"]
+alias = mg if "/" in mg else ("keypool/" + mg)
 print(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "lane": e["LR_LANE"],
-                  "model_group": e["LR_GROUP"], "model_alias": "keypool/" + e["LR_GROUP"], "tokens": None,
+                  "model_group": mg, "model_alias": alias, "gateway_mode": e["LR_MODE"], "tokens": None,
                   "cost_usd": None, "exit": int(e["LR_RC"]), "status": e["LR_STATUS"], "git_sha": ""}))' >>"$LOGFILE"
 }
 
@@ -254,7 +396,7 @@ fi
 for s in ${SCOPES[@]+"${SCOPES[@]}"}; do ARGS+=(--scope "$s"); done
 
 if [ "$DRY" = 1 ]; then
-  log "[dry-run] lane=$LANE tier=$TIER group=$MODEL_GROUP gateway=$GATEWAY_URL state=$STATE"
+  log "[dry-run] lane=$LANE tier=$TIER group=$MODEL_GROUP mode=$GATEWAY_MODE gateway=$GATEWAY_URL state=$STATE"
   log "[dry-run] builder separation: $([ "$BUILDER_ON" = 1 ] && echo "ON (agent runs as the builder user via $OPENCODE_BIN)" || echo off)"
   log "[dry-run] budget today: $(budget_py show 2>/dev/null || echo unavailable)"
   log "[dry-run] would run: ROXIRA_AGENTS_HOME=$STATE ROXIRA_AGENT_USER= $RUNNER ${ARGS[*]}"
@@ -269,12 +411,15 @@ fi
 [ -r "$GATEWAY_ENV" ] || die "gateway env file missing: $GATEWAY_ENV (see docs/ops/BOX_LANE_RUNNER.md)"
 perm="$(stat -c '%a' "$GATEWAY_ENV" 2>/dev/null || stat -f '%Lp' "$GATEWAY_ENV")"
 [ "$perm" = 600 ] || die "$GATEWAY_ENV must be mode 600 (is $perm)"
-KEY="$(grep -E '^KEYPOOL_MASTER_KEY=' "$GATEWAY_ENV" | tail -n1 | cut -d= -f2- | sed -E "s/^[\"']//; s/[\"']\$//")"
-[ -n "$KEY" ] || die "KEYPOOL_MASTER_KEY is empty in $GATEWAY_ENV"
+KEY="$(load_gateway_key)" || die "no gateway key found in $GATEWAY_ENV (expected KEYPOOL_MASTER_KEY, LLM_GATEWAY_KEY_BOX_LANES, BIFROST_API_KEY or LLM_GATEWAY_KEY)"
 mkdir -p "$STATE/logs" "$STATE/etc"
 
-key_spend() { # current spend of this virtual key (USD) or empty; best effort; the key only goes to the loopback URL
-  curl -s -m 8 -H "Authorization: Bearer $KEY" "${GATEWAY_URL%/v1}/key/info" 2>/dev/null \
+# Preflight /health + /v1/models check before invoking run_task.sh (no /key/info on Bifrost).
+check_gateway_live >/dev/null || exit 3
+
+key_spend() { # legacy LiteLLM-only endpoint; skipped on Bifrost (budgets enforced locally + virtual-key caps)
+  [ "$GATEWAY_MODE" = "litellm" ] || return 0
+  curl -s --noproxy '*' -m 8 -H "Authorization: Bearer $KEY" "${GATEWAY_URL%/v1}/key/info" 2>/dev/null \
     | python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["info"]["spend"])
 except Exception: pass' 2>/dev/null || true
@@ -282,8 +427,12 @@ except Exception: pass' 2>/dev/null || true
 SPEND0="$(key_spend)"
 START="$(date +%s)"
 RC=0
-OUT="$(KEYPOOL_MASTER_KEY="$KEY" AGENT_GATEWAY_URL="$GATEWAY_URL" ROXIRA_AGENTS_HOME="$STATE" ROXIRA_ETC_DIR="$STATE/etc" \
-  ROXIRA_AGENT_USER='' ROXIRA_REPO_ENV=/dev/null OPENCODE_BIN="$OPENCODE_BIN" NO_PROXY=127.0.0.1,localhost \
+# run_task.sh reads KEYPOOL_MASTER_KEY and AGENT_GATEWAY_URL only; strip duplicate gateway key vars.
+OUT="$(env -u BIFROST_API_KEY -u LLM_GATEWAY_KEY -u LLM_GATEWAY_KEY_BOX_LANES \
+  KEYPOOL_MASTER_KEY="$KEY" AGENT_GATEWAY_URL="$GATEWAY_URL" \
+  ROXIRA_AGENTS_HOME="$STATE" ROXIRA_ETC_DIR="$STATE/etc" \
+  ROXIRA_AGENT_USER='' ROXIRA_REPO_ENV=/dev/null OPENCODE_BIN="$OPENCODE_BIN" \
+  NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   "$RUNNER" "${ARGS[@]}")" || RC=$?
 SPEND1="$(key_spend)"
 
@@ -296,19 +445,22 @@ if [ -n "$BRANCH" ] && [ -d "$STATE/repo.git" ]; then
 fi
 [ -n "$SHA" ] || SHA="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || true)"
 
-LR_LANE="$LANE" LR_GROUP="$MODEL_GROUP" LR_RC="$RC" LR_SHA="$SHA" LR_S0="$SPEND0" LR_S1="$SPEND1" \
+LR_LANE="$LANE" LR_GROUP="$MODEL_GROUP" LR_MODE="$GATEWAY_MODE" LR_RC="$RC" LR_SHA="$SHA" LR_S0="$SPEND0" LR_S1="$SPEND1" \
   LR_DUR="$(( $(date +%s) - START ))" LR_SMOKE="$SMOKE" python3 - >>"$LOGFILE" <<'PY'
 import datetime, json, os
 from decimal import Decimal, InvalidOperation
 e = os.environ
 cost = None  # USD as a decimal string (6 places), parsed from strings, never float
 try:
-    cost = str(max(Decimal(e["LR_S1"]) - Decimal(e["LR_S0"]), Decimal(0)).quantize(Decimal("0.000001")))
+    if e["LR_S0"] and e["LR_S1"]:
+        cost = str(max(Decimal(e["LR_S1"]) - Decimal(e["LR_S0"]), Decimal(0)).quantize(Decimal("0.000001")))
 except (InvalidOperation, ValueError):
     pass
+mg = e["LR_GROUP"]
+alias = mg if "/" in mg else ("keypool/" + mg)
 print(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "lane": e["LR_LANE"],
-                  "model_group": e["LR_GROUP"], "model_alias": "keypool/" + e["LR_GROUP"],
-                  "tokens": None,  # the key-info endpoint exposes spend only; tokens stay null (documented)
+                  "model_group": mg, "model_alias": alias, "gateway_mode": e["LR_MODE"],
+                  "tokens": None,  # Bifrost/key-info spend stays null when unavailable (documented)
                   "cost_usd": cost, "exit": int(e["LR_RC"]), "status": "ok" if e["LR_RC"] == "0" else "failed",
                   "git_sha": e["LR_SHA"], "duration_s": int(e["LR_DUR"]), "smoke": e["LR_SMOKE"] == "1"}))
 PY

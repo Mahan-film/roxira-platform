@@ -1441,6 +1441,21 @@ def make_gateway_attempt(
     )
 
 
+FREE_REASONING_MIN_MAX_TOKENS = 12000
+LOCAL_REVIEW_MAX_TOKENS_CAP = 16384
+
+
+def _is_free_reasoning_model(c: Candidate) -> bool:
+    """True for explicitly free-tier reasoning models likely to spend hidden tokens before answering."""
+    low = c.model.lower()
+    is_explicit_free = (not c.paid) and (
+        ":free" in low or "openrouter-free/" in low or "-free/" in low
+    )
+    return is_explicit_free and any(
+        tok in low for tok in ("nemotron", "reasoner", "reasoning", "-r1", "thinking", "qwq")
+    )
+
+
 def review_diff_file(
     diff_path: str | pathlib.Path,
     *,
@@ -1448,7 +1463,7 @@ def review_diff_file(
     api_key: str = "",
     author_fams: set[str] | None = None,
     gateway_models: list[str] | None = None,
-    max_tokens: int = 4096,
+    max_tokens: int = 12000,
     timeout: float = 150.0,
     chunk_chars: int = 90_000,
     registry_path: pathlib.Path | None = None,
@@ -1502,8 +1517,13 @@ def review_diff_file(
                 build,
                 splits,
             )
+            req_max_tokens = (
+                min(max(max_tokens, FREE_REASONING_MIN_MAX_TOKENS), LOCAL_REVIEW_MAX_TOKENS_CAP)
+                if _is_free_reasoning_model(c)
+                else max_tokens
+            )
             try:
-                ok_text, _, _ = att.call(msgs, max_tokens)
+                ok_text, _, _ = att.call(msgs, req_max_tokens)
                 ok_name = att.name
                 break
             except llm_route.AttemptError as exc:
@@ -1573,7 +1593,7 @@ def main(argv: list[str] | None = None) -> int:
         gw_key = os.environ.get("BIFROST_API_KEY") or os.environ.get("LLM_GATEWAY_KEY") or ""
         afams = {x.strip().lower() for x in a.author_family.split(",") if x.strip()}
         gmodels = [x.strip() for x in a.gateway_models.split(",") if x.strip()] or None
-        local_max_tok = min(a.max_tokens, 8192)
+        local_max_tok = min(a.max_tokens, LOCAL_REVIEW_MAX_TOKENS_CAP)
         out = review_diff_file(
             a.diff_file,
             gateway_url=gw_url,

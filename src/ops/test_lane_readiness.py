@@ -61,7 +61,7 @@ class ReadinessTest(unittest.TestCase):
         Stub.groups = ["agent-free", "agent-light-free", "agent-strong-free", "agent-free-paid"]
         self.tmp = Path(tempfile.mkdtemp())
         (self.tmp / "gw.env").write_text(f"KEYPOOL_MASTER_KEY={SECRET}\n")
-        self.conf = {"GATEWAY_URL": f"http://127.0.0.1:{self.srv.server_port}/v1", "GATEWAY_ENV": str(self.tmp / "gw.env")}
+        self.conf = {"GATEWAY_MODE": "litellm", "GATEWAY_URL": f"http://127.0.0.1:{self.srv.server_port}/v1", "GATEWAY_ENV": str(self.tmp / "gw.env")}
         self.spec = lr.key_pool_box_key(ROOT)
 
     def live(self):

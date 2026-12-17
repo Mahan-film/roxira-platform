@@ -3,9 +3,9 @@
 
   python3 lane_readiness.py [--offline] [--conf FILE] [--repo-dir DIR] [--repo OWNER/NAME] [--json]
 
-It is a DRY-RUN tool by construction: it never calls a model (the only gateway requests are GET /health/liveliness and
+It is a DRY-RUN tool by construction: it never calls a model (the only gateway requests are GET /health and
 GET /v1/models, which list names), never writes to GitHub (only `gh api` GETs), never starts or stops a unit, never
-prints the gateway key (it is read from gateway.env, sent only to the loopback URL, and never echoed).
+prints the gateway key (it is read from gateway.env, sent only to the loopback URL bypassing proxies, and never echoed).
 
 Each check prints PASS, FAIL, WARN or UNKNOWN with the command that verifies it by hand. Exit code: 0 when nothing
 FAILs, 1 otherwise (UNKNOWN and WARN need a human look but do not fail the run). Items marked [owner] need an owner
@@ -33,6 +33,9 @@ sys.path.insert(0, str(REPO_DIR / "scripts/infra/server_agents"))
 BLOCKERS = {1092: "gateway health: agent groups fail health, health.sh crash", 1165: "fix PR for #1092 (key pool health + paid fallback)"}
 BOX_KEY = "box-lanes"
 KEY_USD_CAP = 1.0
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:4010/v1"
+KEY_ENV_NAMES = ("KEYPOOL_MASTER_KEY", "LLM_GATEWAY_KEY_BOX_LANES", "BIFROST_API_KEY", "LLM_GATEWAY_KEY")
+LEGACY_GROUPS = {"agent-free", "agent-light-free", "agent-strong-free", "agent-free-paid"}
 
 
 @dataclass
@@ -57,6 +60,19 @@ class Report:
         return any(i.status == "FAIL" for i in self.items)
 
 
+def _is_groq(mid: str) -> bool:
+    return "groq" in mid.strip().lower()
+
+
+def _is_private_or_customer(mid: str) -> bool:
+    low = mid.strip().lower()
+    return any(tok in low for tok in ("private", "customer", "confidential"))
+
+
+def _is_loopback_url(url: str) -> bool:
+    return bool(re.match(r"^http://127\.0\.0\.1(:\d+)?(/|$)", url.strip(), re.I))
+
+
 def parse_conf(path: Path) -> dict[str, str]:
     """KEY=VALUE lines, last wins, never evaluated (same rules as lane-run)."""
     out: dict[str, str] = {}
@@ -70,9 +86,21 @@ def parse_conf(path: Path) -> dict[str, str]:
     return out
 
 
+def resolve_gateway_url(conf: dict[str, str]) -> str:
+    return (
+        conf.get("GATEWAY_URL")
+        or os.environ.get("BIFROST_BASE_URL")
+        or os.environ.get("LLM_GATEWAY_URL")
+        or DEFAULT_GATEWAY_URL
+    ).rstrip("/")
+
+
 def key_pool_box_key(repo_dir: Path) -> dict:
     """{'models': [...], 'max_budget_usd': float} of the virtual key box-lanes, parsed without a YAML library."""
-    lines = (repo_dir / "config/key_pool.yaml").read_text(encoding="utf-8").splitlines()
+    try:
+        lines = (repo_dir / "config/key_pool.yaml").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
     start = next((i for i, ln in enumerate(lines) if re.match(rf"^\s{{4}}{BOX_KEY}:\s*$", ln)), None)
     if start is None:
         return {}
@@ -89,6 +117,71 @@ def key_pool_box_key(repo_dir: Path) -> dict:
     return out
 
 
+def bifrost_role_models(repo_dir: Path) -> list[str]:
+    """Read model ids under `bifrost_*` roles in config/models.yaml (stdlib only, no hardcoded model ids)."""
+    p = repo_dir / "config/models.yaml"
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+    def _strip_comment(line: str) -> str:
+        in_s = in_d = False
+        for i, ch in enumerate(line):
+            if ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == '"' and not in_s:
+                in_d = not in_d
+            elif ch == "#" and not in_s and not in_d:
+                if i == 0 or line[i - 1].isspace():
+                    return line[:i]
+        return line
+
+    roles_indent: int | None = None
+    role_indent: int | None = None
+    in_bifrost_role = False
+    found: list[str] = []
+    for raw in lines:
+        cleaned = _strip_comment(raw).rstrip()
+        if not cleaned.strip():
+            continue
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        stripped = cleaned.strip()
+        if roles_indent is None:
+            if stripped == "roles:" or stripped.startswith("roles: "):
+                roles_indent = indent
+            continue
+        if indent <= roles_indent:
+            roles_indent = indent if (stripped == "roles:" or stripped.startswith("roles: ")) else None
+            role_indent = None
+            in_bifrost_role = False
+            continue
+        if role_indent is None or indent <= role_indent:
+            if re.match(r"^[A-Za-z0-9_.-]+:\s*$", stripped):
+                role_indent = indent
+                in_bifrost_role = stripped[:-1].strip().startswith("bifrost_")
+            continue
+        if in_bifrost_role:
+            m = re.match(r"^-\s*id:\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s#]+))", stripped)
+            if m:
+                mid = (m.group(1) or m.group(2) or m.group(3)).strip().removeprefix("pool/")
+                if mid and mid not in found:
+                    found.append(mid)
+    return found
+
+
+def configured_allowed_models(conf: dict[str, str], repo_dir: Path) -> tuple[list[str], str]:
+    """Return (expected_models, source_label) from ALLOWED_MODELS or config/models.yaml bifrost_* roles."""
+    raw = conf.get("ALLOWED_MODELS", "")
+    if raw:
+        items = [x.strip().removeprefix("pool/") for x in raw.split(",") if x.strip()]
+        return items, "lane-run.conf:ALLOWED_MODELS"
+    role_ids = bifrost_role_models(repo_dir)
+    if role_ids:
+        return role_ids, "config/models.yaml:bifrost_*"
+    return [], "none"
+
+
 def run(cmd: list[str], timeout: int = 25, env: dict | None = None) -> tuple[int, str]:
     env = dict(env or os.environ)
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")  # `systemctl --user` from a non-login shell
@@ -101,20 +194,30 @@ def run(cmd: list[str], timeout: int = 25, env: dict | None = None) -> tuple[int
 
 def read_key(gateway_env: Path) -> str:
     try:
-        for ln in gateway_env.read_text(encoding="utf-8").splitlines():
-            if ln.startswith("KEYPOOL_MASTER_KEY="):
-                return ln.split("=", 1)[1].strip().strip("\"'")
+        lines = gateway_env.read_text(encoding="utf-8").splitlines()
     except OSError:
-        pass
+        return ""
+    values: dict[str, str] = {}
+    for ln in lines:
+        for name in KEY_ENV_NAMES:
+            if ln.startswith(f"{name}="):
+                val = ln.split("=", 1)[1].strip().strip("\"'")
+                if val:
+                    values[name] = val
+    for name in KEY_ENV_NAMES:
+        if name in values:
+            return values[name]
     return ""
 
 
 def http_get(url: str, key: str = "", timeout: int = 8) -> tuple[int, str]:
-    if not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?/", url):
+    if not _is_loopback_url(url):
         raise ValueError("loopback gateway URLs only")
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"} if key else {})
+    # Explicit ProxyHandler({}) avoids shell HTTP_PROXY intercepting loopback Bifrost probes.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (loopback only, checked above)
+        with opener.open(req, timeout=timeout) as r:  # noqa: S310 (loopback only, checked above)
             return r.status, r.read(1_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, ""
@@ -141,60 +244,132 @@ def check_blockers(rep: Report, repo: str, offline: bool) -> None:
             rep.add(f"blocker-{num}", title, "PASS" if ok else "FAIL", f"state={state} merged={'yes' if ok else 'no'}", cmd)
         else:
             rep.add(f"blocker-{num}", title, "PASS" if state == "closed" else "FAIL", f"state={state}", cmd)
-    rep.add("deployed", "merged does not mean live: gateway config rendered on the server [owner]", "WARN",
-            "closing #1092 needs the owner's `install.sh --apply` on the server; verify through the tunnel (next checks)",
-            "scripts/infra/key_pool/health.sh  (on the server, as the owner)", owner=True)
+    rep.add("deployed", "merged does not mean live: gateway config rendered on the box [owner]", "WARN",
+            "verify local Bifrost health and /v1/models (next checks)",
+            "curl -s --noproxy '*' http://127.0.0.1:4010/health", owner=True)
 
 
 def check_key_spec(rep: Report, repo_dir: Path) -> dict:
     spec = key_pool_box_key(repo_dir)
-    want = {"agent-free", "agent-light-free", "agent-strong-free", "agent-free-paid"}
     cmd = f"grep -n -A4 '{BOX_KEY}:' {repo_dir}/config/key_pool.yaml"
     if not spec:
         rep.add("key-spec", f"virtual key {BOX_KEY} defined in config/key_pool.yaml", "FAIL", "entry not found", cmd)
         return {}
     models, cap = set(spec.get("models", [])), spec.get("max_budget_usd", 0.0)
     bad = []
-    if models != want:
-        bad.append(f"models {sorted(models)} != {sorted(want)}")
+    if any(_is_groq(m) or _is_private_or_customer(m) for m in models):
+        bad.append(f"forbidden model/group in key_pool: {sorted(m for m in models if _is_groq(m) or _is_private_or_customer(m))}")
+    if not models:
+        bad.append("no models/groups listed")
     if not 0 < cap <= KEY_USD_CAP:
         bad.append(f"max_budget_usd {cap} not in (0, {KEY_USD_CAP}]")
-    rep.add("key-spec", f"box key spec: agent groups only, paid cap <= {KEY_USD_CAP} USD/day", "FAIL" if bad else "PASS",
-            "; ".join(bad) or f"models={sorted(models)} cap={cap}", cmd)
+    role_ids = bifrost_role_models(repo_dir)
+    groq_roles = [m for m in role_ids if _is_groq(m)]
+    if groq_roles:
+        bad.append(f"groq model in config/models.yaml bifrost_* roles: {groq_roles}")
+    rep.add("key-spec", f"box key spec: non-Groq, non-private, paid cap <= {KEY_USD_CAP} USD/day", "FAIL" if bad else "PASS",
+            "; ".join(bad) or f"key_pool_entries={sorted(models)} cap={cap} bifrost_role_models={len(role_ids)}", cmd)
     return spec
 
 
-def check_live_key(rep: Report, conf: dict, spec: dict, offline: bool) -> None:
-    url = conf.get("GATEWAY_URL", "http://127.0.0.1:4181/v1").rstrip("/")
-    root = url[:-3] if url.endswith("/v1") else url
+def check_live_key(
+    rep: Report,
+    conf: dict,
+    spec: dict,
+    repo_dir: Path | None = None,
+    offline: bool = False,
+) -> None:
+    if repo_dir is None:
+        repo_dir = Path(__file__).resolve().parents[4]
+    url = resolve_gateway_url(conf)
+    mode = conf.get("GATEWAY_MODE", "auto").strip().lower() or "auto"
     envf = Path(conf.get("GATEWAY_ENV") or Path.home() / ".config/roxira-lane/gateway.env")
-    cmd = f"curl -s {root}/health/liveliness ; curl -s -H \"Authorization: Bearer $(grep ^KEYPOOL_MASTER_KEY= {envf} | cut -d= -f2-)\" {url}/models | python3 -m json.tool | grep '\"id\"'"
-    if offline:
-        rep.add("live-key", "live gateway: tunnel up and key lists exactly the 4 agent groups", "UNKNOWN", "offline run", cmd)
+    if not _is_loopback_url(url):
+        rep.add("live-key", "live gateway URL is loopback-only", "FAIL", f"non-loopback GATEWAY_URL rejected: {url}",
+                "set GATEWAY_URL to http://127.0.0.1:4010/v1 (or :4000/v1)")
         return
-    code, body = http_get(f"{root}/health/liveliness")
+    root = url[:-3] if url.endswith("/v1") else url
+    health_path = "/health/liveliness" if mode == "litellm" else "/health"
+    cmd = f"curl -s --noproxy '*' {root}{health_path} ; curl -s --noproxy '*' -H \"Authorization: Bearer <key>\" {url}/models | python3 -m json.tool | grep '\"id\"'"
+    if offline:
+        rep.add("live-key", "live Bifrost gateway: /health up and /v1/models lists active non-Groq models", "UNKNOWN", "offline run", cmd)
+        return
+    effective_mode = mode
+    if mode == "litellm":
+        code, _ = http_get(f"{root}/health/liveliness")
+    else:
+        code, _ = http_get(f"{root}/health")
+        if code != 200 and mode == "auto":
+            l_code, _ = http_get(f"{root}/health/liveliness")
+            if l_code == 200:
+                code = l_code
+                effective_mode = "litellm"
     if code != 200:
-        rep.add("live-key", "live gateway: tunnel up and key lists exactly the 4 agent groups", "UNKNOWN",
-                "tunnel/gateway not reachable (systemctl --user status roxira-gateway-tunnel)", cmd)
+        rep.add(
+            "live-key",
+            "live Bifrost gateway: /health up and /v1/models lists active non-Groq models",
+            "UNKNOWN",
+            f"gateway not reachable at {root}{health_path} (http={code}; check roxira_bifrost_next / :4010 or :4000)",
+            cmd,
+        )
         return
     key = read_key(envf)
     if not key:
-        rep.add("live-key", "live gateway key lists the agent groups", "FAIL", f"no KEYPOOL_MASTER_KEY in {envf}", cmd)
+        rep.add("live-key", "live gateway key lists active non-Groq models", "FAIL",
+                f"no key found in {envf} ({', '.join(KEY_ENV_NAMES)})", cmd)
         return
     code, body = http_get(f"{url}/models", key)
     if code != 200:
-        rep.add("live-key", "live gateway key lists the agent groups", "FAIL", f"GET /v1/models returned {code}", cmd)
+        rep.add("live-key", "live gateway key lists active non-Groq models", "FAIL", f"GET /v1/models returned {code}", cmd)
         return
     try:
-        ids = {m["id"] for m in json.loads(body).get("data", [])}
+        ids = {m["id"] for m in json.loads(body).get("data", []) if isinstance(m, dict) and isinstance(m.get("id"), str)}
     except (ValueError, KeyError, TypeError, AttributeError):
-        rep.add("live-key", "live gateway key lists the agent groups", "FAIL", "unparsable /v1/models answer", cmd)
+        rep.add("live-key", "live gateway key lists active non-Groq models", "FAIL", "unparsable /v1/models answer", cmd)
         return
-    want = set(spec.get("models", [])) or {"agent-free", "agent-light-free", "agent-strong-free", "agent-free-paid"}
-    extra, missing = sorted(ids - want), sorted(want - ids)
-    ok = not extra and not missing
-    rep.add("live-key", "live gateway: key lists exactly the box groups (names only, no model call)", "PASS" if ok else "FAIL",
-            f"groups={sorted(ids)}" + (f" extra={extra}" if extra else "") + (f" missing={missing}" if missing else ""), cmd)
+
+    safe_ids = sorted(m for m in ids if not _is_groq(m) and not _is_private_or_customer(m))
+    exposed_groq = sorted(m for m in ids if _is_groq(m))
+    exposed_priv = sorted(m for m in ids if _is_private_or_customer(m))
+    if not safe_ids:
+        rep.add("live-key", "live gateway key lists active non-Groq models", "FAIL",
+                "zero non-Groq, non-private models returned by /v1/models", cmd)
+        return
+
+    # Legacy LiteLLM mode compares against exact agent-* groups.
+    is_legacy = effective_mode == "litellm"
+    if is_legacy:
+        want = set(spec.get("models", [])) or set(LEGACY_GROUPS)
+        extra, missing = sorted(ids - want), sorted(want - ids)
+        ok = not extra and not missing
+        rep.add("live-key", "live gateway: key lists expected agent groups (names only, no model call)",
+                "PASS" if ok else "FAIL",
+                f"groups={sorted(ids)}" + (f" extra={extra}" if extra else "") + (f" missing={missing}" if missing else ""), cmd)
+        return
+
+    want_list, source = configured_allowed_models(conf, Path(repo_dir))
+    bad_local = sorted(m for m in want_list if _is_groq(m) or _is_private_or_customer(m))
+    if bad_local:
+        rep.add("live-key", "configured models exclude Groq and private routes", "FAIL",
+                f"forbidden entries in {source}: {bad_local}", cmd)
+        return
+    missing = sorted(set(want_list) - ids)
+    detail = f"mode={effective_mode} source={source} active_safe={len(safe_ids)} total={len(ids)}"
+    if missing:
+        rep.add("live-key", "live Bifrost gateway: configured active models available (no Groq)", "FAIL",
+                f"{detail} missing={missing}", cmd)
+        return
+    if exposed_groq or exposed_priv:
+        warns = []
+        if exposed_groq:
+            warns.append(f"groq_exposed={exposed_groq}")
+        if exposed_priv:
+            warns.append(f"private_exposed={exposed_priv}")
+        rep.add("live-key", "live Bifrost gateway: active non-Groq models present (remove extra exposures from box-lanes)", "WARN",
+                f"{detail} {' '.join(warns)}", cmd)
+        return
+    rep.add("live-key", "live Bifrost gateway: /health ok and active non-Groq models verified (no model call)", "PASS",
+            detail, cmd)
 
 
 def check_ladder(rep: Report, repo_dir: Path, spec: dict) -> dict:
@@ -218,7 +393,7 @@ def check_ladder(rep: Report, repo_dir: Path, spec: dict) -> dict:
             "PASS" if active else "WARN",
             "set in this shell" if active else "not set in this shell: the unit that runs orch must set it, or the default ladder "
             "(best,free,ds-flash,strong) is used and burns refusals",
-            f"systemctl --user cat roxira-orch.service | grep ROXIRA_LANE_POLICY   (unit not installed yet)", owner=True)
+            "systemctl --user cat roxira-orch.service | grep ROXIRA_LANE_POLICY   (unit not installed yet)", owner=True)
     runner = os.environ.get("TASKQ_RUNNER", "")
     good = Path(runner).name == "taskq-runner.sh"
     rep.add("runner-env", "orch/taskq run through taskq-runner.sh (lane-run): TASKQ_RUNNER, TASKQ_BUDGETS, ROXIRA_AGENTS_HOME [owner]",
@@ -254,10 +429,9 @@ def check_scopes(rep: Report, repo_dir: Path, pol: dict) -> None:
 
 
 def check_lane_run(rep: Report, repo_dir: Path, conf: dict, conf_path: Path) -> None:
-    # the installed command first (usually a symlink in ~/.local/bin): that is what the timer runs
     lr = Path(shutil.which("lane-run") or repo_dir / "scripts/ops/ci_box/lane_runner/lane-run")
-    cmd = f"lane-run --budget --lane L5   # caps must be non-zero; zero means NO cap"
-    for lane, fix in (("l5", 12), ("l6", 12), ("l7", 12), ("smoke", 5)):
+    cmd = "lane-run --budget --lane L5   # caps must be non-zero; zero means NO cap"
+    for lane in ("l5", "l6", "l7", "smoke"):
         rc, out = run([str(lr), "--budget", "--lane", lane], env={**os.environ, "LANE_RUN_CONF": str(conf_path)})
         try:
             caps = json.loads(out.splitlines()[-1])["caps"]
@@ -267,9 +441,19 @@ def check_lane_run(rep: Report, repo_dir: Path, conf: dict, conf_path: Path) -> 
         zero = [k for k in ("attempts_per_day", "usd_per_day") if not caps.get(k)]
         rep.add(f"caps-{lane}", f"lane-run daily caps for {lane} are loaded (0 = no cap)", "FAIL" if zero else "PASS", f"caps={caps}", cmd)
     group, tier = conf.get("MODEL_GROUP", ""), conf.get("TIER", "")
-    ok = group in ("", "agent-light-free", "agent-strong-free", "agent-free-paid", "agent-free")
-    rep.add("lane-conf", "lane-run.conf names an allowed agent group", "PASS" if ok else "FAIL", f"TIER={tier or '-'} MODEL_GROUP={group or '-'}",
-            f"grep -v '^#' {conf_path}")
+    allowed_raw = [x.strip() for x in conf.get("ALLOWED_MODELS", "").split(",") if x.strip()]
+    forbidden_local = [m for m in ([group] + allowed_raw) if m and (_is_groq(m) or _is_private_or_customer(m))]
+    if forbidden_local:
+        ok = False
+        detail = f"forbidden Groq/private config: {forbidden_local}"
+    elif group == "" or group in LEGACY_GROUPS or "/" in group:
+        ok = True
+        detail = f"TIER={tier or '-'} MODEL_GROUP={group or '-'}"
+    else:
+        ok = False
+        detail = f"TIER={tier or '-'} MODEL_GROUP={group}"
+    rep.add("lane-conf", "lane-run.conf names an allowed non-Groq, non-private model/group", "PASS" if ok else "FAIL",
+            detail, f"grep -v '^#' {conf_path}")
     budgets = json.loads((repo_dir / "scripts/ops/ci_box/lane_runner/lane_budgets.box.json").read_text())
     usd = sum(float(budgets["lanes"][ln].get("usd_per_day", 0)) for ln in ("l5", "l6", "l7"))
     rep.add("usd-caps", f"sum of lane USD caps ({usd:g}) vs the key's {KEY_USD_CAP:g} USD/day", "PASS" if usd <= KEY_USD_CAP else "WARN",
@@ -278,7 +462,7 @@ def check_lane_run(rep: Report, repo_dir: Path, conf: dict, conf_path: Path) -> 
 
 
 def check_switches(rep: Report, conf: dict, offline: bool) -> None:
-    state = Path(conf.get("STATE_DIR") or Path.home() / ".local/state/roxira-lane")  # lane-run's state dir, from its config
+    state = Path(conf.get("STATE_DIR") or Path.home() / ".local/state/roxira-lane")
     stop = Path(conf.get("STOP_FILE") or state / "STOP")
     kill = Path(os.environ.get("ORCH_KILL_FILE") or Path(os.environ.get("ROXIRA_AGENTS_HOME") or state) / "orch" / "KILL")
     rep.add("switch-files", "kill switches are in a known state (KILL/STOP files)", "PASS",
@@ -286,7 +470,7 @@ def check_switches(rep: Report, conf: dict, offline: bool) -> None:
             "(SET is fine before the flip: remove deliberately when you go live)", "ls -l <state>/orch/KILL <state>/STOP  (see docs/ops/BOX_KILL_SWITCHES.md)")
     if offline:
         return
-    ucmd = "systemctl --user is-enabled roxira-lane-taskq.timer; systemctl --user is-active roxira-gateway-tunnel"
+    ucmd = "systemctl --user is-enabled roxira-lane-taskq.timer; curl -s --noproxy '*' http://127.0.0.1:4010/health"
     rc, out = run(["systemctl", "--user", "is-enabled", "roxira-lane-taskq.timer"])
     if "Failed to connect" in out:
         rep.add("taskq-timer", "user systemd reachable (queue timer and orch timer state)", "UNKNOWN", "no user bus in this shell", ucmd)
@@ -322,7 +506,7 @@ def build(args: argparse.Namespace) -> Report:
     rep = Report()
     check_blockers(rep, args.repo, args.offline)
     spec = check_key_spec(rep, repo_dir)
-    check_live_key(rep, conf, spec, args.offline)
+    check_live_key(rep, conf, spec, repo_dir, args.offline)
     pol = check_ladder(rep, repo_dir, spec)
     check_scopes(rep, repo_dir, pol)
     check_lane_run(rep, repo_dir, conf, conf_path)
