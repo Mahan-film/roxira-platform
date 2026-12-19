@@ -9,7 +9,7 @@ export const revalidate = 86400;
 /** Sitemap index: Next.js `generateSitemaps` serves only /sitemap/{id}.xml, so list the chunks here. */
 export async function GET(): Promise<Response> {
   const headerList = await headers();
-  const domain = resolveSeoDomain(headerList.get("host"));
+  const domain = resolveSeoDomain(headerList.get("x-forwarded-host") ?? headerList.get("host"));
   const origin = SITE_ORIGINS[domain];
   let chunks = 1;
   if (domain === "ghazihoushmand.ir") {

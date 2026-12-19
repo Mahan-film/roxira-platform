@@ -19,7 +19,7 @@ export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
   alternates: { canonical: "https://ghazihoushmand.ir/plans" },
-  openGraph: { title: TITLE, description: DESCRIPTION, url: "https://ghazihoushmand.ir/plans", siteName: "قاضی هوشمند", locale: "fa_IR", type: "website" },
+  openGraph: { title: TITLE, description: DESCRIPTION, url: "https://ghazihoushmand.ir/plans", siteName: "قاضی هوشمند", locale: "fa_IR", type: "website", images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }] },
 };
 
 const fa = (n: number) => formatPersianNumber(n);

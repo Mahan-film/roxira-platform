@@ -59,6 +59,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       siteName: "قاضی هوشمند",
       locale: "fa_IR",
       type: "article",
+      images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
     },
     robots: { index: true, follow: true },
   };

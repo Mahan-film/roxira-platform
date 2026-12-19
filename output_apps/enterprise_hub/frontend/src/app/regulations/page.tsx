@@ -19,6 +19,16 @@ export const metadata: Metadata = {
   description:
     "فهرست بخشنامه‌ها و مقررات رسمی ایران — مصوبات هیئت مقررات‌زدایی و بخشنامه‌های بانک مرکزی — به‌همراه متن کامل و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
   alternates: { canonical: buildLegalUrl("/regulations") },
+  openGraph: {
+    title: "بخشنامه‌ها و مقررات | قاضی هوشمند",
+    description:
+      "فهرست بخشنامه‌ها و مقررات رسمی ایران — مصوبات هیئت مقررات‌زدایی و بخشنامه‌های بانک مرکزی — به‌همراه متن کامل و منبع رسمی در پایگاه دانش حقوقی قاضی هوشمند.",
+    url: buildLegalUrl("/regulations"),
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
   robots: { index: true, follow: true },
 };
 

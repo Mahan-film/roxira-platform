@@ -8,6 +8,17 @@ export const metadata: Metadata = {
   title: "پوشش قوانین | سامانه هوشمند قاضی هوشمند",
   description:
     "فهرست قوانین موجود در پایگاه قاضی هوشمند با تعداد مواد، مواد معتبر و تاریخ آخرین اصلاح یا تصویب، بر پایه اندازه‌گیری واقعی.",
+  alternates: { canonical: "https://ghazihoushmand.ir/coverage" },
+  openGraph: {
+    title: "پوشش قوانین | سامانه هوشمند قاضی هوشمند",
+    description:
+      "فهرست قوانین موجود در پایگاه قاضی هوشمند با تعداد مواد، مواد معتبر و تاریخ آخرین اصلاح یا تصویب، بر پایه اندازه‌گیری واقعی.",
+    url: "https://ghazihoushmand.ir/coverage",
+    siteName: "قاضی هوشمند",
+    locale: "fa_IR",
+    type: "website",
+    images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
+  },
 };
 
 type Law = {
