@@ -245,9 +245,14 @@ function FiscalYearStep({ state, busy, mark, run }: StepProps) {
   );
 }
 
-function ChartStep({ state, busy, mark, run }: StepProps) {
+function ChartStep({
+  state,
+  busy,
+  mark,
+  run,
+  onChartApplied,
+}: StepProps & { onChartApplied: (message: string | null) => void }) {
   const [templates, setTemplates] = useState<ChartTemplate[] | null>(null);
-  const [applied, setApplied] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -262,11 +267,12 @@ function ChartStep({ state, busy, mark, run }: StepProps) {
 
   const apply = async (template: ChartTemplate) => {
     let added = 0;
+    onChartApplied(null);
     const ok = await run(async () => {
       added = (await applyChartTemplate(template.key)).added;
     });
     if (ok) {
-      setApplied(`قالب «${template.name}» اعمال شد؛ ${formatNumber(added)} حساب افزوده شد.`);
+      onChartApplied(`قالب «${template.name}» اعمال شد؛ ${formatNumber(added)} حساب افزوده شد.`);
       await mark("done");
     }
   };
@@ -292,7 +298,6 @@ function ChartStep({ state, busy, mark, run }: StepProps) {
           ))}
         </div>
       )}
-      {applied && <p role="status" className="text-sm text-emerald-600" data-testid="chart-applied">{applied}</p>}
       <StepFooter state={state} step="chart" busy={busy} mark={mark} />
     </div>
   );
@@ -331,6 +336,7 @@ export function OnboardingWizard() {
   const [active, setActive] = useState<OnboardingStepKey>("profile");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [chartApplied, setChartApplied] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -406,7 +412,10 @@ export function OnboardingWizard() {
                 <li key={step.key}>
                   <button
                     type="button"
-                    onClick={() => setActive(step.key)}
+                    onClick={() => {
+                      setChartApplied(null);
+                      setActive(step.key);
+                    }}
                     aria-current={step.key === active ? "step" : undefined}
                     data-testid={`step-tab-${step.key}`}
                     className={cn(
@@ -437,10 +446,15 @@ export function OnboardingWizard() {
           </CardHeader>
           <CardContent className="grid gap-4">
             <ErrorNotice title="انجام نشد" message={error} />
+            {chartApplied && (
+              <p role="status" className="text-sm text-emerald-600" data-testid="chart-applied">
+                {chartApplied}
+              </p>
+            )}
             {busy && <Loader2 className="size-4 animate-spin" aria-label="در حال انجام" />}
             {active === "profile" && <ProfileStep key="profile" {...props} />}
             {active === "fiscal_year" && <FiscalYearStep key="fiscal_year" {...props} />}
-            {active === "chart" && <ChartStep key="chart" {...props} />}
+            {active === "chart" && <ChartStep key="chart" {...props} onChartApplied={setChartApplied} />}
             {active === "opening_balances" && (
               <LinkStep
                 {...props}
