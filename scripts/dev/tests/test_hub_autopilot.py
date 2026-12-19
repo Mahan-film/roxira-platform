@@ -198,6 +198,7 @@ def test_skips_dispatch_when_review_desk_is_in_progress(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
     assert "desk run active" in res.stdout
     assert "workflow run review-desk.yml" not in calls
+    assert "workflow run" not in calls
 
 
 def test_protected_globs_synced_and_requires_numeric_owner_and_review_author_ids(tmp_path: Path) -> None:
@@ -261,8 +262,10 @@ def test_detects_stale_migration_and_respects_reserved_1740_id(tmp_path: Path) -
         },
         "comments": {"2006": []},
     }
-    res, _ = _run_autopilot(tmp_path, state, extra_args=["--dry-run"])
+    res, calls = _run_autopilot(tmp_path, state, extra_args=["--dry-run"])
     assert res.returncode == 0, res.stderr
+    assert "would fix-migration #2006 (next_id=1789900156000" in res.stdout
+    assert "pr merge 2006" not in calls
     m = re.search(r"next_id=(\d+)", res.stdout)
     assert m, res.stdout
     next_id = m.group(1)

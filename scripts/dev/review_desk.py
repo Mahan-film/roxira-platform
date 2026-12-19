@@ -33,8 +33,6 @@ Stdlib + pyyaml only.
 """
 
 from __future__ import annotations
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 
 import argparse
 import fnmatch
@@ -52,6 +50,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "output_apps" / "generated_modules" / "smartjudge"))
@@ -1005,6 +1005,7 @@ MAX_RATE_WAIT = 60.0
 
 
 def _parse_retry_after_header(raw_val: str) -> float:
+    """Parse Retry-After seconds or HTTP-date; empty/invalid/over-cap returns 0.0 (no wait)."""
     s = raw_val.strip()
     if not s:
         return 0.0
@@ -1016,8 +1017,8 @@ def _parse_retry_after_header(raw_val: str) -> float:
     try:
         dt = parsedate_to_datetime(s)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+            dt = dt.replace(tzinfo=UTC)
+        delta = (dt - datetime.now(UTC)).total_seconds()
         return delta if 0 < delta <= MAX_RATE_WAIT else 0.0
     except (TypeError, ValueError, OverflowError):
         return 0.0

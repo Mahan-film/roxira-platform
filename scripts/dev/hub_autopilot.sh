@@ -113,6 +113,7 @@ OWNER_OK_RE = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 DEFAULT_BLOCK_LABELS = {"needs-human", "do-not-merge"}
+BLOCK_LABELS = DEFAULT_BLOCK_LABELS
 DEFAULT_BLOCK_TITLE_MARKERS = ("[needs owner]",)
 DEFAULT_REVIEW_AUTHORS = {"github-actions[bot]"}
 ACTIVE_RUN_STATES = {"in_progress", "queued", "waiting", "pending", "requested"}
@@ -266,19 +267,20 @@ def is_review_author(comment: dict, policy: dict) -> bool:
     user = comment.get("user") or {}
     if not isinstance(user, dict):
         return False
-    author_ids: set[int] = policy["review_author_ids"]
+    author_ids: set[int] = policy.get("review_author_ids") or set()
     if author_ids:
         uid = user.get("id")
         return isinstance(uid, int) and not isinstance(uid, bool) and uid in author_ids
     login = str(user.get("login") or "")
-    return bool(login) and login in policy["review_authors"]
+    return bool(login) and login in (policy.get("review_authors") or DEFAULT_REVIEW_AUTHORS)
 
 
-def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict) -> bool:
+def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict | None = None) -> bool:
     """Fail-closed OWNER-OK verification requiring REST numeric `user.id` in owner_approver_ids."""
-    owner_ids: set[int] = policy["owner_approver_ids"]
+    pol = policy if policy is not None else {}
+    owner_ids: set[int] = pol.get("owner_approver_ids") or set()
     if not owner_ids:
-        src = policy.get("owner_approver_ids_source", "missing")
+        src = pol.get("owner_approver_ids_source", "missing")
         if src == "config_empty":
             print(
                 f"ERROR #{pr_num}: owner_approver_ids = [] intentionally refuses protected-path auto-merge "
@@ -307,11 +309,16 @@ def has_owner_ok(pr_num: int, head_sha: str, comments: list[dict], policy: dict)
     return False
 
 
-def desk_verdict(head_sha: str, comments: list[dict], policy: dict) -> str:
+def desk_verdict(head_sha: str, comments: list[dict], policy: dict | None = None) -> str:
+    pol = (
+        policy
+        if policy is not None
+        else {"review_author_ids": set(), "review_authors": DEFAULT_REVIEW_AUTHORS}
+    )
     desk = [
         c
         for c in comments
-        if is_review_author(c, policy) and str(c.get("body") or "").startswith("Cross-family")
+        if is_review_author(c, pol) and str(c.get("body") or "").startswith("Cross-family")
     ]
     if not desk:
         return "none"
@@ -482,9 +489,9 @@ def print_issue_592_reports() -> None:
 
 def main() -> int:
     policy = load_gate_policy()
-    protected: list[str] = policy["protected_globs"]
-    block_labels: set[str] = policy["block_labels"]
-    block_title_markers: tuple[str, ...] = policy["block_title_markers"]
+    protected: list[str] = policy.get("protected_globs") or []
+    block_labels: set[str] = policy.get("block_labels") or DEFAULT_BLOCK_LABELS
+    block_title_markers: tuple[str, ...] = policy.get("block_title_markers") or DEFAULT_BLOCK_TITLE_MARKERS
     if policy["pause_file"].exists():
         print(f"merge-gate PAUSE active ({policy['pause_file']}): merge/enqueue disabled")
 
