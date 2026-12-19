@@ -10,6 +10,7 @@ import { TenantsController } from './controllers/tenants.controller';
 import { TenantEntity } from './entities/tenant.entity';
 import { TenantRole } from './enums/tenant-role.enum';
 import { TenantsRepository } from './repositories/tenants.repository';
+import { TenantCancellationService } from './services/tenant-cancellation.service';
 import { TenantsService } from './services/tenants.service';
 
 const MISSING_TENANT_ID = '99999999-9999-4999-8999-999999999999';
@@ -29,7 +30,12 @@ describePg('TenantsRepository & TenantsController strict access under roxira_app
       testDb.scope,
     );
     service = new TenantsService(repo);
-    controller = new TenantsController(service);
+    const cancellationService = new TenantCancellationService(
+      repo,
+      testDb.app,
+      testDb.scope,
+    );
+    controller = new TenantsController(service, cancellationService);
 
     tenant1 = await service.create('Alpha Trading');
     tenant2 = await service.create('Beta Logistics');
