@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { fromMinor } from '../../accounting/money';
+import { EInvoiceType } from '../../invoicing/enums/invoice-kind.enum';
+import { SeasonalExportScope } from '../dto/query-seasonal-report.dto';
 import { jalaliQuarterRange } from '../utils/jalali-quarter.util';
 import { SeasonalReportRepository } from './seasonal-report.repository';
 import { toCsv } from './csv.util';
@@ -71,6 +73,9 @@ export const SEASONAL_NOTES: readonly string[] = [
   'فقط صورتحساب‌های داخلی (IR) با وضعیت صادرشده یا پرداخت‌شده و تاریخ صدور در فصل انتخابی لحاظ شده‌اند؛ پیش‌نویس و ابطال‌شده‌ها حذف می‌شوند.',
   'مبالغ با نرخ تبدیل ثبت‌شده در صورتحساب به ریال برگردانده می‌شوند.',
 ];
+
+/** Explicit allowlist of invoice types treated as off-system/petty for Art. 169 (`ttms`) exports. */
+const OFF_SYSTEM_EINVOICE_TYPES: ReadonlySet<EInvoiceType> = new Set([EInvoiceType.RETAIL]);
 
 /** Seasonal VAT summary and per-invoice sales list from tenant invoice data. */
 @Injectable()
@@ -226,6 +231,7 @@ export class SeasonalReportService {
     tenantId: string,
     year: number,
     quarter: number,
+    scope: SeasonalExportScope = 'all',
   ): Promise<{
     period: SeasonalVatReport['period'];
     rows: SeasonalTransactionRow[];
@@ -234,7 +240,11 @@ export class SeasonalReportService {
   }> {
     const range = jalaliQuarterRange(year, quarter);
     const invoices = await this.repository.findIssuedBetween(tenantId, range.from, range.to);
-    const rows = invoices.map((invoice): SeasonalTransactionRow => {
+    const filteredInvoices =
+      scope === 'off_system'
+        ? invoices.filter((invoice) => OFF_SYSTEM_EINVOICE_TYPES.has(invoice.einvoiceType))
+        : invoices;
+    const rows = filteredInvoices.map((invoice): SeasonalTransactionRow => {
       const amounts = invoiceRialAmounts(invoice);
       return {
         taxInvoiceNumber: invoice.taxInvoiceNumber,
@@ -248,7 +258,11 @@ export class SeasonalReportService {
         status: invoice.status,
       };
     });
-    const purchaseRows = (await this.loadPurchases(tenantId, range)).rows.map(
+    const rawPurchases = (await this.loadPurchases(tenantId, range)).rows;
+    // PurchaseAmounts.source is exclusively 'invoice' | 'capture'; 'capture' represents off-system/petty documents.
+    const filteredPurchases =
+      scope === 'off_system' ? rawPurchases.filter((r) => r.source === 'capture') : rawPurchases;
+    const purchaseRows = filteredPurchases.map(
       (r): SeasonalPurchaseRow => ({
         source: r.source,
         documentNumber: r.documentNumber,
@@ -273,8 +287,13 @@ export class SeasonalReportService {
     };
   }
 
-  async transactionsCsv(tenantId: string, year: number, quarter: number): Promise<string> {
-    const { rows } = await this.transactions(tenantId, year, quarter);
+  async transactionsCsv(
+    tenantId: string,
+    year: number,
+    quarter: number,
+    scope: SeasonalExportScope = 'all',
+  ): Promise<string> {
+    const { rows } = await this.transactions(tenantId, year, quarter, scope);
     return toCsv(
       [
         'شماره صورتحساب',
@@ -301,8 +320,13 @@ export class SeasonalReportService {
     );
   }
 
-  async purchasesCsv(tenantId: string, year: number, quarter: number): Promise<string> {
-    const { purchaseRows } = await this.transactions(tenantId, year, quarter);
+  async purchasesCsv(
+    tenantId: string,
+    year: number,
+    quarter: number,
+    scope: SeasonalExportScope = 'all',
+  ): Promise<string> {
+    const { purchaseRows } = await this.transactions(tenantId, year, quarter, scope);
     return toCsv(
       [
         'منبع',
