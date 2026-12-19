@@ -3,7 +3,8 @@
 use clap::{Parser, Subcommand};
 use roxira_embed::{
     build_backend, handle_embed_hybrid, handle_openai_embeddings, handle_tei_embed, health_payload,
-    run_bench, serve_loopback, BackendMode, EmbedRequest, DEFAULT_BIND, DEFAULT_MODEL_DIR,
+    run_bench, serve_loopback, verify_model_dir, BackendMode, EmbedRequest, DEFAULT_BIND,
+    DEFAULT_MANIFEST_FILENAME, DEFAULT_MODEL_DIR,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -29,12 +30,17 @@ struct Cli {
 enum Commands {
     /// Emit sidecar health contract JSON
     Health,
-    /// Run loopback HTTP sidecar serving /health, /embed, /v1/embeddings, /v1/embed-hybrid
+    /// Run loopback HTTP sidecar serving /health, /embed, /v1/embeddings, /v1/embed-hybrid, /v1/rerank/maxsim
     Serve {
         #[arg(long, env = "ROXIRA_EMBED_BIND", default_value = DEFAULT_BIND)]
         bind: String,
         #[arg(long)]
         max_requests: Option<usize>,
+    },
+    /// Verify a model directory against a pinned SHA-256 manifest JSON (fail-closed)
+    VerifyModel {
+        #[arg(long)]
+        manifest: Option<PathBuf>,
     },
     /// Evaluate TEI / OpenAI / 3-head hybrid contract on input texts
     Embed {
@@ -82,6 +88,23 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Commands::VerifyModel { manifest } => {
+            let manifest_path =
+                manifest.unwrap_or_else(|| cli.model_dir.join(DEFAULT_MANIFEST_FILENAME));
+            match verify_model_dir(&cli.model_dir, &manifest_path) {
+                Ok(report) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("verify-model error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Commands::Embed {
             text,
             endpoint,
@@ -93,13 +116,29 @@ fn main() -> ExitCode {
                 normalize: true,
             };
             let out_json = match endpoint.as_str() {
-                "tei" | "/embed" => {
-                    serde_json::to_string(&handle_tei_embed(backend.as_ref(), &req).unwrap())
+                "tei" | "/embed" => match handle_tei_embed(backend.as_ref(), &req) {
+                    Ok(res) => serde_json::to_string(&res),
+                    Err(e) => {
+                        eprintln!("embed error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                "openai" | "/v1/embeddings" => {
+                    match handle_openai_embeddings(backend.as_ref(), &req) {
+                        Ok(res) => serde_json::to_string(&res),
+                        Err(e) => {
+                            eprintln!("embed error: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
                 }
-                "openai" | "/v1/embeddings" => serde_json::to_string(
-                    &handle_openai_embeddings(backend.as_ref(), &req).unwrap(),
-                ),
-                _ => serde_json::to_string(&handle_embed_hybrid(backend.as_ref(), &req).unwrap()),
+                _ => match handle_embed_hybrid(backend.as_ref(), &req) {
+                    Ok(res) => serde_json::to_string(&res),
+                    Err(e) => {
+                        eprintln!("embed error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
             };
             println!("{}", out_json.unwrap_or_else(|_| "{}".to_string()));
             ExitCode::SUCCESS
