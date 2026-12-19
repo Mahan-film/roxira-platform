@@ -220,6 +220,8 @@ describePg('Seasonal VAT R45 & Art. 169 on PostgreSQL (roxira_app)', () => {
       documentDate: '2026-03-10',
       cutoverDate: '2026-03-21',
     });
+    // Seeded purchase invoice P-1405-1 (base 2000, VAT 200) + capture CAP-999 (base 300, VAT 30)
+    // minus R45 pre-cutover off-system adjustment (base 100, VAT 10) => base 2200, VAT 220.
     expect(allowed.input.vat).toBe(220);
     expect(allowed.input.taxableBase).toBe(2200);
     expect(allowed.manualPurchaseDecrease).toEqual({

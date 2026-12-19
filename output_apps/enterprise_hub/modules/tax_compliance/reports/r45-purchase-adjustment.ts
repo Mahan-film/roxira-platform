@@ -25,21 +25,27 @@ const R45_EINVOICE_BAN_MSG =
 const R45_PRE_CUTOVER_ONLY_MSG =
   'ردیف تعدیل دستی کاهش خرید فقط برای اسناد پیش از تاریخ استقرار صورتحساب الکترونیکی و خارج از سامانه مجاز است (قانون R45).';
 
-/** Parses major-unit rial string (with up to 2 decimal places per `MONEY_SCALE`) into `bigint` minor units. */
+const INTEGER_RIAL_PATTERN = /^\d{1,16}$/;
+
+/**
+ * Parses a non-negative integer whole-Rial string (`^\d{1,16}$`; decimals are rejected)
+ * into exact `bigint` ledger minor units via `toMinor(trimmed)` (`MONEY_SCALE = 2`, i.e.,
+ * 1 whole Rial = 100n ledger minor units, aligned with `SeasonalReportService` and
+ * `InvoicePostingService`).
+ */
 function parseOptionalMinor(raw: string | undefined, label: string): bigint {
   if (raw === undefined || raw.trim() === '') return 0n;
   const trimmed = raw.trim();
-  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
-    throw new BadRequestException(`${label} باید عدد غیرمنفی معتبر باشد.`);
+  if (!INTEGER_RIAL_PATTERN.test(trimmed)) {
+    throw new BadRequestException(`${label} باید عدد صحیح غیرمنفی (ریال کامل، حداکثر ۱۶ رقم) باشد.`);
   }
-  // toMinor(string) delegates to parseMinor(), scaling major-unit decimal strings by MONEY_SCALE (2).
+  // Whole-Rial integer string -> exact bigint ledger minor units (no decimals, no float math).
   return toMinor(trimmed);
 }
 
 /**
- * Enforces the R45 default-pack VAT rule:
- * e-invoice input-credit reductions are forbidden in the manual purchase-decrease adjustment row;
- * only pre-cutover, off-system purchase adjustments are permitted.
+ * Parses a Gregorian `YYYY-MM-DD` date string strictly as UTC midnight milliseconds
+ * (rejecting invalid calendar dates such as `2026-02-30`).
  */
 function parseIsoDateUtcMs(raw: string, label: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
@@ -57,6 +63,12 @@ function parseIsoDateUtcMs(raw: string, label: string): number {
   return ms;
 }
 
+/**
+ * Enforces the R45 default-pack VAT rule:
+ * e-invoice input-credit reductions are forbidden in the manual purchase-decrease adjustment row;
+ * only pre-cutover, off-system purchase adjustments (with both Gregorian `documentDate` and
+ * `cutoverDate` present and `documentDate < cutoverDate`) are permitted.
+ */
 export function validateManualPurchaseDecreaseAdjustment(
   input?: ManualPurchaseDecreaseInput,
 ): ValidatedManualPurchaseDecrease {
@@ -79,12 +91,15 @@ export function validateManualPurchaseDecreaseAdjustment(
   if (input.kind !== 'pre_cutover_off_system') {
     throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
   }
-  if (input.cutoverDate && input.documentDate) {
-    const docMs = parseIsoDateUtcMs(input.documentDate, 'manualPurchaseDecreaseDocumentDate');
-    const cutoverMs = parseIsoDateUtcMs(input.cutoverDate, 'cutoverDate');
-    if (docMs >= cutoverMs) {
-      throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
-    }
+  if (!input.documentDate?.trim() || !input.cutoverDate?.trim()) {
+    throw new BadRequestException(
+      'برای تعدیل دستی پیش از استقرار، هر دو تاریخ documentDate و cutoverDate الزامی است (قانون R45).',
+    );
+  }
+  const docMs = parseIsoDateUtcMs(input.documentDate, 'manualPurchaseDecreaseDocumentDate');
+  const cutoverMs = parseIsoDateUtcMs(input.cutoverDate, 'cutoverDate');
+  if (docMs >= cutoverMs) {
+    throw new BadRequestException(R45_PRE_CUTOVER_ONLY_MSG);
   }
 
   return {

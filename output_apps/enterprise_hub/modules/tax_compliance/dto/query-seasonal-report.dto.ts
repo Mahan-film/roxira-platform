@@ -6,7 +6,7 @@ import { ManualPurchaseDecreaseKind } from '../reports/r45-purchase-adjustment';
 export type SeasonalExportScope = 'all' | 'off_system';
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const NON_NEGATIVE_RIAL = /^\d+(\.\d{1,2})?$/;
+const NON_NEGATIVE_INTEGER_RIAL = /^\d{1,16}$/;
 
 /** Jalali year + quarter selecting a seasonal report period. */
 export class QuerySeasonalReportDto {
@@ -36,14 +36,18 @@ export class QuerySeasonalReportDto {
 
 /** Query for seasonal VAT return draft with R45 manual purchase-decrease adjustment validation. */
 export class VatReturnQueryDto extends QuerySeasonalReportDto {
-  @ApiPropertyOptional({ description: 'مبلغ مشمول تعدیل دستی کاهش خرید (فقط پیش از استقرار)' })
+  @ApiPropertyOptional({ description: 'مبلغ مشمول تعدیل دستی کاهش خرید (ریال صحیح غیرمنفی، فقط پیش از استقرار)' })
   @IsOptional()
-  @Matches(NON_NEGATIVE_RIAL, { message: 'manualPurchaseDecreaseBase must be a non-negative rial string' })
+  @Matches(NON_NEGATIVE_INTEGER_RIAL, {
+    message: 'manualPurchaseDecreaseBase must be a non-negative integer rial string (up to 16 digits)',
+  })
   manualPurchaseDecreaseBase?: string;
 
-  @ApiPropertyOptional({ description: 'مالیات تعدیل دستی کاهش خرید (فقط پیش از استقرار)' })
+  @ApiPropertyOptional({ description: 'مالیات تعدیل دستی کاهش خرید (ریال صحیح غیرمنفی، فقط پیش از استقرار)' })
   @IsOptional()
-  @Matches(NON_NEGATIVE_RIAL, { message: 'manualPurchaseDecreaseVat must be a non-negative rial string' })
+  @Matches(NON_NEGATIVE_INTEGER_RIAL, {
+    message: 'manualPurchaseDecreaseVat must be a non-negative integer rial string (up to 16 digits)',
+  })
   manualPurchaseDecreaseVat?: string;
 
   @ApiPropertyOptional({ enum: ['pre_cutover_off_system', 'einvoice', 'post_cutover'] })
@@ -60,7 +64,7 @@ export class VatReturnQueryDto extends QuerySeasonalReportDto {
     if (raw === 'false' || raw === false) return false;
     return raw;
   })
-  @IsBoolean()
+  @IsBoolean({ message: 'manualPurchaseDecreaseHasTaxId must be a boolean' })
   manualPurchaseDecreaseHasTaxId?: boolean;
 
   @ApiPropertyOptional({ example: '2025-03-01' })

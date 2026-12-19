@@ -74,6 +74,9 @@ export const SEASONAL_NOTES: readonly string[] = [
   'مبالغ با نرخ تبدیل ثبت‌شده در صورتحساب به ریال برگردانده می‌شوند.',
 ];
 
+/** Explicit allowlist of invoice types treated as off-system/petty for Art. 169 (`ttms`) exports. */
+const OFF_SYSTEM_EINVOICE_TYPES: ReadonlySet<EInvoiceType> = new Set([EInvoiceType.RETAIL]);
+
 /** Seasonal VAT summary and per-invoice sales list from tenant invoice data. */
 @Injectable()
 export class SeasonalReportService {
@@ -239,7 +242,7 @@ export class SeasonalReportService {
     const invoices = await this.repository.findIssuedBetween(tenantId, range.from, range.to);
     const filteredInvoices =
       scope === 'off_system'
-        ? invoices.filter((invoice) => invoice.einvoiceType !== EInvoiceType.WITH_BUYER)
+        ? invoices.filter((invoice) => OFF_SYSTEM_EINVOICE_TYPES.has(invoice.einvoiceType))
         : invoices;
     const rows = filteredInvoices.map((invoice): SeasonalTransactionRow => {
       const amounts = invoiceRialAmounts(invoice);

@@ -249,7 +249,7 @@ describe('VAT return draft (RET-01)', () => {
     expect(pickVatAccount([{ code: '1401', name: 'x', accountType: AccountType.ASSET }], VAT_RECEIVABLE_ACCOUNT)).toBe('1401');
   });
 
-  it('R45: rejects manual purchase-decrease adjustments for e-invoices or post-cutover documents', async () => {
+  it('R45: rejects manual purchase-decrease adjustments for e-invoices, post-cutover, decimal Rial, or missing dates', async () => {
     const svc = await build();
     await expect(
       svc.vatReturn(TENANT, 1405, 1, {
@@ -290,8 +290,65 @@ describe('VAT return draft (RET-01)', () => {
       svc.vatReturn(TENANT, 1405, 1, {
         baseAmount: '100',
         vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-03-20',
       }),
     ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100.50',
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-03-20',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '1'.repeat(17),
+        vatAmount: '10',
+        kind: 'pre_cutover_off_system',
+        documentDate: '2026-03-20',
+        cutoverDate: '2026-03-21',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      svc.vatReturn(TENANT, 1405, 1, {
+        baseAmount: '100',
+        vatAmount: '10',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('R45: applies adjustment only to the target quarter without rewriting carriedCreditIn from prior quarters', async () => {
+    const svc = await build();
+    const report = await svc.vatReturn(TENANT, 1405, 2, {
+      baseAmount: '100',
+      vatAmount: '10',
+      kind: 'pre_cutover_off_system',
+      hasTaxId: false,
+      documentDate: '2026-03-20',
+      cutoverDate: '2026-03-21',
+    });
+    // Q1 credit carried in stays unadjusted (470 - 106.67 = 363.33).
+    expect(report.carriedCreditIn).toBe(470 - 106.67);
+    // Q2 input VAT is reduced by the target-quarter R45 adjustment (470 - 10 = 460).
+    expect(report.input.vat).toBe(460);
+    expect(report.netVat).toBe(106.67 - 460);
+    expect(report.payable).toBe(0);
+    expect(report.creditCarriedForward).toBe((460 - 106.67) + (470 - 106.67));
   });
 
   it('R45: allows pre-cutover off-system manual purchase-decrease adjustment and reflects it in export table', async () => {
@@ -317,8 +374,12 @@ describe('VAT return draft (RET-01)', () => {
     expect(r45Row?.cells[2]).toBe(-1_000n);
   });
 
-  it('VatReturnQueryDto parses "false"/"true"/omitted cleanly and rejects invalid boolean through ValidationPipe', async () => {
-    const pipe = new ValidationPipe({ transform: true, whitelist: true });
+  it('VatReturnQueryDto parses "false"/"true"/omitted cleanly with enableImplicitConversion and rejects decimals & invalid boolean', async () => {
+    const pipe = new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
     const dtoFalse = (await pipe.transform(
       {
         year: '1405',
@@ -347,6 +408,20 @@ describe('VAT return draft (RET-01)', () => {
     await expect(
       pipe.transform(
         { year: '1405', quarter: '1', manualPurchaseDecreaseHasTaxId: 'invalid' },
+        { type: 'query', metatype: VatReturnQueryDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      pipe.transform(
+        { year: '1405', quarter: '1', manualPurchaseDecreaseBase: '100.50' },
+        { type: 'query', metatype: VatReturnQueryDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      pipe.transform(
+        { year: '1405', quarter: '1', manualPurchaseDecreaseVat: '10.25' },
         { type: 'query', metatype: VatReturnQueryDto },
       ),
     ).rejects.toThrow(BadRequestException);

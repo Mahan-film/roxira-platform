@@ -351,6 +351,12 @@ describe('Art. 169 (ttms) off-system scope and CSV neutralisation', () => {
       einvoiceType: EInvoiceType.WITH_BUYER,
       buyerInfo: { name: 'Corporate Buyer', nationalId: '101' },
     });
+    const eInvoiceWithoutBuyer = invoice({
+      id: 's1b',
+      taxInvoiceNumber: 'W-150',
+      einvoiceType: EInvoiceType.WITHOUT_BUYER,
+      buyerInfo: { name: 'Walk-in E-Invoice Buyer', nationalId: '151' },
+    });
     const retailOffSystem = invoice({
       id: 's2',
       taxInvoiceNumber: 'R-200',
@@ -372,14 +378,17 @@ describe('Art. 169 (ttms) off-system scope and CSV neutralisation', () => {
       items: [{ total: '200.00' }],
       tax: '20.00',
     });
-    const stub = repoStub(jest.fn().mockResolvedValue([eInvoiceWithBuyer, retailOffSystem]), {
-      invoices: [purchaseInv],
-      captures: [captureDoc],
-    });
+    const stub = repoStub(
+      jest.fn().mockResolvedValue([eInvoiceWithBuyer, eInvoiceWithoutBuyer, retailOffSystem]),
+      {
+        invoices: [purchaseInv],
+        captures: [captureDoc],
+      },
+    );
     const svc = new SeasonalReportService(stub);
 
     const all = await svc.transactions('tenant-a', 1405, 1, 'all');
-    expect(all.rows.map((r) => r.taxInvoiceNumber)).toEqual(['E-100', 'R-200']);
+    expect(all.rows.map((r) => r.taxInvoiceNumber)).toEqual(['E-100', 'W-150', 'R-200']);
     expect(all.purchaseRows.map((r) => r.documentNumber)).toEqual(['P-1', 'CAP-9']);
 
     const offSystem = await svc.transactions('tenant-a', 1405, 1, 'off_system');
@@ -389,6 +398,7 @@ describe('Art. 169 (ttms) off-system scope and CSV neutralisation', () => {
     const txCsv = await svc.transactionsCsv('tenant-a', 1405, 1, 'off_system');
     expect(txCsv).toContain("'=HYPERLINK");
     expect(txCsv).not.toContain('E-100');
+    expect(txCsv).not.toContain('W-150');
 
     const purCsv = await svc.purchasesCsv('tenant-a', 1405, 1, 'off_system');
     expect(purCsv).toContain("'@PettySeller");

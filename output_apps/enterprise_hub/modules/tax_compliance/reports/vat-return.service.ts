@@ -31,7 +31,11 @@ export interface VatReturn {
   creditCarriedForward: Amount;
   /** Returns netted into output/input VAT; correctives are counted but not modelled. */
   adjustments: { returnCount: number; correctiveCount: number };
-  /** R45: manual purchase-decrease adjustment (pre-cutover off-system only). */
+  /**
+   * R45: stateless manual purchase-decrease adjustment (pre-cutover off-system only).
+   * Applies strictly to the requested quarter's draft return and does not retroactively
+   * alter `carriedCreditIn` computed from prior quarters.
+   */
   manualPurchaseDecrease: {
     applied: boolean;
     kind: 'pre_cutover_off_system' | null;
@@ -56,7 +60,7 @@ export const VAT_RETURN_NOTES: readonly string[] = [
   'انتقال اعتبار مالیاتی به فصل بعد (به‌جای استرداد) مطابق منبع قانونی تأییدشده نیست و unclear است؛ فقط درون یک سال شمسی محاسبه می‌شود.',
   'مالیات ورودی قابل کسر مشروط به تطبیق کارپوشه است که هنوز انجام نمی‌شود (VAT-02).',
   'برگشت از فروش و برگشت از خرید از مالیات فروش/ورودی کسر می‌شوند؛ صورتحساب‌های اصلاحی (فقط تفاوت با نسخهٔ قبل در دفتر ثبت می‌شود) و ابطال‌هایی که در فصل دیگری ثبت شده‌اند مدل نشده‌اند.',
-  'مطابق قانون R45، کاهش اعتبار مالیاتی صورتحساب‌های الکترونیکی در ردیف تعدیل دستی کاهش خرید ممنوع است و این ردیف فقط به تعدیل‌های پیش از استقرار و خارج از سامانه محدود می‌شود.',
+  'مطابق قانون R45، کاهش اعتبار مالیاتی صورتحساب‌های الکترونیکی در ردیف تعدیل دستی کاهش خرید ممنوع است و این ردیف فقط به تعدیل‌های پیش از استقرار و خارج از سامانه محدود می‌شود. این تعدیل فقط روی فصل درخواست‌شده اعمال می‌شود و اعتبار انتقالی از فصل‌های قبل را تغییر نمی‌دهد.',
   'تطبیق با دفتر کل: حساب بدهی «مالیات بر ارزش افزوده» و حساب دارایی «اعتبار مالیاتی» با همان قاعدهٔ ثبت صورتحساب انتخاب می‌شوند؛ اختلاف غیرصفر یعنی سندی ثبت‌نشده، سند دستی، اصلاحی یا ابطال فصل دیگر روی این حساب‌ها وجود دارد.',
 ];
 
@@ -112,7 +116,9 @@ export class VatReturnService {
     let current = await this.season(tenantId, year, 1);
     for (let q = 1; q <= quarter; q++) {
       if (q > 1) current = await this.season(tenantId, year, q);
-      // Single-quarter return: adjust only the target quarter right before computing net/owed.
+      // Target-quarter-only draft override: prior quarters (1..quarter-1) are not persisted
+      // with this query parameter, so carriedCreditIn always reflects unadjusted prior quarters.
+      // To adjust an earlier quarter, file/query that quarter separately.
       if (q === quarter && manualAdj.applied) {
         if (manualAdj.baseMinor > current.purchaseBase || manualAdj.vatMinor > current.purchaseVat) {
           throw new BadRequestException('مبلغ تعدیل دستی کاهش خرید نمی‌تواند از جمع خرید فصل بیشتر باشد.');
