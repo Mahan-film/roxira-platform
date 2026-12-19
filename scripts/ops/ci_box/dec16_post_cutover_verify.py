@@ -18,6 +18,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -68,6 +69,8 @@ class VerifyConfig:
     dst_prefix: str = "iran_laws_v8h"
     dataset_path: pathlib.Path = DEFAULT_DATASET
     eval_script: pathlib.Path = DEFAULT_EVAL_SCRIPT
+    eval_subcommand: str = "pr-gate"
+    min_recall: float = 0.0
     limit: int = 20
 
 
@@ -363,20 +366,37 @@ def _count_jsonl_cases(path: pathlib.Path) -> int:
     return sum(1 for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
 
 
+def _extract_metrics_from_obj(obj: dict[str, Any]) -> dict[str, Any]:
+    splits = obj.get("splits") if isinstance(obj.get("splits"), dict) else {}
+    dev_split = splits.get("dev") if isinstance(splits.get("dev"), dict) else {}
+    return {
+        "post_answer_verifier_pass_rate": obj.get("post_answer_verifier_pass_rate", obj.get("verifier_pass_rate")),
+        "blocked_repealed_or_ghost_citations": obj.get("blocked_repealed_or_ghost_citations", obj.get("blocked_citations")),
+        "recall_at_5": obj.get("recall_at_5", dev_split.get("recall_at_5")),
+        "llm_cost_usd": obj.get("llm_cost_usd"),
+        "passed": obj.get("passed"),
+        "evaluated_cases": obj.get("evaluated_cases", obj.get("total", dev_split.get("n"))),
+        "passed_cases": obj.get("passed_cases", obj.get("passed_count", dev_split.get("hits_at_k"))),
+    }
+
+
 def _parse_verifier_metrics(raw_output: str) -> dict[str, Any]:
-    """Extract post_answer_verifier pass rate and blocked citation counts from eval output."""
+    """Extract eval_gates.py / verifier metrics from multi-line JSON, single-line JSON, or key=val output."""
+    stripped = raw_output.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict):
+                return _extract_metrics_from_obj(obj)
+        except json.JSONDecodeError:
+            pass
     for line in reversed(raw_output.splitlines()):
         s = line.strip()
         if s.startswith("{") and s.endswith("}"):
             try:
                 obj = json.loads(s)
                 if isinstance(obj, dict):
-                    return {
-                        "post_answer_verifier_pass_rate": obj.get("post_answer_verifier_pass_rate", obj.get("verifier_pass_rate")),
-                        "blocked_repealed_or_ghost_citations": obj.get("blocked_repealed_or_ghost_citations", obj.get("blocked_citations")),
-                        "evaluated_cases": obj.get("evaluated_cases", obj.get("total")),
-                        "passed_cases": obj.get("passed_cases", obj.get("passed")),
-                    }
+                    return _extract_metrics_from_obj(obj)
             except json.JSONDecodeError:
                 pass
     m_rate = re.search(r"post_answer_verifier_pass_rate[=:]\s*([0-9.]+)", raw_output)
@@ -384,36 +404,109 @@ def _parse_verifier_metrics(raw_output: str) -> dict[str, Any]:
     return {
         "post_answer_verifier_pass_rate": float(m_rate.group(1)) if m_rate else None,
         "blocked_repealed_or_ghost_citations": int(m_blk.group(1)) if m_blk else None,
+        "recall_at_5": None,
+        "llm_cost_usd": None,
+        "passed": None,
         "evaluated_cases": None,
         "passed_cases": None,
     }
+
+
+def _build_manifest_from_jsonl(
+    dataset_path: pathlib.Path,
+    *,
+    limit: int,
+    corpus_snapshot: str,
+    as_of_date: str,
+) -> dict[str, Any]:
+    """Convert a JSONL eval dataset into an R25 golden manifest for eval_gates.py."""
+    cases: list[dict[str, Any]] = []
+    for idx, raw in enumerate(dataset_path.read_text(encoding="utf-8", errors="replace").splitlines()):
+        line = raw.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError(f"Expected JSON object on line {idx + 1} of {dataset_path}")
+        raw_arts = row.get("expected_articles")
+        if isinstance(raw_arts, list):
+            expected_articles = [str(a).strip() for a in raw_arts if str(a).strip()]
+        elif row.get("expected_article") is not None:
+            expected_articles = [str(row["expected_article"]).strip()]
+        else:
+            expected_articles = []
+        case_class = str(row.get("case_class") or ("exact_recall" if expected_articles else "out_of_scope"))
+        case_obj: dict[str, Any] = {
+            "id": str(row.get("id") or f"case-{idx + 1}"),
+            "split": str(row.get("split") or "dev"),
+            "question": str(row.get("question") or "").strip(),
+            "case_class": case_class,
+        }
+        if row.get("expected_law"):
+            case_obj["expected_law"] = str(row["expected_law"])
+        if expected_articles:
+            case_obj["expected_articles"] = expected_articles
+        cases.append(case_obj)
+        if len(cases) >= limit:
+            break
+    return {
+        "schema_version": 1,
+        "corpus_snapshot": corpus_snapshot,
+        "as_of_date": as_of_date,
+        "cases": cases,
+    }
+
+
+def _build_eval_cmd(
+    eval_script: pathlib.Path,
+    subcommand: str,
+    manifest_path: pathlib.Path,
+    *,
+    min_recall: float = 0.0,
+) -> list[str]:
+    """Build a valid scripts/eval/eval_gates.py CLI invocation."""
+    if subcommand == "validate":
+        return [sys.executable, str(eval_script), "validate", "--manifest", str(manifest_path)]
+    if subcommand == "pr-gate":
+        return [
+            sys.executable,
+            str(eval_script),
+            "pr-gate",
+            "--manifest",
+            str(manifest_path),
+            "--top-k",
+            "5",
+            "--min-recall",
+            str(min_recall),
+        ]
+    raise ValueError(f"Unsupported eval_gates.py subcommand: {subcommand!r} (expected 'validate' or 'pr-gate')")
 
 
 def _verify_layer4_smartjudge_e2e(
     cfg: VerifyConfig,
     *,
     live: bool,
+    now: datetime,
     cmd_runner: CmdRunnerFn,
 ) -> LayerResult:
     dataset_exists = cfg.dataset_path.is_file()
-    total_cases = _count_jsonl_cases(cfg.dataset_path)
+    total_cases = _count_jsonl_cases(cfg.dataset_path) if cfg.dataset_path.suffix.lower() == ".jsonl" else (1 if dataset_exists else 0)
     effective_limit = max(1, min(cfg.limit, total_cases)) if total_cases > 0 else cfg.limit
-    eval_cmd = [
-        sys.executable,
-        str(cfg.eval_script),
-        "--dataset",
-        str(cfg.dataset_path),
-        "--limit",
-        str(effective_limit),
-        "--json",
-    ]
+    planned_cmd = _build_eval_cmd(
+        cfg.eval_script,
+        cfg.eval_subcommand,
+        cfg.dataset_path,
+        min_recall=cfg.min_recall,
+    )
     details: dict[str, Any] = {
         "dataset": str(cfg.dataset_path),
         "dataset_exists": dataset_exists,
         "total_cases_in_dataset": total_cases,
         "requested_limit": cfg.limit,
         "effective_limit": effective_limit,
+        "eval_subcommand": cfg.eval_subcommand,
         "eval_script_exists": cfg.eval_script.is_file(),
+        "eval_command_template": planned_cmd,
     }
 
     if not dataset_exists:
@@ -429,26 +522,61 @@ def _verify_layer4_smartjudge_e2e(
             layer="layer4_smartjudge_e2e",
             status="PLANNED",
             summary=(
-                f"Dry-run: dataset ready ({total_cases} cases); would run E2E gate with --limit {effective_limit} "
-                "and report post_answer_verifier pass rate."
+                f"Dry-run: dataset ready ({total_cases} cases); would run eval_gates.py {cfg.eval_subcommand} "
+                f"with limit={effective_limit} and report Recall@5 / verifier metrics."
             ),
             details=details,
         )
 
-    rc, out = cmd_runner(eval_cmd, cfg.repo_root)
+    if cfg.dataset_path.suffix.lower() == ".jsonl":
+        try:
+            manifest = _build_manifest_from_jsonl(
+                cfg.dataset_path,
+                limit=effective_limit,
+                corpus_snapshot=f"{cfg.base_collection}@live",
+                as_of_date=now.date().isoformat(),
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            return LayerResult(
+                layer="layer4_smartjudge_e2e",
+                status="FAIL",
+                summary=f"SmartJudge eval dataset failed manifest conversion: {exc}",
+                details=details,
+            )
+        with tempfile.TemporaryDirectory(prefix="roxira-eval-manifest-") as tmpdir:
+            manifest_path = pathlib.Path(tmpdir) / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            eval_cmd = _build_eval_cmd(
+                cfg.eval_script,
+                cfg.eval_subcommand,
+                manifest_path,
+                min_recall=cfg.min_recall,
+            )
+            details["manifest_case_count"] = len(manifest["cases"])
+            rc, out = cmd_runner(eval_cmd, cfg.repo_root)
+    else:
+        eval_cmd = _build_eval_cmd(
+            cfg.eval_script,
+            cfg.eval_subcommand,
+            cfg.dataset_path,
+            min_recall=cfg.min_recall,
+        )
+        rc, out = cmd_runner(eval_cmd, cfg.repo_root)
+
     metrics = _parse_verifier_metrics(out)
     details.update(metrics)
     details["exit_code"] = rc
 
     pass_rate = metrics.get("post_answer_verifier_pass_rate")
     blocked = metrics.get("blocked_repealed_or_ghost_citations")
+    recall_at_5 = metrics.get("recall_at_5")
     if rc == 0:
         return LayerResult(
             layer="layer4_smartjudge_e2e",
             status="PASS",
             summary=(
-                f"SmartJudge E2E gate passed (limit={effective_limit}, "
-                f"post_answer_verifier_pass_rate={pass_rate}, blocked_citations={blocked})."
+                f"SmartJudge eval_gates.py {cfg.eval_subcommand} passed (limit={effective_limit}, "
+                f"recall_at_5={recall_at_5}, post_answer_verifier_pass_rate={pass_rate}, blocked_citations={blocked})."
             ),
             details=details,
         )
@@ -456,8 +584,8 @@ def _verify_layer4_smartjudge_e2e(
         layer="layer4_smartjudge_e2e",
         status="FAIL",
         summary=(
-            f"SmartJudge E2E gate failed (exit {rc}, limit={effective_limit}, "
-            f"post_answer_verifier_pass_rate={pass_rate}, blocked_citations={blocked})."
+            f"SmartJudge eval_gates.py {cfg.eval_subcommand} failed (exit {rc}, limit={effective_limit}, "
+            f"recall_at_5={recall_at_5}, post_answer_verifier_pass_rate={pass_rate}, blocked_citations={blocked})."
         ),
         details=details,
     )
@@ -479,7 +607,7 @@ def run_verification(
         _verify_layer1_keypool(cfg, env_map, live=live, http_get=http_get),
         _verify_layer2_voice(cfg, env_map, live=live, http_get=http_get),
         _verify_layer3_qdrant(cfg, live=live, now=check_time, http_get=http_get),
-        _verify_layer4_smartjudge_e2e(cfg, live=live, cmd_runner=cmd_runner),
+        _verify_layer4_smartjudge_e2e(cfg, live=live, now=check_time, cmd_runner=cmd_runner),
     ]
     overall_ok = all(lr.status in ("PASS", "PLANNED", "WARN") for lr in layers)
     return {
@@ -516,7 +644,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--voice-url", default="http://127.0.0.1:7880", help="voice_phone_agent local health URL")
     ap.add_argument("--qdrant-url", default="http://127.0.0.1:6333", help="Qdrant base URL")
     ap.add_argument("--base-collection", default="iran_laws_v6", help="Base Qdrant collection name")
-    ap.add_argument("--dataset", default=str(DEFAULT_DATASET), help="SmartJudge JSONL eval dataset path")
+    ap.add_argument("--dataset", default=str(DEFAULT_DATASET), help="SmartJudge JSONL eval dataset or R25 manifest JSON path")
+    ap.add_argument("--eval-subcommand", choices=("validate", "pr-gate"), default="pr-gate", help="eval_gates.py subcommand")
+    ap.add_argument("--min-recall", type=float, default=0.0, help="Minimum Recall@5 threshold for eval_gates.py pr-gate")
     ap.add_argument("--limit", type=int, default=20, help="Number of eval cases (e.g. 20 smoke, 200 full)")
     ap.add_argument("--json", action="store_true", help="Emit structured JSON report")
     args = ap.parse_args(argv)
@@ -528,6 +658,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         qdrant_url=args.qdrant_url,
         base_collection=args.base_collection,
         dataset_path=pathlib.Path(args.dataset),
+        eval_subcommand=args.eval_subcommand,
+        min_recall=args.min_recall,
         limit=args.limit,
     )
     report = run_verification(cfg=cfg, live=bool(args.live))

@@ -194,3 +194,108 @@ def test_cli_validate_and_pr_gate_and_nightly_dry_run(eg, tmp_path):
     assert eg.main(["validate", "--manifest", str(manifest_path)]) == 0
     assert eg.main(["pr-gate", "--manifest", str(manifest_path)]) == 0
     assert eg.main(["nightly-judge", "--manifest", str(manifest_path), "--dry-run"]) == 0
+
+
+def test_verify_int8_recall_parity_passes_and_fails_closed(eg):
+    cases = [
+        {"id": f"c{i}", "question": f"سؤال {i}", "expected_law": "قانون مدنی", "expected_articles": [str(i)]}
+        for i in range(10)
+    ]
+    # Baseline: all 10 hit at rank 1 (Recall@5 = 1.0, MRR@10 = 1.0)
+    base_map = {
+        c["question"]: [{"law_name": "قانون مدنی", "article_no": c["expected_articles"][0]}]
+        for c in cases
+    }
+    # Slight rank shift: all 10 still hit in top 5 (Recall@5 = 1.0, MRR@10 = 0.95)
+    same_recall_map = dict(base_map)
+    same_recall_map[cases[0]["question"]] = [
+        {"law_name": "سایر", "article_no": "999"},
+        {"law_name": "قانون مدنی", "article_no": "0"},
+    ]
+    # Drop 1/10 = 0.10 (> 0.02 threshold -> must fail closed!)
+    degraded_map = dict(base_map)
+    degraded_map[cases[0]["question"]] = [{"law_name": "سایر", "article_no": "999"}]
+
+    class MapRetriever:
+        def __init__(self, m):
+            self._m = m
+
+        def search(self, query: str, top_k: int = 5):
+            return self._m.get(query, [])[:top_k]
+
+    ok_rep = eg.verify_int8_recall_parity(
+        cases,
+        MapRetriever(base_map),
+        MapRetriever(same_recall_map),
+        max_recall_drop=0.02,
+    )
+    assert ok_rep["passed"] is True
+    assert ok_rep["llm_cost_usd"] == 0.0
+    assert ok_rep["recall_drop"] == 0.0
+    assert ok_rep["baseline"]["mrr_at_10"] == 1.0
+    assert ok_rep["quantized"]["mrr_at_10"] == 0.95
+    assert ok_rep["mrr_drop"] == 0.05
+
+    fail_mrr = eg.verify_int8_recall_parity(
+        cases,
+        MapRetriever(base_map),
+        MapRetriever(same_recall_map),
+        max_recall_drop=0.02,
+        max_mrr_drop=0.02,
+    )
+    assert fail_mrr["passed"] is False
+    assert any("mrr_at_10 dropped" in e for e in fail_mrr["errors"])
+
+    fail_recall = eg.verify_int8_recall_parity(
+        cases,
+        MapRetriever(base_map),
+        MapRetriever(degraded_map),
+        max_recall_drop=0.02,
+    )
+    assert fail_recall["passed"] is False
+    assert fail_recall["recall_drop"] == 0.1
+    assert any("recall_at_5 dropped" in e for e in fail_recall["errors"])
+
+    empty_rep = eg.verify_int8_recall_parity([], MapRetriever({}), MapRetriever({}))
+    assert empty_rep["passed"] is False
+    assert any("no eligible cases" in e for e in empty_rep["errors"])
+
+    with pytest.raises(ValueError):
+        eg.verify_int8_recall_parity(cases, MapRetriever(base_map), MapRetriever(base_map), max_recall_drop=-0.01)
+
+
+def test_cli_int8_parity_subcommand(eg, tmp_path):
+    manifest = _sample_manifest()
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    good_hits = {
+        "dev-1": [{"law_name": "قانون آیین دادرسی مدنی", "article_no": "306"}],
+        "cal-1": [{"law_name": "قانون صدور چک", "article_no": "13"}],
+        "seal-1": [{"law_name": "قانون مدنی", "article_no": "496"}],
+    }
+    bad_hits = {
+        "dev-1": [{"law_name": "سایر", "article_no": "1"}],
+        "cal-1": [{"law_name": "قانون صدور چک", "article_no": "13"}],
+        "seal-1": [{"law_name": "قانون مدنی", "article_no": "496"}],
+    }
+    base_p = tmp_path / "base.json"
+    quant_ok_p = tmp_path / "quant_ok.json"
+    quant_bad_p = tmp_path / "quant_bad.json"
+    base_p.write_text(json.dumps(good_hits, ensure_ascii=False), encoding="utf-8")
+    quant_ok_p.write_text(json.dumps(good_hits, ensure_ascii=False), encoding="utf-8")
+    quant_bad_p.write_text(json.dumps(bad_hits, ensure_ascii=False), encoding="utf-8")
+
+    assert eg.main([
+        "int8-parity",
+        "--manifest", str(manifest_path),
+        "--baseline-results", str(base_p),
+        "--quantized-results", str(quant_ok_p),
+    ]) == 0
+    assert eg.main([
+        "int8-parity",
+        "--manifest", str(manifest_path),
+        "--baseline-results", str(base_p),
+        "--quantized-results", str(quant_bad_p),
+        "--max-recall-drop", "0.02",
+    ]) == 1
