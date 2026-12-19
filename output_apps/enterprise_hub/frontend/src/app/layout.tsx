@@ -11,7 +11,8 @@ import { PwaRegister } from "@/components/pwa/pwa-register";
 import { ClientErrorReporter } from "@/components/observability/client-error-reporter";
 import { buildBrandJsonLd } from "@/lib/seo/laws-schema";
 import { umamiScriptConfig } from "@/lib/analytics/umami";
-import { buildHostMetadata, resolveBrandHost } from "@/lib/pwa/brand-manifest";
+import { buildHostMetadata } from "@/lib/pwa/brand-manifest";
+import { resolveDocumentDirection, type DocumentDirection } from "@/lib/i18n/bidi-a11y";
 
 /**
  * فونت فارسی اصلی رابط کاربری (Vazirmatn) — self-host شده (next/font/local) تا
@@ -28,16 +29,13 @@ const vazirmatn = localFont({
   display: "swap",
 });
 
-/** تفکیک دامنه‌های سه‌گانه جهت سئو و استخراج متادیتا */
-async function getHostInfo(): Promise<{ host: string; isEnglish: boolean; isGhazi: boolean }> {
+/** Resolve host brand, HTML lang, and bidirectional text direction across domains. */
+async function getHostInfo(): Promise<DocumentDirection> {
   const headerList = await headers();
-  const host = (headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "").toLowerCase();
-  const kind = resolveBrandHost(host);
-  return {
-    host,
-    isEnglish: kind === "roxira-en",
-    isGhazi: kind === "ghazi",
-  };
+  return resolveDocumentDirection({
+    forwardedHost: headerList.get("x-forwarded-host"),
+    host: headerList.get("host"),
+  });
 }
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -46,7 +44,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const { isEnglish, isGhazi } = await getHostInfo();
+  const { isEnglish, isGhazi, lang, dir } = await getHostInfo();
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const locale = isEnglish ? "en" : "fa";
   const messages = getMessages(locale);
@@ -55,8 +53,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   return (
     <html
-      lang={isEnglish ? "en" : "fa"}
-      dir={isEnglish ? "ltr" : "rtl"}
+      lang={lang}
+      dir={dir}
       className={`h-full antialiased ${vazirmatn.variable}`}
     >
       <body className="min-h-full flex flex-col font-sans">

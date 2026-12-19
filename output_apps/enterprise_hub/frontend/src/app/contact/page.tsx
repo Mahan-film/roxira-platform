@@ -4,6 +4,7 @@ import { Clock, Mail, Phone } from "lucide-react";
 import { SiteHeader } from "@/components/layout/site-header";
 import { RoxiraFooter } from "@/components/layout/roxira-footer";
 import { EnterpriseSalesForm } from "@/components/contact/enterprise-sales-form";
+import { MAIN_CONTENT_ID } from "@/lib/i18n/bidi-a11y";
 
 export const metadata: Metadata = {
   title: "تماس با روکسیرا",
@@ -32,10 +33,10 @@ export default async function ContactPage({ searchParams }: ContactPageProps) {
   const source = Array.isArray(rawSource) ? rawSource[0] : rawSource;
 
   return (
-    <div dir="rtl" className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
       <SiteHeader />
 
-      <main className="flex-1">
+      <main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 outline-none">
         <section className="relative overflow-hidden border-b border-white/10">
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(55%_45%_at_50%_0%,rgba(99,102,241,0.14),transparent_70%)]" />
           <div className="relative mx-auto max-w-6xl px-4 py-16 sm:px-6">

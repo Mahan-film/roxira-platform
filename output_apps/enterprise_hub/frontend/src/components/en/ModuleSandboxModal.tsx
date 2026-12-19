@@ -239,6 +239,7 @@ export default function ModuleSandboxModal({
                   <div className="mt-4 flex flex-wrap gap-2">
                     <input
                       type="text"
+                      aria-label="Service or item description"
                       placeholder="Service or item description..."
                       value={newItemDesc}
                       onChange={(e) => setNewItemDesc(e.target.value)}
@@ -246,6 +247,7 @@ export default function ModuleSandboxModal({
                     />
                     <input
                       type="number"
+                      aria-label="Amount in EUR"
                       placeholder="Amount (€)"
                       value={newItemPrice}
                       onChange={(e) => setNewItemPrice(e.target.value)}
@@ -283,8 +285,9 @@ export default function ModuleSandboxModal({
                     <span className="font-mono text-white">€{subtotal.toFixed(2)}</span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>VAT Rate (%)</span>
+                    <label htmlFor="sandbox-vat-rate">VAT Rate (%)</label>
                     <select
+                      id="sandbox-vat-rate"
                       value={vatRate}
                       onChange={(e) => {
                         const newRate = Number(e.target.value);
@@ -315,13 +318,13 @@ export default function ModuleSandboxModal({
           {activeModule === "accounting" && (
             <div className="space-y-4">
               <div className="overflow-x-auto rounded-xl border border-white/10">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-start text-xs">
                   <thead className="bg-white/5 text-slate-400 uppercase">
                     <tr>
                       <th className="py-2.5 px-4">Entry ID</th>
                       <th className="py-2.5 px-4">General Ledger Account</th>
-                      <th className="py-2.5 px-4 text-right">Debit (EUR)</th>
-                      <th className="py-2.5 px-4 text-right">Credit (EUR)</th>
+                      <th className="py-2.5 px-4 text-end">Debit (EUR)</th>
+                      <th className="py-2.5 px-4 text-end">Credit (EUR)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
@@ -329,10 +332,10 @@ export default function ModuleSandboxModal({
                       <tr key={entry.id} className="bg-black/20">
                         <td className="py-2.5 px-4 font-mono text-slate-400">{entry.id}</td>
                         <td className="py-2.5 px-4 text-slate-200">{entry.account}</td>
-                        <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
+                        <td className="py-2.5 px-4 text-end font-mono text-emerald-400">
                           {entry.debit > 0 ? `€${entry.debit.toFixed(2)}` : "—"}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono text-indigo-400">
+                        <td className="py-2.5 px-4 text-end font-mono text-indigo-400">
                           {entry.credit > 0 ? `€${entry.credit.toFixed(2)}` : "—"}
                         </td>
                       </tr>
@@ -346,8 +349,8 @@ export default function ModuleSandboxModal({
                           {isBalanced ? "✓ BALANCED" : "⚠ UNBALANCED (Check Double-Entry)"}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right font-mono">€{totalDebit.toFixed(2)}</td>
-                      <td className="py-3 px-4 text-right font-mono">€{totalCredit.toFixed(2)}</td>
+                      <td className="py-3 px-4 text-end font-mono">€{totalDebit.toFixed(2)}</td>
+                      <td className="py-3 px-4 text-end font-mono">€{totalCredit.toFixed(2)}</td>
                     </tr>
                   </tfoot>
                 </table>
@@ -356,6 +359,7 @@ export default function ModuleSandboxModal({
               <div className="flex flex-wrap gap-2 items-center rounded-xl border border-white/10 bg-white/[0.02] p-3">
                 <input
                   type="text"
+                  aria-label="General ledger account title"
                   placeholder="Account (e.g., 5100 · FX Settlement Fee)"
                   value={accTitle}
                   onChange={(e) => setAccTitle(e.target.value)}
@@ -363,6 +367,7 @@ export default function ModuleSandboxModal({
                 />
                 <input
                   type="number"
+                  aria-label="Debit amount in EUR"
                   placeholder="Debit (€)"
                   value={accDebit}
                   onChange={(e) => setAccDebit(e.target.value)}
@@ -370,6 +375,7 @@ export default function ModuleSandboxModal({
                 />
                 <input
                   type="number"
+                  aria-label="Credit amount in EUR"
                   placeholder="Credit (€)"
                   value={accCredit}
                   onChange={(e) => setAccCredit(e.target.value)}
@@ -405,8 +411,9 @@ export default function ModuleSandboxModal({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-4">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Active Hub Warehouse</label>
+                  <label htmlFor="sandbox-warehouse" className="block text-xs text-slate-400 mb-1">Active Hub Warehouse</label>
                   <select
+                    id="sandbox-warehouse"
                     value={selectedWarehouse}
                     onChange={(e) => {
                       setSelectedWarehouse(e.target.value);
@@ -419,11 +426,12 @@ export default function ModuleSandboxModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">
+                  <label htmlFor="sandbox-fifo-qty" className="block text-xs text-slate-400 mb-1">
                     Simulate Outbound Order Quantity (FIFO Queue):{" "}
                     <span className="text-amber-400 font-mono">{dispatchQty} units</span>
                   </label>
                   <input
+                    id="sandbox-fifo-qty"
                     type="range"
                     min={10}
                     max={400}
@@ -530,8 +538,9 @@ export default function ModuleSandboxModal({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-4 rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs">
                 <div>
-                  <label className="block text-slate-400 mb-1">Principal Debt Amount (EUR/USD)</label>
+                  <label htmlFor="sandbox-penalty-principal" className="block text-slate-400 mb-1">Principal Debt Amount (EUR/USD)</label>
                   <input
+                    id="sandbox-penalty-principal"
                     type="number"
                     value={principal}
                     onChange={(e) => {
@@ -542,8 +551,9 @@ export default function ModuleSandboxModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Overdue Duration (Calendar Days)</label>
+                  <label htmlFor="sandbox-penalty-days" className="block text-slate-400 mb-1">Overdue Duration (Calendar Days)</label>
                   <input
+                    id="sandbox-penalty-days"
                     type="number"
                     value={overdueDays}
                     onChange={(e) => {
@@ -554,10 +564,11 @@ export default function ModuleSandboxModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">
+                  <label htmlFor="sandbox-penalty-rate" className="block text-slate-400 mb-1">
                     Central Bank Reference Index Rate (% Annual)
                   </label>
                   <input
+                    id="sandbox-penalty-rate"
                     type="number"
                     step="0.5"
                     value={annualIndexRate}
@@ -604,6 +615,7 @@ export default function ModuleSandboxModal({
               <div className="flex gap-2">
                 <input
                   type="text"
+                  aria-label="Demo question"
                   value={aiQuery}
                   onChange={(e) => {
                     setAiQuery(e.target.value);
