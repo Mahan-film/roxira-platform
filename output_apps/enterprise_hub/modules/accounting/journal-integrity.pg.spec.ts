@@ -147,6 +147,37 @@ describePg('T178 Journal Integrity & Period States on PostgreSQL (roxira_app, FO
     ).rejects.toThrow(/irreversible/);
   });
 
+  it('enforces DB exclusion constraint against overlapping non-adjustment periods while allowing overlapping adjustment periods', async () => {
+    await expect(
+      periods.createPeriod(T1, {
+        code: '2026-10-OVERLAP',
+        name: 'Overlap October',
+        periodStart: '2026-10-15',
+        periodEnd: '2026-11-15',
+      }),
+    ).rejects.toThrow(/overlap/i);
+
+    await expect(
+      ds.query(
+        `INSERT INTO "fin_accounting_periods" ("tenant_id", "code", "name", "period_start", "period_end", "is_adjustment", "state")
+         VALUES ($1, '2026-10-RAW', 'Raw Overlap', '2026-10-10', '2026-10-20', false, 'OPEN')`,
+        [T1],
+      ),
+    ).rejects.toMatchObject({ code: '23P01' });
+
+    // Adjustment period overlapping a normal period IS permitted.
+    const adj = await periods.createPeriod(T1, {
+      code: '2026-10-ADJ',
+      name: 'October Adjustment',
+      periodStart: '2026-10-01',
+      periodEnd: '2026-10-31',
+      isAdjustment: true,
+      allowedRoles: ['chief-accountant'],
+    });
+    expect(adj.isAdjustment).toBe(true);
+    expect(adj.state).toBe(AccountingPeriodState.ADJUSTMENT);
+  });
+
   it('rejects manual posting into a control account', async () => {
     await accounting.createJournalEntry(T1, {
       entryNumber: 'SEED-CTRL',

@@ -258,6 +258,48 @@ describe('T178 Journal Integrity & Period States (unit + 50 writes/s latency)', 
       expect(esfand.periodStart).toBe('2027-02-20');
       expect(esfand.periodEnd).toBe('2027-03-20');
     });
+
+    it('fails closed on ADJUSTMENT period with empty allowedRoles and maps PG 23P01 to ConflictException', async () => {
+      const svc = makePeriodService();
+      const adj = await svc.createPeriod(T1, {
+        code: '2026-ADJ',
+        name: 'Adjustment 2026',
+        periodStart: '2026-12-01',
+        periodEnd: '2026-12-31',
+        isAdjustment: true,
+      });
+      await expect(
+        svc.assertPostingAllowed(T1, new Date('2026-12-15T12:00:00Z'), {
+          actorRole: 'chief-accountant',
+          accountingPeriodId: adj.id,
+        }),
+      ).rejects.toBeInstanceOf(PeriodStateLockedException);
+
+      const errScope = {
+        within: async (_t: string, _m: unknown, fn: (m: unknown) => Promise<unknown>) =>
+          fn({
+            getRepository: () => ({
+              findOne: async () => null,
+              find: async () => [],
+              create: (d: Record<string, unknown>) => d,
+              save: async () => {
+                const err = new Error('exclusion violation') as Error & { code: string };
+                err.code = '23P01';
+                throw err;
+              },
+            }),
+          }),
+      };
+      const errSvc = new AccountingPeriodService(errScope as never, calendar);
+      await expect(
+        errSvc.createPeriod(T1, {
+          code: '2026-RACE',
+          name: 'Race Overlap',
+          periodStart: '2026-10-01',
+          periodEnd: '2026-10-31',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
   });
 
   describe('ControlAccountPostingException & MasterDataChangeLogService', () => {

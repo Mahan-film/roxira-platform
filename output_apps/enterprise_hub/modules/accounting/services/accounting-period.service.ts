@@ -28,6 +28,7 @@ export interface CreateAccountingPeriodInput {
 }
 
 export interface SoftLockPeriodInput {
+  /** Roles permitted to post while soft-locked. Omitting defaults to `[]` (no roles allowed — fail closed). */
   allowedRoles?: string[];
   reason?: string;
 }
@@ -105,7 +106,21 @@ export class AccountingPeriodService {
         state: isAdj ? AccountingPeriodState.ADJUSTMENT : AccountingPeriodState.OPEN,
         allowedRoles: input.allowedRoles ?? [],
       });
-      return repo.save(entity);
+      try {
+        return await repo.save(entity);
+      } catch (err: unknown) {
+        const e = err as { code?: string; driverError?: { code?: string } };
+        const pgCode = e?.code ?? e?.driverError?.code;
+        if (pgCode === '23P01') {
+          throw new ConflictException(
+            `Accounting period dates ${input.periodStart}..${input.periodEnd} overlap with an existing non-adjustment period.`,
+          );
+        }
+        if (pgCode === '23505') {
+          throw new ConflictException(`Accounting period ${input.code} already exists.`);
+        }
+        throw err;
+      }
     });
   }
 
@@ -144,7 +159,10 @@ export class AccountingPeriodService {
   ): Promise<AccountingPeriodEntity> {
     return this.scope.within(tenantId, undefined, async (m) => {
       const repo = m.getRepository(AccountingPeriodEntity);
-      const period = await repo.findOne({ where: { id: periodId, tenantId } });
+      const period = await repo.findOne({
+        where: { id: periodId, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!period) {
         throw new NotFoundException(`Accounting period ${periodId} not found.`);
       }
@@ -173,7 +191,10 @@ export class AccountingPeriodService {
   ): Promise<AccountingPeriodEntity> {
     return this.scope.within(tenantId, undefined, async (m) => {
       const repo = m.getRepository(AccountingPeriodEntity);
-      const period = await repo.findOne({ where: { id: periodId, tenantId } });
+      const period = await repo.findOne({
+        where: { id: periodId, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!period) {
         throw new NotFoundException(`Accounting period ${periodId} not found.`);
       }
@@ -181,6 +202,8 @@ export class AccountingPeriodService {
         throw new ConflictException(`Period ${period.code} is already hard-closed.`);
       }
 
+      // `fin_journal_entries.date` is `TIMESTAMP` (without time zone, stored in UTC per
+      // `1789000000000-LegacyBaseline.ts:75`), so `CAST("date" AS date)` is session-TZ independent.
       const unposted: Array<{ id: number; entry_number: string; status: string }> = await m.query(
         `SELECT "id", "entry_number", "status"
            FROM "fin_journal_entries"
@@ -217,7 +240,10 @@ export class AccountingPeriodService {
   ): Promise<AccountingPeriodEntity> {
     return this.scope.within(tenantId, undefined, async (m) => {
       const repo = m.getRepository(AccountingPeriodEntity);
-      const period = await repo.findOne({ where: { id: periodId, tenantId } });
+      const period = await repo.findOne({
+        where: { id: periodId, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!period) {
         throw new NotFoundException(`Accounting period ${periodId} not found.`);
       }
@@ -247,7 +273,11 @@ export class AccountingPeriodService {
 
   /**
    * Checks whether posting is allowed on `date` (or into `accountingPeriodId`) for `actorRole`.
-   * Throws HTTP 422 `PERIOD_LOCKED` when blocked by SOFT_LOCKED (without exception) or HARD_CLOSED.
+   * Date-based lookup intentionally filters `isAdjustment = false` because adjustment periods
+   * are non-calendar windows that must be explicitly targeted via `options.accountingPeriodId`
+   * (where fail-closed `allowedRoles` checks apply).
+   * Throws HTTP 422 `PERIOD_LOCKED` when blocked by SOFT_LOCKED (without exception),
+   * ADJUSTMENT (without explicit allowed role), or HARD_CLOSED.
    */
   async assertPostingAllowed(
     tenantId: string,

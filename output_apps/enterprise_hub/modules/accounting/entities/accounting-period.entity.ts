@@ -32,9 +32,11 @@ export class AccountingPeriodEntity {
   })
   calendarType: PeriodCalendarType;
 
+  /** ISO date string (`YYYY-MM-DD`), matching PostgreSQL `date` column output (not a `Date` object). */
   @Column({ type: 'date', name: 'period_start' })
   periodStart: string;
 
+  /** ISO date string (`YYYY-MM-DD`), matching PostgreSQL `date` column output (not a `Date` object). */
   @Column({ type: 'date', name: 'period_end' })
   periodEnd: string;
 

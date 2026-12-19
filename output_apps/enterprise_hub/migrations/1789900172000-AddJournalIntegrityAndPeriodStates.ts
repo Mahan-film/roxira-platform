@@ -6,10 +6,12 @@ import { disableTenantRls, enableTenantRls } from './data/tenant-rls';
  * period states (OPEN, SOFT_LOCKED, ADJUSTMENT, HARD_CLOSED), control-account flag,
  * and master-data change log.
  *
- * Revert: `down()` drops triggers, functions, tables, indexes, and columns in reverse order.
+ * Revert: `down()` restores the pre-migration strict `fin_guard_posted_entry` trigger/function
+ * (from `1789320000000-LedgerPeriodLocksAndGuards.ts`) and drops the newly added trigger,
+ * function, tables, indexes, constraints, and columns in reverse order.
  */
-export class AddJournalIntegrityAndPeriodStates1789900057000 implements MigrationInterface {
-  name = 'AddJournalIntegrityAndPeriodStates1789900057000';
+export class AddJournalIntegrityAndPeriodStates1789900172000 implements MigrationInterface {
+  name = 'AddJournalIntegrityAndPeriodStates1789900172000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`SET LOCAL lock_timeout = '2s'`);
@@ -94,6 +96,7 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
     `);
 
     // 4. Period states (OPEN, SOFT_LOCKED, ADJUSTMENT, HARD_CLOSED)
+    await q.query(`CREATE EXTENSION IF NOT EXISTS "btree_gist"`);
     await q.query(`
       CREATE TABLE IF NOT EXISTS "fin_accounting_periods" (
         "id" SERIAL NOT NULL,
@@ -116,7 +119,11 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
         "created_at" timestamptz NOT NULL DEFAULT now(),
         CONSTRAINT "PK_fin_accounting_periods_id" PRIMARY KEY ("id"),
         CONSTRAINT "CHK_fin_accounting_periods_range" CHECK ("period_start" <= "period_end"),
-        CONSTRAINT "CHK_fin_accounting_periods_state" CHECK ("state" IN ('OPEN', 'SOFT_LOCKED', 'ADJUSTMENT', 'HARD_CLOSED'))
+        CONSTRAINT "CHK_fin_accounting_periods_state" CHECK ("state" IN ('OPEN', 'SOFT_LOCKED', 'ADJUSTMENT', 'HARD_CLOSED')),
+        CONSTRAINT "EXCL_fin_accounting_periods_no_overlap" EXCLUDE USING gist (
+          "tenant_id" WITH =,
+          daterange("period_start", "period_end", '[]') WITH &&
+        ) WHERE (NOT "is_adjustment")
       )
     `);
     await q.query(`
@@ -214,6 +221,9 @@ export class AddJournalIntegrityAndPeriodStates1789900057000 implements Migratio
     await q.query(`DROP INDEX IF EXISTS "IDX_fin_journal_entries_accounting_period"`);
     await q.query(
       `ALTER TABLE "fin_journal_entries" DROP CONSTRAINT IF EXISTS "FK_fin_journal_entries_accounting_period"`,
+    );
+    await q.query(
+      `ALTER TABLE "fin_accounting_periods" DROP CONSTRAINT IF EXISTS "EXCL_fin_accounting_periods_no_overlap"`,
     );
     await q.query(`DROP TABLE IF EXISTS "fin_accounting_periods"`);
 

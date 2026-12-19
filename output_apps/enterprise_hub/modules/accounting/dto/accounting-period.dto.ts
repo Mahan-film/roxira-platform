@@ -65,7 +65,11 @@ export class CreateAccountingPeriodDto {
 }
 
 export class SoftLockPeriodDto {
-  @ApiPropertyOptional({ type: [String], example: ['chief-accountant'] })
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['chief-accountant'],
+    description: 'Roles permitted to post while soft-locked. Omitting defaults to [] (no roles allowed, fail closed).',
+  })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

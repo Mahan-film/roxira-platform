@@ -113,8 +113,9 @@ export class JournalSequencerService {
     manager: EntityManager,
   ): Promise<SealEntryResult> {
     return this.scope.within(tenantId, manager, async (m) => {
+      // 64-bit advisory lock key matching repo convention (accounting.repository.ts, treasury.repository.ts).
       await m.query(
-        `SELECT pg_advisory_xact_lock(hashtext($1))`,
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
         [`glseq:${tenantId}`],
       );
       await m.query(
@@ -273,7 +274,7 @@ export class JournalSequencerService {
         if (entryOk) {
           verifiedCount += 1;
         }
-        prevHash = e.chain_hash ?? expectedHash;
+        prevHash = e.chain_hash ?? prevHash;
         expectedNumber = actualNum + 1n;
       }
 
