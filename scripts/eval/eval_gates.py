@@ -30,6 +30,7 @@ DEFAULT_MODELS_YAML = REPO_ROOT / "config" / "models.yaml"
 SPLITS: tuple[str, ...] = ("dev", "calibration", "sealed")
 CASE_CLASSES: tuple[str, ...] = ("exact_recall", "as_of", "false_premise", "out_of_scope")
 PR_GATE_MAX_SECONDS: float = 180.0
+DEFAULT_MAX_RECALL_DROP: float = 0.02
 
 _TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _EXTRA = str.maketrans({"ي": "ی", "ك": "ک", "\u00ad": "", "\u200f": "", "\u200e": ""})
@@ -183,6 +184,129 @@ def evaluate_retrieval_split(
         f"recall_at_{top_k}": round(hits / total, 4) if total else 0.0,
         "p95_ms": p95_ms,
     }
+
+
+def evaluate_retrieval_metrics(
+    cases: Sequence[dict[str, Any]],
+    retriever: Retriever,
+    *,
+    recall_k: int = 5,
+    mrr_k: int = 10,
+) -> dict[str, Any]:
+    """Compute zero-LLM Recall@k, MRR@m, and p95 latency for eligible cases."""
+    if recall_k < 1 or mrr_k < 1:
+        raise ValueError("recall_k and mrr_k must be >= 1")
+    eligible = [c for c in cases if c.get("case_class", "exact_recall") not in ("false_premise", "out_of_scope")]
+    search_k = max(recall_k, mrr_k)
+    hits = 0
+    rr_sum = 0.0
+    latencies_ms: list[float] = []
+
+    for case in eligible:
+        t0 = time.perf_counter()
+        rows = retriever.search(case["question"], top_k=search_k)
+        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+        if any(_row_matches_case(case, r) for r in rows[:recall_k]):
+            hits += 1
+        for rank, row in enumerate(rows[:mrr_k], start=1):
+            if _row_matches_case(case, row):
+                rr_sum += 1.0 / rank
+                break
+
+    latencies_ms.sort()
+    p95_idx = max(0, math.ceil(0.95 * len(latencies_ms)) - 1) if latencies_ms else 0
+    p95_ms = round(latencies_ms[p95_idx], 3) if latencies_ms else 0.0
+    total = len(eligible)
+    return {
+        "n": total,
+        f"hits_at_{recall_k}": hits,
+        f"recall_at_{recall_k}": round(hits / total, 4) if total else 0.0,
+        f"mrr_at_{mrr_k}": round(rr_sum / total, 4) if total else 0.0,
+        "p95_ms": p95_ms,
+    }
+
+
+def verify_int8_recall_parity(
+    cases: Sequence[dict[str, Any]],
+    baseline_retriever: Retriever,
+    quantized_retriever: Retriever,
+    *,
+    recall_k: int = 5,
+    mrr_k: int = 10,
+    max_recall_drop: float = DEFAULT_MAX_RECALL_DROP,
+    max_mrr_drop: float | None = None,
+) -> dict[str, Any]:
+    """Zero-LLM ($0) INT8 pre/post retrieval Recall@k & MRR@m parity verifier (#1562).
+
+    Fails closed if there are no eligible cases or if Recall@k drops strictly more
+    than ``max_recall_drop`` (default ``0.02``). Optionally enforces ``max_mrr_drop``.
+    """
+    if max_recall_drop < 0 or math.isnan(max_recall_drop):
+        raise ValueError(f"max_recall_drop must be >= 0, got {max_recall_drop!r}")
+    if max_mrr_drop is not None and (max_mrr_drop < 0 or math.isnan(max_mrr_drop)):
+        raise ValueError(f"max_mrr_drop must be >= 0, got {max_mrr_drop!r}")
+
+    baseline = evaluate_retrieval_metrics(cases, baseline_retriever, recall_k=recall_k, mrr_k=mrr_k)
+    quantized = evaluate_retrieval_metrics(cases, quantized_retriever, recall_k=recall_k, mrr_k=mrr_k)
+
+    r_key = f"recall_at_{recall_k}"
+    m_key = f"mrr_at_{mrr_k}"
+    recall_drop = round(baseline[r_key] - quantized[r_key], 4)
+    mrr_drop = round(baseline[m_key] - quantized[m_key], 4)
+
+    errors: list[str] = []
+    if baseline["n"] == 0:
+        errors.append("no eligible cases for INT8 recall parity check")
+    else:
+        if recall_drop > max_recall_drop:
+            errors.append(
+                f"{r_key} dropped by {recall_drop} "
+                f"(baseline={baseline[r_key]}, quantized={quantized[r_key]}, max_recall_drop={max_recall_drop})"
+            )
+        if max_mrr_drop is not None and mrr_drop > max_mrr_drop:
+            errors.append(
+                f"{m_key} dropped by {mrr_drop} "
+                f"(baseline={baseline[m_key]}, quantized={quantized[m_key]}, max_mrr_drop={max_mrr_drop})"
+            )
+
+    return {
+        "mode": "int8_recall_parity",
+        "passed": not errors,
+        "llm_cost_usd": 0.0,
+        "recall_k": recall_k,
+        "mrr_k": mrr_k,
+        "max_recall_drop": max_recall_drop,
+        "max_mrr_drop": max_mrr_drop,
+        "baseline": baseline,
+        "quantized": quantized,
+        "recall_drop": recall_drop,
+        "mrr_drop": mrr_drop,
+        "errors": errors,
+    }
+
+
+class _StaticResultsRetriever:
+    """Offline retriever backed by pre-recorded ranked hits keyed by case question."""
+
+    def __init__(self, results_by_question: dict[str, list[dict[str, Any]]]) -> None:
+        self._by_q = results_by_question
+
+    def search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
+        return list(self._by_q.get(normalize_text(query), []))[:top_k]
+
+
+def _load_static_results(path: Path, cases: Sequence[dict[str, Any]]) -> _StaticResultsRetriever:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"results file {path} must be a JSON object mapping case id or question -> hits list")
+    by_id = {str(c.get("id") or ""): str(c.get("question") or "") for c in cases}
+    mapped: dict[str, list[dict[str, Any]]] = {}
+    for key, hits in raw.items():
+        if not isinstance(hits, list):
+            raise ValueError(f"hits for {key!r} in {path} must be a list")
+        q_key = normalize_text(by_id.get(str(key), str(key)))
+        mapped[q_key] = [h for h in hits if isinstance(h, dict)]
+    return _StaticResultsRetriever(mapped)
 
 
 def evaluate_voice_subset(
@@ -438,6 +562,15 @@ def build_parser() -> argparse.ArgumentParser:
     nj.add_argument("--split", choices=SPLITS, default="calibration")
     nj.add_argument("--dry-run", action="store_true")
 
+    ip = sub.add_parser("int8-parity", help="Zero-LLM ($0) INT8 pre/post Recall@5 & MRR@10 parity check (#1562)")
+    ip.add_argument("--manifest", required=True, type=Path)
+    ip.add_argument("--baseline-results", required=True, type=Path)
+    ip.add_argument("--quantized-results", required=True, type=Path)
+    ip.add_argument("--recall-k", type=int, default=5)
+    ip.add_argument("--mrr-k", type=int, default=10)
+    ip.add_argument("--max-recall-drop", type=float, default=DEFAULT_MAX_RECALL_DROP)
+    ip.add_argument("--max-mrr-drop", type=float, default=None)
+
     return parser
 
 
@@ -484,6 +617,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         return 0
+
+    if args.cmd == "int8-parity":
+        errs = validate_golden_manifest(manifest)
+        if errs:
+            print(json.dumps({"mode": "int8_recall_parity", "passed": False, "errors": errs}, ensure_ascii=False, indent=2))
+            return 1
+        cases = manifest.get("cases") or []
+        base_ret = _load_static_results(args.baseline_results, cases)
+        quant_ret = _load_static_results(args.quantized_results, cases)
+        rep = verify_int8_recall_parity(
+            cases,
+            base_ret,
+            quant_ret,
+            recall_k=args.recall_k,
+            mrr_k=args.mrr_k,
+            max_recall_drop=args.max_recall_drop,
+            max_mrr_drop=args.max_mrr_drop,
+        )
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return 0 if rep["passed"] else 1
 
     return 2
 

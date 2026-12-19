@@ -43,7 +43,13 @@ class FakeQdrantClient:
     def create_payload_index(self, collection: str, field_name: str, field_schema: str) -> None:
         self.indexes.append((collection, field_name, field_schema))
 
-    def update_collection_int8(self, collection: str, quantile: float = 0.99, always_ram: bool = True) -> None:
+    def update_collection_int8(
+        self,
+        collection: str,
+        quantile: float = 0.99,
+        always_ram: bool = True,
+        vector_config: dict[str, Any] | None = None,
+    ) -> None:
         self.quantized.append((collection, {"type": "int8", "quantile": quantile, "always_ram": always_ram, "on_disk": True}))
 
 
@@ -91,3 +97,128 @@ def test_snapshot_before_prune_and_int8_indexing(tmp_path: Path, monkeypatch):
     assert res2["ok"] is False
     assert "iran_laws_v4" in res2["refused_drops"]
     assert fake2.deleted == []
+
+
+def test_build_on_disk_vectors_diff_unnamed_and_named():
+    mod = _load_mod()
+
+    # Unnamed single vector (Qdrant v1.20.2 requires {"": {"on_disk": True}})
+    unnamed_info = {
+        "result": {
+            "config": {
+                "params": {
+                    "vectors": {"size": 1024, "distance": "Cosine"},
+                }
+            }
+        }
+    }
+    assert mod.build_on_disk_vectors_diff(unnamed_info) == {"": {"on_disk": True}}
+
+    # Unwrapped collection info shape
+    unwrapped = {"config": {"params": {"vectors": {"size": 768, "distance": "Dot"}}}}
+    assert mod.build_on_disk_vectors_diff(unwrapped) == {"": {"on_disk": True}}
+
+    # Named multi-vector config
+    named_info = {
+        "result": {
+            "config": {
+                "params": {
+                    "vectors": {
+                        "dense": {"size": 1024, "distance": "Cosine"},
+                        "late": {"size": 128, "distance": "Cosine"},
+                    }
+                }
+            }
+        }
+    }
+    assert mod.build_on_disk_vectors_diff(named_info) == {
+        "dense": {"on_disk": True},
+        "late": {"on_disk": True},
+    }
+
+    # Explicit empty-string named vector map
+    explicit_empty = {
+        "result": {
+            "config": {
+                "params": {
+                    "vectors": {"": {"size": 1024, "distance": "Cosine"}},
+                }
+            }
+        }
+    }
+    assert mod.build_on_disk_vectors_diff(explicit_empty) == {"": {"on_disk": True}}
+
+
+def test_build_on_disk_vectors_diff_fails_closed_on_malformed_config():
+    mod = _load_mod()
+    import pytest
+
+    for bad in (
+        {},
+        {"result": {}},
+        {"result": {"config": {"params": {"vectors": {}}}}},
+        {"result": {"config": {"params": {"vectors": "not-a-dict"}}}},
+        {"result": {"config": {"params": {"vectors": {"size": 1024, "dense": {"size": 1024}}}}}},
+        {"result": {"config": {"params": {"vectors": {"dense": "bad"}}}}},
+    ):
+        with pytest.raises(ValueError):
+            mod.build_on_disk_vectors_diff(bad)
+
+
+def test_qdrant_client_update_collection_int8_sends_v120_payload():
+    mod = _load_mod()
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_req(method: str, path: str, payload: dict[str, Any] | None = None, raw_body: bool = False):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/collections/unnamed_col":
+            return {"result": {"config": {"params": {"vectors": {"size": 1024, "distance": "Cosine"}}}}}
+        if method == "GET" and path == "/collections/named_col":
+            return {"result": {"config": {"params": {"vectors": {"dense": {"size": 1024, "distance": "Cosine"}}}}}}
+        return {"result": True}
+
+    client = mod.QdrantClient(base_url="http://127.0.0.1:6333")
+    client._req = fake_req  # type: ignore[method-assign]
+
+    client.update_collection_int8("unnamed_col", quantile=0.99, always_ram=True)
+    assert calls[0] == ("GET", "/collections/unnamed_col", None)
+    assert calls[1] == (
+        "PATCH",
+        "/collections/unnamed_col",
+        {
+            "quantization_config": {"scalar": {"type": "int8", "quantile": 0.99, "always_ram": True}},
+            "vectors": {"": {"on_disk": True}},
+        },
+    )
+
+    calls.clear()
+    client.update_collection_int8("named_col", quantile=0.95, always_ram=False)
+    assert calls[0] == ("GET", "/collections/named_col", None)
+    assert calls[1] == (
+        "PATCH",
+        "/collections/named_col",
+        {
+            "quantization_config": {"scalar": {"type": "int8", "quantile": 0.95, "always_ram": False}},
+            "vectors": {"dense": {"on_disk": True}},
+        },
+    )
+
+
+def test_enable_int8_flag_and_parse_bool_flag(tmp_path: Path):
+    import pytest
+
+    mod = _load_mod()
+    fake = FakeQdrantClient(["iran_laws_v8h"])
+    res = mod.optimize_qdrant(client=fake, apply=True, snapshot_dir=tmp_path / "s", enable_int8=False)
+    assert res["ok"] is True
+    assert res["quantization_enabled"] is False
+    assert res["quantized"] == []
+    assert fake.quantized == []
+    assert len(fake.indexes) == len(mod.DEFAULT_PAYLOAD_INDEXES)
+
+    assert mod.parse_bool_flag(None, default=True) is True
+    assert mod.parse_bool_flag("0", default=True) is False
+    assert mod.parse_bool_flag("false", default=True) is False
+    assert mod.parse_bool_flag("TRUE", default=False) is True
+    with pytest.raises(ValueError):
+        mod.parse_bool_flag("maybe", default=True)

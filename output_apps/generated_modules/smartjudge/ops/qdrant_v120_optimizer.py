@@ -15,6 +15,8 @@ from typing import Any
 
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 DEFAULT_SNAPSHOT_DIR = Path("/srv/data/qdrant-snapshots")
+DEFAULT_ENABLE_INT8_ENV = "QDRANT_ENABLE_INT8"
+DEFAULT_MAX_RECALL_DROP = 0.02
 
 DEFAULT_SUPERSEDED_PATTERNS = (
     "_laws_v2",
@@ -99,7 +101,21 @@ class QdrantClient:
             {"field_name": field_name, "field_schema": field_schema},
         )
 
-    def update_collection_int8(self, collection: str, quantile: float = 0.99, always_ram: bool = True) -> None:
+    def get_collection_info(self, collection: str) -> dict[str, Any]:
+        res = self._req("GET", f"/collections/{collection}")
+        if not isinstance(res, dict):
+            raise RuntimeError(f"Invalid collection info response for '{collection}'")
+        return res
+
+    def update_collection_int8(
+        self,
+        collection: str,
+        quantile: float = 0.99,
+        always_ram: bool = True,
+        vector_config: dict[str, Any] | None = None,
+    ) -> None:
+        info = vector_config if vector_config is not None else self.get_collection_info(collection)
+        vectors_diff = build_on_disk_vectors_diff(info, on_disk=True)
         body = {
             "quantization_config": {
                 "scalar": {
@@ -108,11 +124,57 @@ class QdrantClient:
                     "always_ram": always_ram,
                 }
             },
-            "vectors": {
-                "on_disk": True,
-            },
+            "vectors": vectors_diff,
         }
         self._req("PATCH", f"/collections/{collection}", body)
+
+
+def parse_bool_flag(raw: str | None, *, default: bool = True) -> bool:
+    """Parse an env boolean flag strictly (fail closed on unrecognized values)."""
+    if raw is None or raw.strip() == "":
+        return default
+    norm = raw.strip().lower()
+    if norm in ("1", "true", "yes", "on"):
+        return True
+    if norm in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Invalid boolean flag value: {raw!r} (expected 1/0/true/false/yes/no/on/off)")
+
+
+def build_on_disk_vectors_diff(
+    collection_info: dict[str, Any],
+    on_disk: bool = True,
+) -> dict[str, dict[str, bool]]:
+    """Build a Qdrant v1.20.2 VectorParamsDiff map for unnamed or named vector configs.
+
+    Qdrant v1.20.2 ``PATCH /collections/{name}`` expects ``vectors`` to be a map of
+    vector name -> ``VectorParamsDiff``. For unnamed single-vector collections, the
+    key must be ``""`` (empty string). Fails closed on missing or malformed config.
+    """
+    if not isinstance(collection_info, dict):
+        raise ValueError("collection_info must be a JSON object")
+    root = collection_info.get("result") if isinstance(collection_info.get("result"), dict) else collection_info
+    config = root.get("config") if isinstance(root, dict) else None
+    params = config.get("params") if isinstance(config, dict) else None
+    vectors = params.get("vectors") if isinstance(params, dict) else None
+
+    if not isinstance(vectors, dict) or not vectors:
+        raise ValueError("Missing or empty config.params.vectors in collection info")
+
+    dict_values = {k: v for k, v in vectors.items() if isinstance(v, dict)}
+    scalar_keys = {k for k, v in vectors.items() if not isinstance(v, dict)}
+
+    # Unnamed single vector: params.vectors directly holds VectorParams (e.g. size, distance)
+    if ("size" in vectors or "distance" in vectors) and not dict_values:
+        return {"": {"on_disk": bool(on_disk)}}
+
+    # Named vectors map: every entry maps vector name -> VectorParams dict (may include "")
+    if dict_values and not scalar_keys:
+        if not all(isinstance(k, str) for k in dict_values):
+            raise ValueError("Vector names in config.params.vectors must be strings")
+        return {name: {"on_disk": bool(on_disk)} for name in dict_values}
+
+    raise ValueError(f"Unrecognized Qdrant config.params.vectors shape: keys={sorted(vectors.keys())}")
 
 
 def classify_collections(
@@ -143,6 +205,7 @@ def optimize_qdrant(
     active_collections: list[str] | None = None,
     prune_superseded: bool = False,
     quantile: float = 0.99,
+    enable_int8: bool = True,
 ) -> dict[str, Any]:
     active_list = active_collections if active_collections is not None else list(DEFAULT_ACTIVE_COLLECTIONS)
     discovered = client.list_collections()
@@ -155,6 +218,7 @@ def optimize_qdrant(
         "active_collections": matched_active,
         "superseded_collections": superseded,
         "payload_index_fields": [f for f, _ in DEFAULT_PAYLOAD_INDEXES],
+        "quantization_enabled": bool(enable_int8),
         "quantization": {"type": "int8", "quantile": quantile, "always_ram": True, "on_disk": True},
         "archived": [],
         "indexed": [],
@@ -197,13 +261,14 @@ def optimize_qdrant(
 
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    # Phase 2 & 3: Payload indexes + Scalar INT8 on active collections
+    # Phase 2 & 3: Payload indexes + optional Scalar INT8 on active collections
     for col in matched_active:
         for field_name, field_schema in DEFAULT_PAYLOAD_INDEXES:
             client.create_payload_index(col, field_name, field_schema)
             report["indexed"].append({"collection": col, "field": field_name, "schema": field_schema})
-        client.update_collection_int8(col, quantile=quantile, always_ram=True)
-        report["quantized"].append(col)
+        if enable_int8:
+            client.update_collection_int8(col, quantile=quantile, always_ram=True)
+            report["quantized"].append(col)
 
     return report
 
@@ -217,10 +282,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--snapshot-dir", type=Path, default=DEFAULT_SNAPSHOT_DIR)
     parser.add_argument("--active-collections", nargs="*", default=None)
     parser.add_argument("--quantile", type=float, default=0.99)
+    int8_grp = parser.add_mutually_exclusive_group()
+    int8_grp.add_argument(
+        "--enable-int8",
+        dest="enable_int8",
+        action="store_true",
+        default=None,
+        help=f"Enable scalar INT8 quantization and on_disk vector migration (env {DEFAULT_ENABLE_INT8_ENV})",
+    )
+    int8_grp.add_argument(
+        "--no-int8",
+        dest="enable_int8",
+        action="store_false",
+        help="Skip scalar INT8 quantization (apply payload indexes only)",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     apply_flag = bool(args.apply and not args.dry_run)
+    enable_int8 = (
+        args.enable_int8
+        if args.enable_int8 is not None
+        else parse_bool_flag(os.environ.get(DEFAULT_ENABLE_INT8_ENV), default=True)
+    )
     client = QdrantClient(base_url=args.qdrant_url)
     res = optimize_qdrant(
         client=client,
@@ -229,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         active_collections=args.active_collections,
         prune_superseded=args.prune_superseded,
         quantile=args.quantile,
+        enable_int8=enable_int8,
     )
     if args.json:
         print(json.dumps(res, indent=2))
