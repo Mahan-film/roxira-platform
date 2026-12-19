@@ -7,8 +7,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * 3. Create fin_dimension_rules table for required-dimension rules with FORCE RLS.
  * 4. Create fin_dimension_label_history table for effective-dated dimension renaming with FORCE RLS.
  */
-export class CreateDimensionsV21789900056000 implements MigrationInterface {
-  name = 'CreateDimensionsV21789900056000';
+export class CreateDimensionsV21789900170000 implements MigrationInterface {
+  name = 'CreateDimensionsV21789900170000';
 
   public async up(q: QueryRunner): Promise<void> {
     const tenantMatch = `"tenant_id" = nullif(current_setting('app.tenant_id', true), '')::uuid`;
