@@ -487,6 +487,7 @@ export class BankingService {
             ],
           },
           manager,
+          { isSystem: true },
         );
         entryId = entry.id;
         bankLineId = entry.lines.find((item) => item.accountId === ledger.id)?.id ?? null;
