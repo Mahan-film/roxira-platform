@@ -1,9 +1,24 @@
 #![forbid(unsafe_code)]
 
+pub mod maxsim;
+pub mod supply_chain;
+
+pub use maxsim::{
+    colbert_maxsim, colbert_maxsim_int8, dequantize_int8, dequantize_matrix, handle_maxsim_rerank,
+    l2_normalize, l2_normalize_matrix, maxsim_rerank, quantize_int8, quantize_matrix_int8,
+    Int8QuantizedVector, Int8TokenMatrix, MaxSimCandidate, MaxSimPrecision, MaxSimRankedItem,
+    MaxSimRerankRequest, MaxSimRerankResponse, MAX_CANDIDATES, MAX_HTTP_BODY_BYTES, MAX_TOKENS,
+};
+pub use supply_chain::{
+    compute_file_sha256, is_valid_commit_sha40, is_valid_sha256_hex, verify_model_dir,
+    ModelManifest, SupplyChainError, VerificationReport, ALLOWED_WEIGHT_EXTENSIONS,
+    DEFAULT_MANIFEST_FILENAME, FORBIDDEN_EXTENSIONS,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,11 +54,16 @@ impl BackendMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HealthStatus {
     pub status: String,
+    pub version: String,
     pub backend: String,
     pub requested_backend: String,
     pub onnx_fallback: bool,
     pub model_dir: String,
     pub onnx_model_present: bool,
+    pub supply_chain_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supply_chain_error: Option<String>,
+    pub maxsim_enabled: bool,
     pub arch: String,
     pub dense_dim: usize,
     pub quantization: String,
@@ -101,12 +121,6 @@ pub struct HybridEmbedResponse {
     pub items: Vec<HybridItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Int8QuantizedVector {
-    pub scale: f32,
-    pub q: Vec<i8>,
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct BenchSummary {
     pub backend: String,
@@ -128,8 +142,21 @@ pub enum EmbedError {
     InvalidBackend(String),
     #[error("invalid payload: {0}")]
     InvalidPayload(String),
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
+    #[error("supply chain verification failed: {0}")]
+    SupplyChain(#[from] SupplyChainError),
     #[error("io error: {0}")]
     Io(String),
+}
+
+pub struct BackendHealthDetails {
+    pub requested_backend: String,
+    pub onnx_fallback: bool,
+    pub model_dir: String,
+    pub onnx_model_present: bool,
+    pub supply_chain_verified: bool,
+    pub supply_chain_error: Option<String>,
 }
 
 pub trait EmbeddingBackend: Send + Sync {
@@ -139,98 +166,16 @@ pub trait EmbeddingBackend: Send + Sync {
         texts: &[String],
         normalize: bool,
     ) -> Result<Vec<HybridItem>, EmbedError>;
-    fn health_details(&self) -> (String, bool, String, bool) {
-        (
-            self.name().to_string(),
-            false,
-            DEFAULT_MODEL_DIR.to_string(),
-            false,
-        )
-    }
-}
-
-pub fn l2_normalize(vec: &mut [f32]) {
-    let norm_sq: f32 = vec.iter().map(|x| x * x).sum();
-    if norm_sq > 0.0 {
-        let inv = 1.0 / norm_sq.sqrt();
-        for x in vec.iter_mut() {
-            *x *= inv;
+    fn health_details(&self) -> BackendHealthDetails {
+        BackendHealthDetails {
+            requested_backend: self.name().to_string(),
+            onnx_fallback: false,
+            model_dir: DEFAULT_MODEL_DIR.to_string(),
+            onnx_model_present: false,
+            supply_chain_verified: false,
+            supply_chain_error: None,
         }
     }
-}
-
-pub fn quantize_int8(values: &[f32]) -> Int8QuantizedVector {
-    let max_abs = values.iter().fold(0.0_f32, |acc, &v| acc.max(v.abs()));
-    if max_abs == 0.0 || !max_abs.is_finite() {
-        return Int8QuantizedVector {
-            scale: 1.0,
-            q: vec![0_i8; values.len()],
-        };
-    }
-    let scale = max_abs / 127.0;
-    let q = values
-        .iter()
-        .map(|&v| (v / scale).round().clamp(-127.0, 127.0) as i8)
-        .collect();
-    Int8QuantizedVector { scale, q }
-}
-
-pub fn dequantize_int8(quantized: &Int8QuantizedVector) -> Vec<f32> {
-    quantized
-        .q
-        .iter()
-        .map(|&qi| (qi as f32) * quantized.scale)
-        .collect()
-}
-
-pub fn colbert_maxsim(query_vecs: &[Vec<f32>], doc_vecs: &[Vec<f32>]) -> Result<f32, EmbedError> {
-    if query_vecs.is_empty() || doc_vecs.is_empty() {
-        return Ok(0.0);
-    }
-    let dim = query_vecs[0].len();
-    for qv in query_vecs {
-        if qv.len() != dim {
-            return Err(EmbedError::DimensionMismatch {
-                expected: dim,
-                got: qv.len(),
-            });
-        }
-    }
-    for dv in doc_vecs {
-        if dv.len() != dim {
-            return Err(EmbedError::DimensionMismatch {
-                expected: dim,
-                got: dv.len(),
-            });
-        }
-    }
-    let mut total = 0.0_f32;
-    for qv in query_vecs {
-        let mut best = f32::NEG_INFINITY;
-        for dv in doc_vecs {
-            let dot: f32 = qv.iter().zip(dv.iter()).map(|(a, b)| a * b).sum();
-            if dot > best {
-                best = dot;
-            }
-        }
-        if best.is_finite() {
-            total += best;
-        }
-    }
-    Ok(total)
-}
-
-pub fn maxsim_rerank(
-    query_vecs: &[Vec<f32>],
-    candidates: &[Vec<Vec<f32>>],
-) -> Result<Vec<(usize, f32)>, EmbedError> {
-    let mut scored = Vec::with_capacity(candidates.len());
-    for (idx, doc_vecs) in candidates.iter().enumerate() {
-        let score = colbert_maxsim(query_vecs, doc_vecs)?;
-        scored.push((idx, score));
-    }
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Ok(scored)
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -327,27 +272,73 @@ impl EmbeddingBackend for DeterministicQuantizedBackend {
 pub struct OnnxInt8Backend {
     pub model_dir: PathBuf,
     pub onnx_model_present: bool,
+    pub supply_chain_verified: bool,
+    pub supply_chain_error: Option<String>,
     pub fallback_active: bool,
     inner: DeterministicQuantizedBackend,
 }
 
 impl OnnxInt8Backend {
+    /// Builds an `OnnxInt8Backend` using fail-closed supply-chain verification when
+    /// `model_dir` exists; falls back safely to deterministic mode when absent or unverified.
     pub fn new(model_dir: &Path) -> Self {
         let model_onnx = model_dir.join("model_int8.onnx");
         let alt_onnx = model_dir.join("model.onnx");
         let tokenizer_json = model_dir.join("tokenizer.json");
         let has_model = (model_onnx.is_file() || alt_onnx.is_file()) && tokenizer_json.is_file();
+        let manifest_path = model_dir.join(DEFAULT_MANIFEST_FILENAME);
+
+        let (supply_chain_verified, supply_chain_error) = if model_dir.exists() {
+            if manifest_path.exists() {
+                match verify_model_dir(model_dir, &manifest_path) {
+                    Ok(_) => (true, None),
+                    Err(e) => (false, Some(e.to_string())),
+                }
+            } else if has_model {
+                (
+                    false,
+                    Some("missing pinned manifest.json for model directory".to_string()),
+                )
+            } else {
+                (false, None)
+            }
+        } else {
+            (false, None)
+        };
+
         let has_dylib = std::env::var("ORT_DYLIB_PATH")
             .ok()
             .map(|p| Path::new(&p).is_file())
             .unwrap_or(false);
-        let ready = has_model && has_dylib;
+        let ready = has_model && has_dylib && supply_chain_verified;
         Self {
             model_dir: model_dir.to_path_buf(),
             onnx_model_present: has_model,
+            supply_chain_verified,
+            supply_chain_error,
             fallback_active: !ready,
             inner: DeterministicQuantizedBackend,
         }
+    }
+
+    /// Strict fail-closed constructor requiring a valid pinned manifest verification.
+    pub fn new_verified(model_dir: &Path, manifest_path: &Path) -> Result<Self, EmbedError> {
+        let _report = verify_model_dir(model_dir, manifest_path)?;
+        let model_onnx = model_dir.join("model_int8.onnx");
+        let alt_onnx = model_dir.join("model.onnx");
+        let has_model = model_onnx.is_file() || alt_onnx.is_file();
+        let has_dylib = std::env::var("ORT_DYLIB_PATH")
+            .ok()
+            .map(|p| Path::new(&p).is_file())
+            .unwrap_or(false);
+        Ok(Self {
+            model_dir: model_dir.to_path_buf(),
+            onnx_model_present: has_model,
+            supply_chain_verified: true,
+            supply_chain_error: None,
+            fallback_active: !(has_model && has_dylib),
+            inner: DeterministicQuantizedBackend,
+        })
     }
 }
 
@@ -368,13 +359,15 @@ impl EmbeddingBackend for OnnxInt8Backend {
         self.inner.embed_hybrid_batch(texts, normalize)
     }
 
-    fn health_details(&self) -> (String, bool, String, bool) {
-        (
-            "onnx".to_string(),
-            self.fallback_active,
-            self.model_dir.display().to_string(),
-            self.onnx_model_present,
-        )
+    fn health_details(&self) -> BackendHealthDetails {
+        BackendHealthDetails {
+            requested_backend: "onnx".to_string(),
+            onnx_fallback: self.fallback_active,
+            model_dir: self.model_dir.display().to_string(),
+            onnx_model_present: self.onnx_model_present,
+            supply_chain_verified: self.supply_chain_verified,
+            supply_chain_error: self.supply_chain_error.clone(),
+        }
     }
 }
 
@@ -386,15 +379,18 @@ pub fn build_backend(mode: BackendMode, model_dir: &Path) -> Arc<dyn EmbeddingBa
 }
 
 pub fn health_payload(backend: &dyn EmbeddingBackend) -> HealthStatus {
-    let (requested_backend, onnx_fallback, model_dir, onnx_model_present) =
-        backend.health_details();
+    let details = backend.health_details();
     HealthStatus {
         status: "ok".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         backend: backend.name().to_string(),
-        requested_backend,
-        onnx_fallback,
-        model_dir,
-        onnx_model_present,
+        requested_backend: details.requested_backend,
+        onnx_fallback: details.onnx_fallback,
+        model_dir: details.model_dir,
+        onnx_model_present: details.onnx_model_present,
+        supply_chain_verified: details.supply_chain_verified,
+        supply_chain_error: details.supply_chain_error,
+        maxsim_enabled: true,
         arch: std::env::consts::ARCH.to_string(),
         dense_dim: DENSE_DIM,
         quantization: "int8-contract".to_string(),
@@ -441,6 +437,18 @@ pub fn handle_embed_hybrid(
     })
 }
 
+fn json_error_body(message: &str) -> String {
+    serde_json::json!({ "error": message }).to_string()
+}
+
+fn error_to_http(err: EmbedError) -> (u16, String) {
+    let status = match err {
+        EmbedError::PayloadTooLarge(_) => 413,
+        _ => 400,
+    };
+    (status, json_error_body(&err.to_string()))
+}
+
 pub fn dispatch_http_request(
     backend: &dyn EmbeddingBackend,
     method: &str,
@@ -451,7 +459,7 @@ pub fn dispatch_http_request(
     match (method.to_ascii_uppercase().as_str(), clean_path) {
         ("GET", "/health") => match serde_json::to_string(&health_payload(backend)) {
             Ok(json) => (200, json),
-            Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
+            Err(e) => (500, json_error_body(&e.to_string())),
         },
         ("POST", "/embed") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_tei_embed(backend, &req) {
@@ -459,9 +467,9 @@ pub fn dispatch_http_request(
                     200,
                     serde_json::to_string(&res).unwrap_or_else(|_| "[]".to_string()),
                 ),
-                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => error_to_http(e),
             },
-            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+            Err(e) => (400, json_error_body(&format!("invalid json: {e}"))),
         },
         ("POST", "/v1/embeddings") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_openai_embeddings(backend, &req) {
@@ -469,9 +477,9 @@ pub fn dispatch_http_request(
                     200,
                     serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
                 ),
-                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => error_to_http(e),
             },
-            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+            Err(e) => (400, json_error_body(&format!("invalid json: {e}"))),
         },
         ("POST", "/v1/embed-hybrid") => match serde_json::from_str::<EmbedRequest>(body) {
             Ok(req) => match handle_embed_hybrid(backend, &req) {
@@ -479,11 +487,21 @@ pub fn dispatch_http_request(
                     200,
                     serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
                 ),
-                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+                Err(e) => error_to_http(e),
             },
-            Err(e) => (400, format!(r#"{{"error":"invalid json: {e}"}}"#)),
+            Err(e) => (400, json_error_body(&format!("invalid json: {e}"))),
         },
-        _ => (404, r#"{"error":"not found"}"#.to_string()),
+        ("POST", "/v1/rerank/maxsim") => match serde_json::from_str::<MaxSimRerankRequest>(body) {
+            Ok(req) => match handle_maxsim_rerank(&req) {
+                Ok(res) => (
+                    200,
+                    serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+                ),
+                Err(e) => error_to_http(e),
+            },
+            Err(e) => (400, json_error_body(&format!("invalid json: {e}"))),
+        },
+        _ => (404, json_error_body("not found")),
     }
 }
 
@@ -492,6 +510,7 @@ fn write_http_response(stream: &mut TcpStream, status: u16, json_body: &str) {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        413 => "Payload Too Large",
         _ => "Internal Server Error",
     };
     let resp = format!(
@@ -525,20 +544,42 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
                 if trimmed.is_empty() {
                     break;
                 }
-                if let Some(len) = trimmed
+                if let Some((_, v)) = trimmed
                     .split_once(':')
                     .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
                 {
-                    content_length = len;
+                    match v.trim().parse::<usize>() {
+                        Ok(len) => content_length = len,
+                        Err(_) => {
+                            drop(reader);
+                            write_http_response(
+                                &mut stream,
+                                400,
+                                &json_error_body("invalid content-length header"),
+                            );
+                            let _ = stream.shutdown(Shutdown::Both);
+                            return;
+                        }
+                    }
                 }
             }
         }
     }
-    let capped_len = content_length.min(4 * 1024 * 1024);
-    let mut body_buf = vec![0_u8; capped_len];
+    if content_length > MAX_HTTP_BODY_BYTES {
+        drop(reader);
+        write_http_response(
+            &mut stream,
+            413,
+            &json_error_body(&format!(
+                "request body {content_length} bytes exceeds limit {MAX_HTTP_BODY_BYTES}"
+            )),
+        );
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+    let mut body_buf = vec![0_u8; content_length];
     let mut body_str = String::new();
-    if capped_len > 0 && reader.read_exact(&mut body_buf).is_ok() {
+    if content_length > 0 && reader.read_exact(&mut body_buf).is_ok() {
         body_str = String::from_utf8_lossy(&body_buf).into_owned();
     }
     drop(reader);
@@ -547,13 +588,30 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+/// Ensures the sidecar only ever binds to a loopback interface (`127.0.0.1`, `::1`, or `localhost`).
+pub fn validate_loopback_bind(bind_addr: &str) -> Result<SocketAddr, EmbedError> {
+    let mut addrs = bind_addr.to_socket_addrs().map_err(|e| {
+        EmbedError::InvalidPayload(format!("invalid bind address '{bind_addr}': {e}"))
+    })?;
+    let addr = addrs.next().ok_or_else(|| {
+        EmbedError::InvalidPayload(format!("no socket address for '{bind_addr}'"))
+    })?;
+    if !addr.ip().is_loopback() {
+        return Err(EmbedError::InvalidPayload(format!(
+            "refusing non-loopback bind address '{addr}': sidecar is loopback-only"
+        )));
+    }
+    Ok(addr)
+}
+
 pub fn serve_loopback(
     bind_addr: &str,
     backend: Arc<dyn EmbeddingBackend>,
     max_requests: Option<usize>,
 ) -> Result<SocketAddr, EmbedError> {
-    let listener = TcpListener::bind(bind_addr)
-        .map_err(|e| EmbedError::Io(format!("failed binding {bind_addr}: {e}")))?;
+    let checked = validate_loopback_bind(bind_addr)?;
+    let listener = TcpListener::bind(checked)
+        .map_err(|e| EmbedError::Io(format!("failed binding {checked}: {e}")))?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
@@ -575,8 +633,9 @@ pub fn serve_loopback_with_bound_addr(
     backend: Arc<dyn EmbeddingBackend>,
     max_requests: usize,
 ) -> Result<(SocketAddr, std::thread::JoinHandle<Result<(), EmbedError>>), EmbedError> {
-    let listener = TcpListener::bind(bind_addr)
-        .map_err(|e| EmbedError::Io(format!("failed binding {bind_addr}: {e}")))?;
+    let checked = validate_loopback_bind(bind_addr)?;
+    let listener = TcpListener::bind(checked)
+        .map_err(|e| EmbedError::Io(format!("failed binding {checked}: {e}")))?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| EmbedError::Io(format!("failed reading local_addr: {e}")))?;
@@ -597,7 +656,7 @@ pub fn run_bench(
     let iters = iterations.max(1);
     let bsize = batch_size.max(1);
     let batch: Vec<String> = (0..bsize)
-        .map(|i| format!("ماده {} قانون مدنی ایران درباره تعهدات قراردادی", i + 1))
+        .map(|i| format!("ماده {} قانون مدنی درباره تعهدات قراردادی", i + 1))
         .collect();
     let start = Instant::now();
     let mut sample_maxsim = 0.0_f32;
@@ -628,6 +687,78 @@ pub fn run_bench(
 #[cfg(test)]
 mod golden_tests {
     use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const VALID_REV: &str = "0123456789abcdef0123456789abcdef01234567";
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let path = std::env::temp_dir().join(format!("roxira-embed-test-{pid}-{n}-{label}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn write_manifest(dir: &Path, revision: &str, files: BTreeMap<String, String>) -> PathBuf {
+        let manifest = ModelManifest {
+            model_id: "bge-m3-int8-test".to_string(),
+            revision: revision.to_string(),
+            trust_remote_code: Some(false),
+            files,
+        };
+        let manifest_path = dir.join(DEFAULT_MANIFEST_FILENAME);
+        fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        manifest_path
+    }
+
+    fn send_http(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+        send_http_with_declared_len(addr, method, path, body, body.len())
+    }
+
+    fn send_http_with_declared_len(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        body: &str,
+        declared_len: usize,
+    ) -> (u16, String) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let wire = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n{body}"
+        );
+        s.write_all(wire.as_bytes()).unwrap();
+        s.flush().unwrap();
+        let _ = s.shutdown(Shutdown::Write);
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        let status = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse::<u16>()
+            .unwrap_or(0);
+        let resp_body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, resp_body)
+    }
 
     #[test]
     fn golden_int8_quantize_roundtrip_and_bounds() {
@@ -679,51 +810,492 @@ mod golden_tests {
     }
 
     #[test]
-    fn loopback_http_serves_health_tei_openai_and_hybrid() {
-        let backend = build_backend(BackendMode::Onnx, Path::new("/tmp/nonexistent-onnx-dir"));
-        let (addr, handle) = serve_loopback_with_bound_addr("127.0.0.1:0", backend, 4).unwrap();
-        let send_req = |method: &str, path: &str, body: &str| -> (u16, String) {
-            let mut s = TcpStream::connect(addr).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            let wire = format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+    fn supply_chain_accepts_valid_onnx_and_safetensors_manifests() {
+        let dir = TempDir::new("valid-onnx-st");
+        let onnx_path = dir.path.join("model_int8.onnx");
+        let st_path = dir.path.join("adapter.safetensors");
+        let cfg_path = dir.path.join("config.json");
+        fs::write(&onnx_path, b"onnx-fake-bytes").unwrap();
+        fs::write(&st_path, b"safetensors-fake-bytes").unwrap();
+        fs::write(
+            &cfg_path,
+            r#"{"model_type":"xlm-roberta","trust_remote_code":false}"#,
+        )
+        .unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "model_int8.onnx".to_string(),
+            compute_file_sha256(&onnx_path).unwrap(),
+        );
+        files.insert(
+            "adapter.safetensors".to_string(),
+            compute_file_sha256(&st_path).unwrap(),
+        );
+        files.insert(
+            "config.json".to_string(),
+            compute_file_sha256(&cfg_path).unwrap(),
+        );
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+
+        let report = verify_model_dir(&dir.path, &manifest_path).unwrap();
+        assert_eq!(report.status, "verified");
+        assert_eq!(report.verified_files, 3);
+        assert_eq!(report.weight_files.len(), 2);
+
+        let backend = OnnxInt8Backend::new_verified(&dir.path, &manifest_path).unwrap();
+        assert!(backend.supply_chain_verified);
+        assert!(backend.supply_chain_error.is_none());
+    }
+
+    #[test]
+    fn supply_chain_rejects_unpinned_or_uppercase_revision() {
+        let dir = TempDir::new("bad-rev");
+        let onnx_path = dir.path.join("model.onnx");
+        fs::write(&onnx_path, b"ok").unwrap();
+        let digest = compute_file_sha256(&onnx_path).unwrap();
+
+        for bad_rev in [
+            "main",
+            "0123456789abcdef",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "0123456789abcdef0123456789abcdef0123456g",
+            "0123456789abcdef0123456789abcdef012345678",
+        ] {
+            let mut files = BTreeMap::new();
+            files.insert("model.onnx".to_string(), digest.clone());
+            let manifest_path = write_manifest(&dir.path, bad_rev, files);
+            let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+            assert!(
+                matches!(err, SupplyChainError::InvalidRevision(_)),
+                "expected InvalidRevision for {bad_rev}, got {err:?}"
             );
-            s.write_all(wire.as_bytes()).unwrap();
-            s.flush().unwrap();
-            let _ = s.shutdown(Shutdown::Write);
-            let mut raw = String::new();
-            s.read_to_string(&mut raw).unwrap();
-            let status = raw
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("0")
-                .parse::<u16>()
-                .unwrap_or(0);
-            let resp_body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
-            (status, resp_body)
+        }
+    }
+
+    #[test]
+    fn supply_chain_rejects_forbidden_pickle_and_script_extensions() {
+        for bad_name in [
+            "pytorch_model.bin",
+            "weights.pt",
+            "weights.pth",
+            "model.pkl",
+            "model.pickle",
+            "modeling_custom.py",
+        ] {
+            let dir = TempDir::new("forbidden-ext");
+            let onnx_path = dir.path.join("model.onnx");
+            let bad_path = dir.path.join(bad_name);
+            fs::write(&onnx_path, b"ok").unwrap();
+            fs::write(&bad_path, b"evil").unwrap();
+
+            let mut files = BTreeMap::new();
+            files.insert(
+                "model.onnx".to_string(),
+                compute_file_sha256(&onnx_path).unwrap(),
+            );
+            files.insert(
+                bad_name.to_string(),
+                compute_file_sha256(&bad_path).unwrap(),
+            );
+            let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+            let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+            assert!(
+                matches!(err, SupplyChainError::ForbiddenExtension { .. }),
+                "expected ForbiddenExtension for {bad_name}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn supply_chain_rejects_unlisted_bin_in_model_dir() {
+        let dir = TempDir::new("unlisted-bin");
+        let onnx_path = dir.path.join("model.onnx");
+        fs::write(&onnx_path, b"ok").unwrap();
+        fs::write(dir.path.join("sneaky.bin"), b"pickle").unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "model.onnx".to_string(),
+            compute_file_sha256(&onnx_path).unwrap(),
+        );
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::ForbiddenExtension { .. }));
+    }
+
+    #[test]
+    fn supply_chain_rejects_trust_remote_code_true_in_config_or_manifest() {
+        let dir = TempDir::new("trust-remote-code");
+        let onnx_path = dir.path.join("model.onnx");
+        let cfg_path = dir.path.join("config.json");
+        fs::write(&onnx_path, b"ok").unwrap();
+        fs::write(&cfg_path, r#"{"auto_map":{"trust_remote_code":true}}"#).unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "model.onnx".to_string(),
+            compute_file_sha256(&onnx_path).unwrap(),
+        );
+        files.insert(
+            "config.json".to_string(),
+            compute_file_sha256(&cfg_path).unwrap(),
+        );
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::TrustRemoteCodeForbidden(_)));
+
+        // Also reject string "true" in manifest JSON itself.
+        fs::write(&cfg_path, r#"{"trust_remote_code":false}"#).unwrap();
+        let mut files2 = BTreeMap::new();
+        files2.insert(
+            "model.onnx".to_string(),
+            compute_file_sha256(&onnx_path).unwrap(),
+        );
+        let manifest_obj = serde_json::json!({
+            "model_id": "bge-m3-int8-test",
+            "revision": VALID_REV,
+            "trust_remote_code": true,
+            "files": files2
+        });
+        fs::write(&manifest_path, manifest_obj.to_string()).unwrap();
+        let err2 = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(
+            err2,
+            SupplyChainError::TrustRemoteCodeForbidden(_)
+        ));
+    }
+
+    #[test]
+    fn supply_chain_rejects_sha256_tamper() {
+        let dir = TempDir::new("sha-tamper");
+        let onnx_path = dir.path.join("model.onnx");
+        fs::write(&onnx_path, b"original-bytes").unwrap();
+        let digest = compute_file_sha256(&onnx_path).unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert("model.onnx".to_string(), digest);
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+
+        // Tamper with the model bytes after manifest pinning.
+        fs::write(&onnx_path, b"tampered-bytes").unwrap();
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::DigestMismatch { .. }));
+    }
+
+    #[test]
+    fn supply_chain_rejects_path_traversal_and_absolute_paths() {
+        let dir = TempDir::new("traversal");
+        let onnx_path = dir.path.join("model.onnx");
+        fs::write(&onnx_path, b"ok").unwrap();
+        let digest = compute_file_sha256(&onnx_path).unwrap();
+
+        for bad_rel in [
+            "../model.onnx",
+            "/etc/passwd",
+            "sub/../../model.onnx",
+            "a\\b.onnx",
+        ] {
+            let mut files = BTreeMap::new();
+            files.insert(bad_rel.to_string(), digest.clone());
+            let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+            let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+            assert!(
+                matches!(err, SupplyChainError::UnsafePath(_, _)),
+                "expected UnsafePath for {bad_rel}, got {err:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supply_chain_rejects_symlink_inside_model_dir() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("symlink-model");
+        let outside = TempDir::new("symlink-outside");
+        let real_onnx = outside.path.join("model.onnx");
+        fs::write(&real_onnx, b"outside-onnx").unwrap();
+        let digest = compute_file_sha256(&real_onnx).unwrap();
+
+        symlink(&real_onnx, dir.path.join("model.onnx")).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("model.onnx".to_string(), digest);
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::SymlinkForbidden(_)));
+    }
+
+    #[test]
+    fn supply_chain_rejects_manifest_with_no_weights() {
+        let dir = TempDir::new("no-weights");
+        let cfg_path = dir.path.join("config.json");
+        fs::write(&cfg_path, r#"{"trust_remote_code":false}"#).unwrap();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "config.json".to_string(),
+            compute_file_sha256(&cfg_path).unwrap(),
+        );
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::InvalidManifest(_)));
+    }
+
+    #[test]
+    fn onnx_backend_fails_closed_when_manifest_missing_for_present_model() {
+        let dir = TempDir::new("missing-manifest");
+        fs::write(dir.path.join("model_int8.onnx"), b"fake").unwrap();
+        fs::write(dir.path.join("tokenizer.json"), b"{}").unwrap();
+        let backend = OnnxInt8Backend::new(&dir.path);
+        assert!(backend.onnx_model_present);
+        assert!(!backend.supply_chain_verified);
+        assert!(backend.fallback_active);
+        assert!(backend.supply_chain_error.is_some());
+    }
+
+    #[test]
+    fn maxsim_f32_and_i8_preserve_ranking_parity_and_save_ram() {
+        let query_tokens = vec![
+            vec![0.9_f32, 0.1, 0.0, 0.0, 0.2, 0.0, 0.0, 0.1],
+            vec![0.0_f32, 0.1, 0.85, 0.2, 0.0, 0.3, 0.0, 0.0],
+        ];
+        let candidates = vec![
+            MaxSimCandidate {
+                id: "low".to_string(),
+                tokens: vec![vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]],
+            },
+            MaxSimCandidate {
+                id: "best".to_string(),
+                tokens: vec![
+                    vec![0.88, 0.12, 0.02, 0.0, 0.18, 0.0, 0.0, 0.08],
+                    vec![0.02, 0.08, 0.86, 0.18, 0.0, 0.28, 0.0, 0.0],
+                ],
+            },
+            MaxSimCandidate {
+                id: "mid".to_string(),
+                tokens: vec![
+                    vec![0.7, 0.2, 0.2, 0.0, 0.1, 0.1, 0.0, 0.0],
+                    vec![0.1, 0.3, 0.2, 0.5, 0.0, 0.1, 0.4, 0.0],
+                ],
+            },
+        ];
+
+        let resp_f32 = handle_maxsim_rerank(&MaxSimRerankRequest {
+            query_tokens: query_tokens.clone(),
+            candidates: candidates.clone(),
+            top_k: None,
+            precision: MaxSimPrecision::F32,
+            normalize: true,
+        })
+        .unwrap();
+        let resp_i8 = handle_maxsim_rerank(&MaxSimRerankRequest {
+            query_tokens,
+            candidates,
+            top_k: None,
+            precision: MaxSimPrecision::I8,
+            normalize: true,
+        })
+        .unwrap();
+
+        let ids_f32: Vec<&str> = resp_f32.results.iter().map(|r| r.id.as_str()).collect();
+        let ids_i8: Vec<&str> = resp_i8.results.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids_f32, vec!["best", "mid", "low"]);
+        assert_eq!(ids_i8, ids_f32);
+        assert!(resp_i8.ram_bytes_active < resp_f32.ram_bytes_active);
+        for (a, b) in resp_f32.results.iter().zip(resp_i8.results.iter()) {
+            assert!(
+                (a.score - b.score).abs() < 0.05,
+                "f32={} i8={}",
+                a.score,
+                b.score
+            );
+        }
+    }
+
+    #[test]
+    fn maxsim_int8_matrix_reports_near_4x_ram_savings_on_128d() {
+        let tokens: Vec<Vec<f32>> = (0..16)
+            .map(|t| (0..128).map(|d| ((t * 13 + d) as f32) * 0.001).collect())
+            .collect();
+        let mat = quantize_matrix_int8(&tokens).unwrap();
+        assert_eq!(mat.f32_bytes(), mat.i8_bytes() * 4);
+        let ratio = (mat.f32_bytes() as f32) / (mat.total_bytes() as f32);
+        assert!(ratio > 3.7, "expected ~4x RAM savings, got {ratio:.2}x");
+    }
+
+    #[test]
+    fn maxsim_top_k_and_tie_breaking_are_deterministic() {
+        let req = MaxSimRerankRequest {
+            query_tokens: vec![vec![1.0, 0.0]],
+            candidates: vec![
+                MaxSimCandidate {
+                    id: "first".to_string(),
+                    tokens: vec![vec![1.0, 0.0]],
+                },
+                MaxSimCandidate {
+                    id: "second".to_string(),
+                    tokens: vec![vec![1.0, 0.0]],
+                },
+                MaxSimCandidate {
+                    id: "third".to_string(),
+                    tokens: vec![vec![0.0, 1.0]],
+                },
+            ],
+            top_k: Some(2),
+            precision: MaxSimPrecision::F32,
+            normalize: true,
         };
-        let (st1, b1) = send_req("GET", "/health", "");
+        let res = handle_maxsim_rerank(&req).unwrap();
+        assert_eq!(res.results.len(), 2);
+        assert_eq!(res.results[0].index, 0);
+        assert_eq!(res.results[1].index, 1);
+    }
+
+    #[test]
+    fn maxsim_rejects_empty_and_oversized_batches_with_400_and_413() {
+        let backend = DeterministicQuantizedBackend;
+
+        let (st_empty, _) = dispatch_http_request(
+            &backend,
+            "POST",
+            "/v1/rerank/maxsim",
+            r#"{"query_tokens":[],"candidates":[{"id":"a","tokens":[[1.0,0.0]]}]}"#,
+        );
+        assert_eq!(st_empty, 400);
+
+        let (st_topk0, _) = dispatch_http_request(
+            &backend,
+            "POST",
+            "/v1/rerank/maxsim",
+            r#"{"query_tokens":[[1.0,0.0]],"candidates":[{"id":"a","tokens":[[1.0,0.0]]}],"top_k":0}"#,
+        );
+        assert_eq!(st_topk0, 400);
+
+        let too_many_candidates: Vec<MaxSimCandidate> = (0..=MAX_CANDIDATES)
+            .map(|i| MaxSimCandidate {
+                id: format!("c{i}"),
+                tokens: vec![vec![1.0, 0.0]],
+            })
+            .collect();
+        let body_cand = serde_json::to_string(&MaxSimRerankRequest {
+            query_tokens: vec![vec![1.0, 0.0]],
+            candidates: too_many_candidates,
+            top_k: None,
+            precision: MaxSimPrecision::I8,
+            normalize: true,
+        })
+        .unwrap();
+        let (st_cand, _) = dispatch_http_request(&backend, "POST", "/v1/rerank/maxsim", &body_cand);
+        assert_eq!(st_cand, 413);
+
+        let too_many_tokens: Vec<Vec<f32>> = (0..=MAX_TOKENS).map(|_| vec![1.0, 0.0]).collect();
+        let body_tok = serde_json::to_string(&MaxSimRerankRequest {
+            query_tokens: too_many_tokens,
+            candidates: vec![MaxSimCandidate {
+                id: "c0".to_string(),
+                tokens: vec![vec![1.0, 0.0]],
+            }],
+            top_k: None,
+            precision: MaxSimPrecision::I8,
+            normalize: true,
+        })
+        .unwrap();
+        let (st_tok, _) = dispatch_http_request(&backend, "POST", "/v1/rerank/maxsim", &body_tok);
+        assert_eq!(st_tok, 413);
+    }
+
+    #[test]
+    fn maxsim_rejects_dimension_mismatch_and_non_finite_values() {
+        let dim_err = handle_maxsim_rerank(&MaxSimRerankRequest {
+            query_tokens: vec![vec![1.0, 0.0]],
+            candidates: vec![MaxSimCandidate {
+                id: "bad-dim".to_string(),
+                tokens: vec![vec![1.0, 0.0, 0.0]],
+            }],
+            top_k: None,
+            precision: MaxSimPrecision::I8,
+            normalize: true,
+        })
+        .unwrap_err();
+        assert!(matches!(dim_err, EmbedError::DimensionMismatch { .. }));
+
+        let nan_err = handle_maxsim_rerank(&MaxSimRerankRequest {
+            query_tokens: vec![vec![f32::NAN, 0.0]],
+            candidates: vec![MaxSimCandidate {
+                id: "c0".to_string(),
+                tokens: vec![vec![1.0, 0.0]],
+            }],
+            top_k: None,
+            precision: MaxSimPrecision::F32,
+            normalize: false,
+        })
+        .unwrap_err();
+        assert!(matches!(nan_err, EmbedError::InvalidPayload(_)));
+    }
+
+    #[test]
+    fn loopback_guard_refuses_non_loopback_bind_addresses() {
+        assert!(validate_loopback_bind("127.0.0.1:0").is_ok());
+        assert!(validate_loopback_bind("[::1]:0").is_ok());
+        assert!(validate_loopback_bind("0.0.0.0:8089").is_err());
+        assert!(validate_loopback_bind("[::]:8089").is_err());
+    }
+
+    #[test]
+    fn loopback_http_serves_health_tei_openai_hybrid_and_maxsim_plus_413() {
+        let backend = build_backend(BackendMode::Onnx, Path::new("/tmp/nonexistent-onnx-dir"));
+        let (addr, handle) = serve_loopback_with_bound_addr("127.0.0.1:0", backend, 6).unwrap();
+
+        let (st1, b1) = send_http(addr, "GET", "/health", "");
         assert_eq!(st1, 200);
         assert!(b1.contains("onnx-int8-fallback-deterministic"));
+        assert!(b1.contains(r#""maxsim_enabled":true"#));
+        assert!(b1.contains(r#""version":"0.3.0""#));
+
         let payload =
             r#"{"inputs":["test clause"],"model":"bge-m3-int8-contract","normalize":true}"#;
-        let (st2, b2) = send_req("POST", "/embed", payload);
+        let (st2, b2) = send_http(addr, "POST", "/embed", payload);
         assert_eq!(st2, 200);
         assert!(b2.starts_with('['));
-        let (st3, b3) = send_req("POST", "/v1/embeddings", payload);
+
+        let (st3, b3) = send_http(addr, "POST", "/v1/embeddings", payload);
         assert_eq!(st3, 200);
         assert!(b3.contains(r#""object":"list""#));
-        let (st4, b4) = send_req("POST", "/v1/embed-hybrid", payload);
+
+        let (st4, b4) = send_http(addr, "POST", "/v1/embed-hybrid", payload);
         assert_eq!(st4, 200);
         assert!(
             b4.contains("dense_1024")
                 && b4.contains("sparse_lexical")
                 && b4.contains("colbert_multivec")
         );
+
+        let maxsim_payload = r#"{
+            "query_tokens": [[1.0, 0.0], [0.0, 1.0]],
+            "candidates": [
+                {"id": "d0", "tokens": [[0.2, 0.8]]},
+                {"id": "d1", "tokens": [[0.9, 0.1], [0.1, 0.9]]}
+            ],
+            "top_k": 2,
+            "precision": "i8",
+            "normalize": true
+        }"#;
+        let (st5, b5) = send_http(addr, "POST", "/v1/rerank/maxsim", maxsim_payload);
+        assert_eq!(st5, 200);
+        let parsed: MaxSimRerankResponse = serde_json::from_str(&b5).unwrap();
+        assert_eq!(parsed.precision, "i8");
+        assert_eq!(parsed.results[0].id, "d1");
+
+        let (st6, _) = send_http_with_declared_len(
+            addr,
+            "POST",
+            "/v1/rerank/maxsim",
+            "",
+            MAX_HTTP_BODY_BYTES + 1,
+        );
+        assert_eq!(st6, 413);
+
         handle.join().unwrap().unwrap();
     }
 }
