@@ -19,7 +19,7 @@ export interface JsonRpcRequest {
 export interface JsonRpcErrorObject {
   code: number;
   message: string;
-  data?: McpValidationProblem | Record<string, unknown>;
+  data: McpValidationProblem | Record<string, unknown>;
 }
 
 export interface JsonRpcSuccessResponse<T = unknown> {
@@ -212,7 +212,7 @@ export class InMemoryMcpIdempotencyStore implements McpIdempotencyStore {
   private readonly records = new Map<string, McpIdempotencyEntry>();
 
   private key(tenantId: string, tool: string, idempotencyKey: string): string {
-    return `${tenantId}:${tool}:${idempotencyKey}`;
+    return JSON.stringify([tenantId, tool, idempotencyKey]);
   }
 
   async get(
@@ -229,7 +229,28 @@ export class InMemoryMcpIdempotencyStore implements McpIdempotencyStore {
     idempotencyKey: string,
     entry: McpIdempotencyEntry,
   ): Promise<void> {
-    this.records.set(this.key(tenantId, tool, idempotencyKey), entry);
+    const recordKey = this.key(tenantId, tool, idempotencyKey);
+    const existing = this.records.get(recordKey);
+    if (existing) {
+      if (existing.fingerprint !== entry.fingerprint) {
+        throw new McpProblemException(
+          {
+            type: 'https://roxira.dev/problems/idempotency-conflict',
+            title: 'Idempotency key reused with a different payload',
+            status: 409,
+            detail: `Idempotency key "${idempotencyKey}" was already stored with a different ${tool} payload.`,
+            code: 'IDEMPOTENCY_CONFLICT',
+            field: 'idempotencyKey',
+            retryable: false,
+            suggestedFix:
+              'Generate a fresh idempotencyKey for the modified payload, or resend the identical payload.',
+          },
+          JSON_RPC_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+        );
+      }
+      return;
+    }
+    this.records.set(recordKey, entry);
   }
 }
 

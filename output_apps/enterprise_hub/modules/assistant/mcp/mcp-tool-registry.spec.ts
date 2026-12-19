@@ -5,12 +5,14 @@ import { DE_PACK_EXTENSION_2027 } from '../../country_packs/country-pack-2027-ex
 import { AgentStepBudgetTracker } from '../../durable_workflows/step-budget.policy';
 import {
   AiExecutionContext,
+  InMemoryMcpIdempotencyStore,
   JSON_RPC_ERROR_CODES,
   McpErpReadPort,
   McpSignedProposalEnvelope,
 } from './mcp-protocol.types';
 import { McpToolRegistryService } from './mcp-tool-registry.service';
 
+// Placeholder UUID used strictly for isolated unit tests.
 const TENANT_UUID = '11111111-2222-4333-8444-555555555555';
 const SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -116,6 +118,7 @@ function makeReadPort(): McpErpReadPort {
           sku: 'SKU-100',
           name: 'Server Rack',
           warehouseId: 1,
+          // Quantities are base-10 decimal strings (never JS floats).
           quantity: '3.00',
           minQuantity: '5.00',
           lowStock: true,
@@ -256,6 +259,8 @@ describe('McpToolRegistryService (Zero-Trust ERP MCP Fabric)', () => {
       { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'inventory_get_stock_summary', arguments: { lowStockOnly: true } } },
       ctx,
     );
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(runSpy).toHaveBeenNthCalledWith(2, TENANT_UUID, expect.any(Function));
     expect('result' in stockRes).toBe(true);
     if ('result' in stockRes) {
       const sc = (stockRes.result as { structuredContent: { items: Array<{ fifoValuation: { minorUnits: string } }> } }).structuredContent;
@@ -274,16 +279,42 @@ describe('McpToolRegistryService (Zero-Trust ERP MCP Fabric)', () => {
     }
   });
 
-  it('fails closed when TenantScope is unavailable for DB-backed read tools', async () => {
-    const service = new McpToolRegistryService(undefined, makeReadPort(), { proposalSigningSecret: SECRET });
-    const res = await service.handleJsonRpc(
+  it('fails closed when TenantScope is unavailable for read and write tools', async () => {
+    const service = new McpToolRegistryService(undefined as unknown as TenantScope, makeReadPort(), {
+      proposalSigningSecret: SECRET,
+    });
+    const readRes = await service.handleJsonRpc(
       { jsonrpc: '2.0', id: 25, method: 'tools/call', params: { name: 'accounting_get_trial_balance', arguments: {} } },
       makeContext(),
     );
-    expect('error' in res).toBe(true);
-    if ('error' in res) {
-      expect(res.error.code).toBe(JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN);
-      expect(res.error.data).toMatchObject({ status: 403, code: 'TENANT_SCOPE_UNAVAILABLE' });
+    expect('error' in readRes).toBe(true);
+    if ('error' in readRes) {
+      expect(readRes.error.code).toBe(JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN);
+      expect(readRes.error.data).toMatchObject({ status: 403, code: 'TENANT_SCOPE_UNAVAILABLE' });
+    }
+
+    const writeRes = await service.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 26,
+        method: 'tools/call',
+        params: {
+          name: 'propose_journal_entry',
+          arguments: {
+            description: 'Should fail without TenantScope',
+            lines: [
+              { accountCode: '1110', debitMinor: '100' },
+              { accountCode: '3110', creditMinor: '100' },
+            ],
+          },
+        },
+      },
+      makeContext({ idempotencyKey: 'idem-no-scope' }),
+    );
+    expect('error' in writeRes).toBe(true);
+    if ('error' in writeRes) {
+      expect(writeRes.error.code).toBe(JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN);
+      expect(writeRes.error.data).toMatchObject({ status: 403, code: 'TENANT_SCOPE_UNAVAILABLE' });
     }
   });
 
@@ -433,6 +464,7 @@ describe('McpToolRegistryService (Zero-Trust ERP MCP Fabric)', () => {
           arguments: {
             buyerName: 'Different Buyer GmbH',
             currencyCode: 'EUR',
+            issueDate: '2026-12-17',
             lines: [{ description: 'Enterprise License', quantity: '1', unitPriceMinor: '10000' }],
           },
         },
@@ -519,6 +551,7 @@ describe('McpToolRegistryService (Zero-Trust ERP MCP Fabric)', () => {
           arguments: {
             buyerName: 'Test Buyer',
             currencyCode: 'EUR',
+            issueDate: '2026-12-17',
             lines: [{ description: 'Item', quantity: '1', unitPriceMinor: 19.99 }],
           },
         },
@@ -562,6 +595,191 @@ describe('McpToolRegistryService (Zero-Trust ERP MCP Fabric)', () => {
         field: 'lines',
         retryable: true,
       });
+    }
+  });
+
+  it('rejects missing signing secret, numeric quantities, missing issueDate, and non-object arguments', async () => {
+    const prevEnvSecret = process.env.COPILOT_PROPOSAL_SECRET;
+    delete process.env.COPILOT_PROPOSAL_SECRET;
+    try {
+      const { scope } = makeFakeTenantScope();
+      const unconfigured = new McpToolRegistryService(scope, makeReadPort(), { proposalSigningSecret: '   ' });
+      const ctx = makeContext({ idempotencyKey: 'idem-no-secret' });
+
+      const noSecretRes = await unconfigured.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 70,
+          method: 'tools/call',
+          params: {
+            name: 'propose_journal_entry',
+            arguments: {
+              description: 'Unconfigured signing key',
+              lines: [
+                { accountCode: '1110', debitMinor: '100' },
+                { accountCode: '3110', creditMinor: '100' },
+              ],
+            },
+          },
+        },
+        ctx,
+      );
+      expect('error' in noSecretRes).toBe(true);
+      if ('error' in noSecretRes) {
+        expect(noSecretRes.error.code).toBe(JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN);
+        expect(noSecretRes.error.data).toMatchObject({ status: 403, code: 'MISSING_SIGNING_SECRET' });
+      }
+
+      const configured = new McpToolRegistryService(scope, makeReadPort(), { proposalSigningSecret: SECRET });
+
+      // Default initialize protocolVersion matches documented 2025-06-18
+      const initDefault = await configured.handleJsonRpc(
+        { jsonrpc: '2.0', id: 71, method: 'initialize', params: {} },
+        ctx,
+      );
+      expect('result' in initDefault).toBe(true);
+      if ('result' in initDefault) {
+        expect((initDefault.result as { protocolVersion: string }).protocolVersion).toBe('2025-06-18');
+      }
+
+      // Non-object params.arguments rejected before dispatch
+      const badArgsRes = await configured.handleJsonRpc(
+        { jsonrpc: '2.0', id: 72, method: 'tools/call', params: { name: 'accounting_get_trial_balance', arguments: [] } },
+        ctx,
+      );
+      expect('error' in badArgsRes).toBe(true);
+      if ('error' in badArgsRes) {
+        expect(badArgsRes.error.data).toMatchObject({ status: 400, code: 'INVALID_TOOL_ARGUMENTS' });
+      }
+
+      // JSON number quantity rejected (zero float coercion)
+      const numQtyRes = await configured.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 73,
+          method: 'tools/call',
+          params: {
+            name: 'propose_sales_invoice',
+            arguments: {
+              buyerName: 'Test Buyer',
+              currencyCode: 'EUR',
+              issueDate: '2026-12-17',
+              lines: [{ description: 'Item', quantity: 2.5, unitPriceMinor: '10000' }],
+            },
+          },
+        },
+        makeContext({ idempotencyKey: 'idem-num-qty' }),
+      );
+      expect('error' in numQtyRes).toBe(true);
+      if ('error' in numQtyRes) {
+        expect(numQtyRes.error.data).toMatchObject({ status: 400, code: 'INVALID_QUANTITY', field: 'lines[0].quantity' });
+      }
+
+      // Missing issueDate rejected on propose_sales_invoice
+      const missingDateRes = await configured.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 74,
+          method: 'tools/call',
+          params: {
+            name: 'propose_sales_invoice',
+            arguments: {
+              buyerName: 'Test Buyer',
+              currencyCode: 'EUR',
+              lines: [{ description: 'Item', quantity: '1', unitPriceMinor: '10000' }],
+            },
+          },
+        },
+        makeContext({ idempotencyKey: 'idem-no-date' }),
+      );
+      expect('error' in missingDateRes).toBe(true);
+      if ('error' in missingDateRes) {
+        expect(missingDateRes.error.data).toMatchObject({
+          status: 400,
+          code: 'MISSING_REQUIRED_FIELD',
+          field: 'issueDate',
+        });
+      }
+
+      // Exact half-up BigInt rounding: 1001 * 1.05 = 1051.05 -> 1051; 10 * 1.05 = 10.50 -> 11
+      const roundRes = await configured.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 75,
+          method: 'tools/call',
+          params: {
+            name: 'propose_sales_invoice',
+            arguments: {
+              buyerName: 'Rounding GmbH',
+              currencyCode: 'EUR',
+              issueDate: '2026-12-17',
+              lines: [
+                { description: 'Line A', quantity: '1.05', unitPriceMinor: '1001' },
+                { description: 'Line B', quantity: '1.05', unitPriceMinor: '10' },
+              ],
+            },
+          },
+        },
+        makeContext({ idempotencyKey: 'idem-round-half-up' }),
+      );
+      expect('result' in roundRes).toBe(true);
+      if ('result' in roundRes) {
+        const env = (roundRes.result as { structuredContent: McpSignedProposalEnvelope<Record<string, unknown>> })
+          .structuredContent;
+        expect(env.domainPayload.netTotalMinor).toBe('1062');
+      }
+    } finally {
+      if (prevEnvSecret === undefined) {
+        delete process.env.COPILOT_PROPOSAL_SECRET;
+      } else {
+        process.env.COPILOT_PROPOSAL_SECRET = prevEnvSecret;
+      }
+    }
+  });
+
+  it('InMemoryMcpIdempotencyStore enforces 409 conflict without overwriting and avoids colon key collisions', async () => {
+    const store = new InMemoryMcpIdempotencyStore();
+    const entryA = {
+      fingerprint: 'fp-aaa',
+      envelope: { idempotencyKey: 'k1' } as unknown as McpSignedProposalEnvelope<unknown>,
+    };
+    const entryB = {
+      fingerprint: 'fp-bbb',
+      envelope: { idempotencyKey: 'k1' } as unknown as McpSignedProposalEnvelope<unknown>,
+    };
+
+    await store.put('t1', 'a:b', 'c', entryA);
+    // Different tuple containing colons must NOT collide with ('t1', 'a:b', 'c')
+    await store.put('t1', 'a', 'b:c', entryB);
+    expect((await store.get('t1', 'a:b', 'c'))?.fingerprint).toBe('fp-aaa');
+    expect((await store.get('t1', 'a', 'b:c'))?.fingerprint).toBe('fp-bbb');
+
+    // Same key + same fingerprint is idempotent
+    await expect(store.put('t1', 'a:b', 'c', entryA)).resolves.toBeUndefined();
+
+    // Same key + different fingerprint throws 409 McpProblemException and preserves original entry
+    await expect(store.put('t1', 'a:b', 'c', entryB)).rejects.toMatchObject({
+      jsonRpcCode: JSON_RPC_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+      problem: { status: 409, code: 'IDEMPOTENCY_CONFLICT' },
+    });
+    expect((await store.get('t1', 'a:b', 'c'))?.fingerprint).toBe('fp-aaa');
+  });
+
+  it('returns a defined error.data object on internal errors', async () => {
+    const { scope } = makeFakeTenantScope();
+    const port = makeReadPort();
+    (port.getTrialBalance as jest.Mock).mockRejectedValueOnce(new Error('DB connection lost'));
+    const service = new McpToolRegistryService(scope, port, { proposalSigningSecret: SECRET });
+
+    const res = await service.handleJsonRpc(
+      { jsonrpc: '2.0', id: 80, method: 'tools/call', params: { name: 'accounting_get_trial_balance', arguments: {} } },
+      makeContext(),
+    );
+    expect('error' in res).toBe(true);
+    if ('error' in res) {
+      expect(res.error.code).toBe(JSON_RPC_ERROR_CODES.INTERNAL_ERROR);
+      expect(res.error.data).toBeDefined();
+      expect(res.error.data).toMatchObject({ status: 500, code: 'MCP_INTERNAL_ERROR' });
     }
   });
 });

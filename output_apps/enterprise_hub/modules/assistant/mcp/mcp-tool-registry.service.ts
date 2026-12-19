@@ -4,6 +4,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { AccessContext, AccessRequest } from '../../access/access-context';
 import { AccessAction, AccessModule, permissionOf } from '../../access/catalogue';
 import { TenantScope } from '../../access/services/tenant-scope';
+import { roundMinorHalfUp } from '../../accounting/money';
 import {
   AiDataPolicy,
   AiDataPolicyError,
@@ -321,7 +322,7 @@ export const MCP_ERP_TOOLS: readonly McpToolDefinition[] = [
           },
         },
       },
-      required: ['buyerName', 'currencyCode', 'lines'],
+      required: ['buyerName', 'currencyCode', 'issueDate', 'lines'],
       additionalProperties: false,
     },
   },
@@ -467,7 +468,21 @@ function parseExactMinorInput(raw: unknown, field: string, allowZero = true): bi
 }
 
 function parsePositiveQuantityHundredths(raw: unknown, field: string): { text: string; hundredths: bigint } {
-  const text = typeof raw === 'number' && Number.isFinite(raw) ? raw.toString() : typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw !== 'string') {
+    throw new McpProblemException(
+      makeProblem(
+        400,
+        'INVALID_QUANTITY',
+        'Invalid line quantity',
+        `Field "${field}" must be a positive base-10 decimal string with at most 2 decimal places (JSON numbers are rejected).`,
+        `Provide "${field}" as a positive string such as "1" or "2.50".`,
+        field,
+        true,
+      ),
+      JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+    );
+  }
+  const text = raw.trim();
   if (!text || !POSITIVE_QTY_RE.test(text)) {
     throw new McpProblemException(
       makeProblem(
@@ -635,13 +650,13 @@ function rejectUnknownKeys(obj: Record<string, unknown>, allowed: readonly strin
 }
 
 function signCanonicalPayload(payload: unknown, secret: string): string {
-  if (!secret) {
+  if (!secret || secret.trim().length === 0) {
     throw new McpProblemException(
       makeProblem(
         403,
         'MISSING_SIGNING_SECRET',
         'Proposal signing key unavailable',
-        'No HMAC proposal signing key is configured.',
+        'Signing secret not configured; set proposalSigningSecret or COPILOT_PROPOSAL_SECRET.',
         'Configure proposalSigningSecret or COPILOT_PROPOSAL_SECRET before calling proposal tools.',
         undefined,
         false,
@@ -663,7 +678,7 @@ export class McpToolRegistryService {
   private readonly explicitSecret?: string;
 
   constructor(
-    @Optional() private readonly tenantScope?: TenantScope,
+    private readonly tenantScope: TenantScope,
     @Optional() @Inject(MCP_ERP_READ_PORT) private readonly readPort?: McpErpReadPort,
     @Optional() @Inject(MCP_TOOL_REGISTRY_OPTIONS) options?: McpToolRegistryOptions,
   ) {
@@ -678,8 +693,41 @@ export class McpToolRegistryService {
       ]);
   }
 
-  private signingSecret(): string {
-    return this.explicitSecret ?? process.env.COPILOT_PROPOSAL_SECRET ?? '';
+  private assertTenantScope(): TenantScope {
+    if (!this.tenantScope || typeof this.tenantScope.run !== 'function') {
+      throw new McpProblemException(
+        makeProblem(
+          403,
+          'TENANT_SCOPE_UNAVAILABLE',
+          'TenantScope unavailable',
+          'MCP tools cannot execute outside a verified TenantScope boundary.',
+          'Wire TenantScope into McpToolRegistryService.',
+          undefined,
+          false,
+        ),
+        JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN,
+      );
+    }
+    return this.tenantScope;
+  }
+
+  private requireSigningSecret(): string {
+    const secret = (this.explicitSecret ?? process.env.COPILOT_PROPOSAL_SECRET ?? '').trim();
+    if (!secret) {
+      throw new McpProblemException(
+        makeProblem(
+          403,
+          'MISSING_SIGNING_SECRET',
+          'Proposal signing key unavailable',
+          'Signing secret not configured; set proposalSigningSecret or COPILOT_PROPOSAL_SECRET.',
+          'Configure proposalSigningSecret or COPILOT_PROPOSAL_SECRET before calling proposal tools.',
+          undefined,
+          false,
+        ),
+        JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN,
+      );
+    }
+    return secret;
   }
 
   /**
@@ -741,11 +789,7 @@ export class McpToolRegistryService {
               JSON_RPC_ERROR_CODES.INVALID_PARAMS,
             );
           }
-          const callParams: McpToolCallParams = {
-            name: params.name.trim(),
-            arguments: isPlainObject(params.arguments) ? params.arguments : params.arguments === undefined ? {} : undefined,
-          };
-          if (callParams.arguments === undefined) {
+          if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
             throw new McpProblemException(
               makeProblem(
                 400,
@@ -759,6 +803,10 @@ export class McpToolRegistryService {
               JSON_RPC_ERROR_CODES.INVALID_PARAMS,
             );
           }
+          const callParams: McpToolCallParams = {
+            name: params.name.trim(),
+            arguments: params.arguments ?? {},
+          };
           const result = await this.callTool(callParams, ctx);
           return { jsonrpc: '2.0', id, result };
         }
@@ -836,7 +884,7 @@ export class McpToolRegistryService {
     id: JsonRpcId,
     code: number,
     message: string,
-    data: McpValidationProblem,
+    data?: McpValidationProblem | Record<string, unknown>,
   ): JsonRpcResponse {
     return {
       jsonrpc: '2.0',
@@ -844,7 +892,7 @@ export class McpToolRegistryService {
       error: {
         code,
         message,
-        data,
+        data: data ?? {},
       },
     };
   }
@@ -985,7 +1033,7 @@ export class McpToolRegistryService {
     const protocolVersion: McpProtocolVersion =
       requested && (MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
         ? (requested as McpProtocolVersion)
-        : '2025-06';
+        : '2025-06-18';
 
     return {
       protocolVersion,
@@ -1091,6 +1139,7 @@ export class McpToolRegistryService {
 
   async callTool(params: McpToolCallParams, ctx: AiExecutionContext): Promise<McpToolCallResult> {
     this.assertExecutionContext(ctx);
+    this.assertTenantScope();
     const tool = MCP_ERP_TOOLS.find((t) => t.name === params.name);
     if (!tool) {
       throw new McpProblemException(
@@ -1312,7 +1361,8 @@ export class McpToolRegistryService {
     ctx: AiExecutionContext,
     fn: (port: McpErpReadPort) => Promise<T>,
   ): Promise<T> {
-    if (!this.tenantScope || !this.readPort) {
+    const tenantScope = this.assertTenantScope();
+    if (!this.readPort) {
       throw new McpProblemException(
         makeProblem(
           403,
@@ -1327,7 +1377,7 @@ export class McpToolRegistryService {
       );
     }
     const readPort = this.readPort;
-    return this.tenantScope.run(ctx.tenantId, async () => fn(readPort));
+    return tenantScope.run(ctx.tenantId, async () => fn(readPort));
   }
 
   private async readTrialBalance(tenantId: string, port: McpErpReadPort) {
@@ -1524,21 +1574,7 @@ export class McpToolRegistryService {
       return existing.envelope as McpSignedProposalEnvelope<TPayload>;
     }
 
-    const secret = this.signingSecret();
-    if (!secret) {
-      throw new McpProblemException(
-        makeProblem(
-          403,
-          'MISSING_SIGNING_SECRET',
-          'Proposal signing key unavailable',
-          'No HMAC proposal signing key is configured.',
-          'Configure proposalSigningSecret or COPILOT_PROPOSAL_SECRET before calling proposal tools.',
-          undefined,
-          false,
-        ),
-        JSON_RPC_ERROR_CODES.UNAUTHORIZED_OR_FORBIDDEN,
-      );
-    }
+    const secret = this.requireSigningSecret();
 
     const accessReq = this.buildAccessRequest(ctx, module);
     const proposal = createSignedCopilotProposal(
@@ -1731,7 +1767,7 @@ export class McpToolRegistryService {
       ISO_CURRENCY_RE,
       'Provide a 3-letter uppercase ISO 4217 currency code.',
     );
-    const issueDate = optionalBoundedString(args, 'issueDate', 10, ISO_DATE_RE, 'Use ISO YYYY-MM-DD.');
+    const issueDate = requireNonEmptyString(args, 'issueDate', 10, ISO_DATE_RE, 'Use ISO YYYY-MM-DD.');
     const paymentMeansCode = optionalBoundedString(args, 'paymentMeansCode', 32) ?? null;
 
     if (!Array.isArray(args.lines) || args.lines.length < 1) {
@@ -1794,7 +1830,7 @@ export class McpToolRegistryService {
           ? parseExactMinorInput(rawLine.vatAmountMinor, `lines[${i}].vatAmountMinor`, true)
           : 0n;
 
-      const lineNetMinor = (unitPriceMinor * qty.hundredths) / 100n;
+      const lineNetMinor = roundMinorHalfUp(unitPriceMinor * qty.hundredths, 100n);
       const lineGrossMinor = lineNetMinor + vatMinor;
       netTotalMinor += lineNetMinor;
       vatTotalMinor += vatMinor;
@@ -1973,7 +2009,7 @@ export class McpToolRegistryService {
     ctx: AiExecutionContext,
   ): Promise<McpSignedProposalEnvelope<TPayload>> {
     this.assertExecutionContext(ctx);
-    const secret = this.signingSecret();
+    const secret = this.requireSigningSecret();
     const accessReq = this.buildAccessRequest(ctx, envelope.proposal.module);
 
     await verifySignedCopilotProposal(
