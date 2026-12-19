@@ -122,7 +122,7 @@ export default async function sitemap(props: {
   // Next.js 16 passes the generateSitemaps id as a Promise<string>.
   const id = Number(await props.id) || 0;
   const headerList = await headers();
-  const domain = resolveSeoDomain(headerList.get("host"));
+  const domain = resolveSeoDomain(headerList.get("x-forwarded-host") ?? headerList.get("host"));
   const origin = SITE_ORIGINS[domain];
   const lastModified = new Date();
 

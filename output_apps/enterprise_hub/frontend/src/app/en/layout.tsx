@@ -12,6 +12,7 @@ export const metadata: Metadata = {
     canonical: "https://roxira.net",
     languages: {
       en: "https://roxira.net/en",
+      fa: "https://roxira.ir/",
       "fa-IR": "https://roxira.ir/",
       "x-default": "https://roxira.net/en",
     },
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: EN_TITLE,
     description: EN_DESCRIPTION,
-    url: "https://roxira.net",
+    url: "https://roxira.net/en",
     siteName: "Roxira",
     locale: "en_US",
     type: "website",

@@ -1,13 +1,40 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { GhaziHeader } from "@/components/layout/ghazi-header";
 import { EnamadFooter } from "@/components/layout/enamad-footer";
+import { resolveSeoDomain, SITE_ORIGINS } from "@/lib/seo/site-domains";
 
-export const metadata: Metadata = {
-  title: "امنیت و مرکز اعتماد | سامانه روکسیرا و قاضی هوشمند",
-  description:
-    "معماری امنیت، ایزولاسیون داده‌ها در سطح پایگاه‌داده با FORCE RLS، رمزنگاری، عدم آموزش مدل‌های هوش مصنوعی با داده‌های مشتری و بسته سیاست‌های اعتماد روکسیرا (Trust Pack).",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const hdrs = await headers();
+  const domain = resolveSeoDomain(hdrs.get("x-forwarded-host") ?? hdrs.get("host"));
+  const origin = SITE_ORIGINS[domain];
+  const isGhazi = domain === "ghazihoushmand.ir";
+  const isEnglish = domain === "roxira.net";
+  const siteName = isGhazi ? "قاضی هوشمند" : isEnglish ? "Roxira" : "روکسیرا";
+  const title = isGhazi
+    ? "امنیت و مرکز اعتماد | قاضی هوشمند"
+    : isEnglish
+      ? "Security & Trust Center | Roxira"
+      : "امنیت و مرکز اعتماد | روکسیرا";
+  const description =
+    "معماری امنیت، ایزولاسیون داده‌ها در سطح پایگاه‌داده با FORCE RLS، رمزنگاری، عدم آموزش مدل‌های هوش مصنوعی با داده‌های مشتری و بسته سیاست‌های اعتماد روکسیرا (Trust Pack).";
+  const icon = isGhazi ? `${origin}/icons/ghazi-512.png` : `${origin}/icons/roxira-512.png`;
+  return {
+    title,
+    description,
+    alternates: { canonical: `${origin}/security` },
+    openGraph: {
+      title,
+      description,
+      url: `${origin}/security`,
+      siteName,
+      locale: isEnglish ? "en_US" : "fa_IR",
+      type: "website",
+      images: [{ url: icon, width: 512, height: 512, alt: siteName }],
+    },
+  };
+}
 
 interface TrustDoc {
   titleFa: string;

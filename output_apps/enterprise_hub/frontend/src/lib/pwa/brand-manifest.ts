@@ -167,15 +167,27 @@ export function buildHostMetadata(rawHost: string): Metadata {
         siteName: "قاضی هوشمند",
         locale: "fa_IR",
         type: "website",
+        images: [{ url: "https://ghazihoushmand.ir/icons/ghazi-512.png", width: 512, height: 512, alt: "قاضی هوشمند" }],
       },
     };
   }
 
   if (kind === "roxira-en") {
+    const title = "Roxira International B2B Hub";
+    const description =
+      "Modular business software: accounting, invoicing and tax, inventory, HR and CRM. Each module is bought separately.";
     return {
-      title: "Roxira International B2B Hub",
-      description:
-        "Modular business software: accounting, invoicing and tax, inventory, HR and CRM. Each module is bought separately.",
+      title,
+      description,
+      alternates: {
+        canonical: "https://roxira.net",
+        languages: {
+          en: "https://roxira.net/en",
+          fa: "https://roxira.ir/",
+          "fa-IR": "https://roxira.ir/",
+          "x-default": "https://roxira.net/en",
+        },
+      },
       appleWebApp: {
         capable: true,
         title: "Roxira",
@@ -188,13 +200,24 @@ export function buildHostMetadata(rawHost: string): Metadata {
         ],
         apple: [{ url: "/icons/roxira-180.png", sizes: "180x180", type: "image/png" }],
       },
+      openGraph: {
+        title,
+        description,
+        url: "https://roxira.net/en",
+        siteName: "Roxira",
+        locale: "en_US",
+        type: "website",
+        images: [{ url: "https://roxira.net/icons/roxira-512.png", width: 512, height: 512, alt: "Roxira" }],
+      },
     };
   }
 
+  const title = "روکسیرا | نرم‌افزار ماژولار مدیریت کسب‌وکار";
+  const description =
+    "حسابداری، صورتحساب و مالیات، انبار، منابع انسانی و CRM در یک مجموعه یکپارچه. پورتال سازمانی روکسیرا.";
   return {
-    title: "روکسیرا | نرم‌افزار ماژولار مدیریت کسب‌وکار",
-    description:
-      "حسابداری، صورتحساب و مالیات، انبار، منابع انسانی و CRM در یک مجموعه یکپارچه. پورتال سازمانی روکسیرا.",
+    title,
+    description,
     appleWebApp: {
       capable: true,
       title: "روکسیرا",
@@ -206,6 +229,15 @@ export function buildHostMetadata(rawHost: string): Metadata {
         { url: "/icons/roxira-512.png", sizes: "512x512", type: "image/png" },
       ],
       apple: [{ url: "/icons/roxira-180.png", sizes: "180x180", type: "image/png" }],
+    },
+    openGraph: {
+      title,
+      description,
+      url: "https://roxira.ir/",
+      siteName: "روکسیرا",
+      locale: "fa_IR",
+      type: "website",
+      images: [{ url: "https://roxira.ir/icons/roxira-512.png", width: 512, height: 512, alt: "روکسیرا" }],
     },
   };
 }

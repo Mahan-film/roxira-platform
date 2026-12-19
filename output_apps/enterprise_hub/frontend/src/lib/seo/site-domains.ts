@@ -21,7 +21,7 @@ const ROXIRA_IR_HOSTS = ["roxira.ir", "www.roxira.ir"];
 const ROXIRA_NET_HOSTS = ["roxira.net", "www.roxira.net"];
 
 function normalizeHost(host: string): string {
-  return host.split(":")[0].trim().toLowerCase();
+  return host.split(",")[0].split(":")[0].trim().toLowerCase();
 }
 
 /**

@@ -23,7 +23,15 @@ const HOME_DESCRIPTION =
 export const metadata: Metadata = {
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
-  alternates: { canonical: "https://roxira.ir/" },
+  alternates: {
+    canonical: "https://roxira.ir/",
+    languages: {
+      fa: "https://roxira.ir/",
+      "fa-IR": "https://roxira.ir/",
+      en: "https://roxira.net/en",
+      "x-default": "https://roxira.net/en",
+    },
+  },
   openGraph: {
     title: HOME_TITLE,
     description: HOME_DESCRIPTION,

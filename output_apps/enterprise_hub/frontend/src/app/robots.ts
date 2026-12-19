@@ -58,7 +58,7 @@ const MALICIOUS_BOTS = [
 ];
 
 /** مسیرهای فنی/محافظت‌شده که خزش آن‌ها هیچ ارزش سئویی ندارد. */
-const TECHNICAL_DISALLOW = ["/api/", "/app/", "/app", "/admin/", "/admin", "/docs", "/enterprise-hub/", "/_next/"];
+const TECHNICAL_DISALLOW = ["/api/", "/app/", "/app", "/en/app/", "/en/app", "/admin/", "/admin", "/docs", "/enterprise-hub/", "/_next/"];
 
 /**
  * گاردریل‌های اختصاصی هر دامنه برای جلوگیری از محتوای تکراری و اتلاف
@@ -93,7 +93,7 @@ async function sitemapUrls(domain: SeoDomain, origin: string): Promise<string | 
 
 export default async function robots(): Promise<MetadataRoute.Robots> {
   const headerList = await headers();
-  const domain = resolveSeoDomain(headerList.get("host"));
+  const domain = resolveSeoDomain(headerList.get("x-forwarded-host") ?? headerList.get("host"));
   const origin = SITE_ORIGINS[domain];
 
   return {

@@ -54,6 +54,7 @@ for (const matrix of HOST_SEO_MATRICES) {
         }
       }
       expect(body).toContain('Disallow: /app');
+      expect(body).toContain('Disallow: /en/app');
       expect(body).toContain('Disallow: /admin');
       expect(body).toContain('User-Agent: Googlebot');
     });
@@ -132,6 +133,7 @@ for (const matrix of HOST_SEO_MATRICES) {
               dir: document.documentElement.getAttribute('dir') ?? '',
               hreflangEn: href('link[rel="alternate"][hreflang="en"]').trim(),
               hreflangFa: href('link[rel="alternate"][hreflang="fa"]').trim(),
+              hreflangXDefault: href('link[rel="alternate"][hreflang="x-default"]').trim(),
             };
           });
 
@@ -144,9 +146,10 @@ for (const matrix of HOST_SEO_MATRICES) {
           expect(seo.lang).toBe(matrix.lang);
           expect(seo.dir).toBe(matrix.dir);
 
-          if (route === '/en') {
+          if (route === '/en' || (matrix.host === 'roxira.ir' && route === '/')) {
             expect(seo.hreflangEn).toContain('https://roxira.net/en');
             expect(seo.hreflangFa).toContain('https://roxira.ir');
+            expect(seo.hreflangXDefault).toContain('https://roxira.net/en');
           }
         } finally {
           await context.close();
