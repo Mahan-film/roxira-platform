@@ -574,3 +574,161 @@ def test_set_commit_status_maps_verdict_and_workflow_has_statuses_write():
         (pathlib.Path(__file__).resolve().parents[3] / ".github/workflows/review-desk.yml").read_text(encoding="utf-8")
     )
     assert wf["jobs"]["desk"]["permissions"]["statuses"] == "write"
+
+
+def test_parse_review_json_and_reclassifies_non_blocker_notes():
+    raw = """```json
+    {
+      "blocker": [
+        "`lane-run:127` — mode check is present on both paths. **Not a blocker.**",
+        {"location": "lane_readiness.py:197", "severity": "note", "summary": "Acceptable loopback-only helper."}
+      ],
+      "major": ["`lane-run:35` — substring check may false-positive"],
+      "minor": [],
+      "notes": ["`run_task.sh` outside diff"],
+      "verdict": "blocker"
+    }
+    ```"""
+    rev = rd.parse_review(raw)
+    assert rev.blocker == []
+    assert rev.verdict == "no blocker"
+    assert len(rev.major) == 1
+    assert len(rev.notes) == 3
+
+
+def test_parse_review_markdown_downgrades_nemotron_false_positive_blockers():
+    md = """
+**Blocker**
+- `lane-run:127` — mode check is present on both paths. **Not a blocker.**
+- `review_desk.py:1444` — heuristic may misclassify. **Major** (logic risk, not immediate security).
+- `lane-run:119` — allows localhost. **Minor**.
+- `lane-run:239` — caught at line 115. **Okay.**
+- `lane-run:427` — documented empty spend. Acceptable.
+**Major**
+- none
+**Minor**
+- none
+Verdict: blocker
+"""
+    rev = rd.parse_review(md)
+    assert rev.blocker == []
+    assert rev.verdict == "no blocker"
+    assert len(rev.major) == 1
+    assert len(rev.minor) == 1
+    assert len(rev.notes) == 3
+
+
+def test_parse_review_markdown_keeps_real_blocker():
+    md = """
+**Blocker**
+- `lane-run:437` — leaks key into extra env vars. **Blocker.**
+**Major**
+- none
+**Minor**
+- none
+Verdict: no blocker
+"""
+    rev = rd.parse_review(md)
+    assert len(rev.blocker) == 1
+    assert rev.verdict == "blocker"
+
+
+def test_review_diff_file_pauses_between_chunks_caps_size_and_retries_429(tmp_path):
+    import http.server
+    import json as _json
+    import threading
+
+    calls_lock = threading.Lock()
+    calls = {"count": 0, "sizes": []}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(ln).decode("utf-8")
+            with calls_lock:
+                calls["count"] += 1
+                call_no = calls["count"]
+                calls["sizes"].append(len(body))
+            if call_no == 1:
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"message":"Service tier capacity exceeded","code":"1300"}')
+                return
+            payload = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": _json.dumps(
+                                {
+                                    "blocker": [],
+                                    "major": [],
+                                    "minor": [],
+                                    "notes": ["ok"],
+                                    "verdict": "no blocker",
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+            }
+            out = _json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        diff_file = tmp_path / "big.diff"
+        parts = []
+        pad = "x" * 40
+        for idx in range(3):
+            lines = "\n".join(f"+line_{idx}_{j} = '{pad}'" for j in range(300))
+            parts.append(f"diff --git a/f{idx}.py b/f{idx}.py\n--- /dev/null\n+++ b/f{idx}.py\n@@ -0,0 +1,300 @@\n{lines}\n")
+        diff_file.write_text("\n".join(parts), encoding="utf-8")
+
+        sleeps: list[float] = []
+        out = rd.review_diff_file(
+            diff_file,
+            gateway_url=f"http://127.0.0.1:{port}/v1",
+            gateway_models=["acme/code-model-test"],
+            chunk_chars=90_000,
+            chunk_pause=1.5,
+            sleep=sleeps.append,
+        )
+        assert out.status == "local-review"
+        assert out.verdict == "no blocker"
+        assert calls["count"] >= 3  # >=1 retry on 429 + multiple chunks
+        assert any(s >= 3.0 for s in sleeps)  # Mistral code 1300 backoff
+        assert 1.5 in sleeps  # inter-chunk pause
+        assert all(sz < 70_000 for sz in calls["sizes"])  # capped below 90k (includes prompt)
+
+        # Lower-bound clamp warning (< 1000)
+        logs: list[str] = []
+        small_diff = tmp_path / "small.diff"
+        small_diff.write_text(
+            "diff --git a/s.py b/s.py\n--- /dev/null\n+++ b/s.py\n@@ -0,0 +1 @@\n+x = 1\n",
+            encoding="utf-8",
+        )
+        out_low = rd.review_diff_file(
+            small_diff,
+            gateway_url=f"http://127.0.0.1:{port}/v1",
+            gateway_models=["acme/code-model-test"],
+            chunk_chars=200,
+            chunk_pause=0.0,
+            sleep=sleeps.append,
+            log=lambda msg, **_kw: logs.append(str(msg)),
+        )
+        assert out_low.verdict == "no blocker"
+        assert any("200 -> 1000" in ln for ln in logs)
+    finally:
+        srv.shutdown()
+        srv.server_close()
