@@ -38,16 +38,116 @@ interface BilateralDimensionAnchor {
   costCenter2?: string | null;
 }
 
+interface AccountSubBalance {
+  accountCode: string;
+  amountMinor: bigint;
+  anchor: BilateralDimensionAnchor;
+}
+
 interface BilateralPairBucket {
   companyAId: string;
   companyBId: string;
   currency: string;
-  sideAAccountCode: string;
-  sideBAccountCode: string;
+  defaultSideAAccountCode: string;
+  defaultSideBAccountCode: string;
+  sideAAccounts: Map<string, AccountSubBalance>;
+  sideBAccounts: Map<string, AccountSubBalance>;
   sideAMinor: bigint;
   sideBMinor: bigint;
-  sideAAnchor: BilateralDimensionAnchor;
-  sideBAnchor: BilateralDimensionAnchor;
+}
+
+interface AllocatedSideResult {
+  matched: AccountSubBalance[];
+  remainders: AccountSubBalance[];
+}
+
+function addAccountSubBalance(
+  map: Map<string, AccountSubBalance>,
+  accountCode: string,
+  deltaMinor: bigint,
+  line: EntityTrialBalanceLine,
+): void {
+  const existing = map.get(accountCode);
+  if (existing) {
+    existing.amountMinor += deltaMinor;
+    existing.anchor = pickAnchor(existing.anchor, line);
+    return;
+  }
+  map.set(accountCode, {
+    accountCode,
+    amountMinor: deltaMinor,
+    anchor: pickAnchor({}, line),
+  });
+}
+
+function summarizeAccountCodes(
+  map: Map<string, AccountSubBalance>,
+  fallbackCode: string,
+): string {
+  const codes = Array.from(map.keys()).sort(compareAscii);
+  return codes.length > 0 ? codes.join(',') : fallbackCode;
+}
+
+/**
+ * Allocates `signedMatched` across distinct sub-accounts in deterministic ASCII order
+ * without collapsing or overwriting sub-account codes.
+ *
+ * Guarantees:
+ * - sum(matched) === signedMatched
+ * - sum(remainders) === sum(map) - signedMatched
+ * - For every account: matched + remainder === original amount
+ */
+function allocateSideSubBalances(
+  map: Map<string, AccountSubBalance>,
+  signedMatched: bigint,
+): AllocatedSideResult {
+  const sorted = Array.from(map.values())
+    .filter((entry) => entry.amountMinor !== 0n)
+    .sort((a, b) => compareAscii(a.accountCode, b.accountCode));
+
+  if (signedMatched === 0n) {
+    return {
+      matched: [],
+      remainders: sorted.map((e) => ({ ...e })),
+    };
+  }
+
+  const positiveTarget = signedMatched > 0n;
+  const matched: AccountSubBalance[] = [];
+  const remainders: AccountSubBalance[] = [];
+  let remainingToMatch = signedMatched;
+
+  // Pass 1: Clear any opposite-sign sub-accounts in full so net matched equals signedMatched.
+  const sameSignEntries: AccountSubBalance[] = [];
+  for (const entry of sorted) {
+    const isPositive = entry.amountMinor > 0n;
+    if (isPositive !== positiveTarget) {
+      matched.push({ ...entry });
+      remainingToMatch -= entry.amountMinor;
+    } else {
+      sameSignEntries.push(entry);
+    }
+  }
+
+  // Pass 2: Allocate remaining target across same-sign sub-accounts in sorted accountCode order.
+  for (const entry of sameSignEntries) {
+    if (remainingToMatch === 0n) {
+      remainders.push({ ...entry });
+      continue;
+    }
+    const takeAbs = minBigInt(absBigInt(entry.amountMinor), absBigInt(remainingToMatch));
+    const takeSigned = positiveTarget ? takeAbs : -takeAbs;
+    if (takeSigned !== 0n) {
+      matched.push({ ...entry, amountMinor: takeSigned });
+      remainingToMatch -= takeSigned;
+    }
+    const left = entry.amountMinor - takeSigned;
+    if (left !== 0n) {
+      remainders.push({ ...entry, amountMinor: left });
+    }
+  }
+
+  return { matched, remainders };
 }
 
 function compareAscii(a: string, b: string): number {
@@ -66,7 +166,7 @@ function minBigInt(a: bigint, b: bigint): bigint {
 
 function stableStringify(value: unknown): string {
   if (typeof value === 'bigint') {
-    return `"${value.toString()}n"`;
+    return JSON.stringify(value.toString());
   }
   if (value === null || value === undefined || typeof value !== 'object') {
     return JSON.stringify(value);
@@ -180,10 +280,39 @@ function pickAnchor(
   };
 }
 
+function parseIsoDateUtcMs(raw: string): number | null {
+  if (!ISO_DATE_RE.test(raw)) {
+    return null;
+  }
+  const [yStr, mStr, dStr] = raw.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10);
+  const day = parseInt(dStr, 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const ms = Date.UTC(year, month - 1, day);
+  const dt = new Date(ms);
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
 function isRelationshipActiveOn(rel: IntercompanyRelationship, asOfDate: string): boolean {
   if (!rel.active) return false;
-  if (rel.effectiveFrom > asOfDate) return false;
-  if (rel.effectiveTo && rel.effectiveTo < asOfDate) return false;
+  const asOfMs = parseIsoDateUtcMs(asOfDate);
+  const fromMs = parseIsoDateUtcMs(rel.effectiveFrom);
+  if (asOfMs === null || fromMs === null) return false;
+  if (fromMs > asOfMs) return false;
+  if (rel.effectiveTo) {
+    const toMs = parseIsoDateUtcMs(rel.effectiveTo);
+    if (toMs === null || toMs < asOfMs) return false;
+  }
   return true;
 }
 
@@ -311,7 +440,7 @@ export class IntercompanyEliminationService {
         );
       }
 
-      const runId = `CONSOL-${request.periodEndDate.replace(/-/g, '')}-${requestFingerprint.slice(0, 12)}`;
+      const runId = `CONSOL-${request.periodEndDate.replace(/-/g, '')}-${requestFingerprint.slice(0, 24)}`;
       const run: ConsolidationEliminationRun = {
         runId,
         tenantId: request.tenantId,
@@ -356,7 +485,7 @@ export class IntercompanyEliminationService {
     ) {
       throw new BadRequestException('A non-empty idempotencyKey (max 128 chars) is required.');
     }
-    if (!request.periodEndDate || !ISO_DATE_RE.test(request.periodEndDate)) {
+    if (!request.periodEndDate || parseIsoDateUtcMs(request.periodEndDate) === null) {
       throw new BadRequestException('periodEndDate must be a valid ISO date (YYYY-MM-DD).');
     }
     if (!request.reportingCurrency || !CURRENCY_RE.test(request.reportingCurrency)) {
@@ -398,15 +527,24 @@ export class IntercompanyEliminationService {
           `Intercompany relationship "${rel.id}" cannot link a company to itself.`,
         );
       }
-      if (!ISO_DATE_RE.test(rel.effectiveFrom)) {
+      const fromMs = parseIsoDateUtcMs(rel.effectiveFrom);
+      if (fromMs === null) {
         throw new BadRequestException(
           `Intercompany relationship "${rel.id}" has invalid effectiveFrom date.`,
         );
       }
-      if (rel.effectiveTo && !ISO_DATE_RE.test(rel.effectiveTo)) {
-        throw new BadRequestException(
-          `Intercompany relationship "${rel.id}" has invalid effectiveTo date.`,
-        );
+      if (rel.effectiveTo) {
+        const toMs = parseIsoDateUtcMs(rel.effectiveTo);
+        if (toMs === null) {
+          throw new BadRequestException(
+            `Intercompany relationship "${rel.id}" has invalid effectiveTo date.`,
+          );
+        }
+        if (toMs < fromMs) {
+          throw new BadRequestException(
+            `Intercompany relationship "${rel.id}" effectiveTo cannot precede effectiveFrom.`,
+          );
+        }
       }
     }
 
@@ -559,12 +697,12 @@ export class IntercompanyEliminationService {
           companyAId,
           companyBId,
           currency,
-          sideAAccountCode: defaultSideAAccountCode,
-          sideBAccountCode: defaultSideBAccountCode,
+          defaultSideAAccountCode,
+          defaultSideBAccountCode,
+          sideAAccounts: new Map<string, AccountSubBalance>(),
+          sideBAccounts: new Map<string, AccountSubBalance>(),
           sideAMinor: 0n,
           sideBMinor: 0n,
-          sideAAnchor: {},
-          sideBAnchor: {},
         };
         map.set(key, bucket);
       }
@@ -593,12 +731,12 @@ export class IntercompanyEliminationService {
           line.companyId,
           counterpartyId,
           line.currency,
-          line.accountCode,
+          accounts.icReceivableAccountCode,
           accounts.icPayableAccountCode,
         );
-        bucket.sideAAccountCode = line.accountCode;
-        bucket.sideAMinor += line.debitMinor - line.creditMinor;
-        bucket.sideAAnchor = pickAnchor(bucket.sideAAnchor, line);
+        const delta = line.debitMinor - line.creditMinor;
+        addAccountSubBalance(bucket.sideAAccounts, line.accountCode, delta, line);
+        bucket.sideAMinor += delta;
       } else if (line.accountNature === 'IC_PAYABLE') {
         // Debtor (B) holds IC payable to Creditor (A): net credit normal.
         const pairKey = `ARAP:${counterpartyId}->${line.companyId}:${line.currency}`;
@@ -616,11 +754,11 @@ export class IntercompanyEliminationService {
           line.companyId,
           line.currency,
           accounts.icReceivableAccountCode,
-          line.accountCode,
+          accounts.icPayableAccountCode,
         );
-        bucket.sideBAccountCode = line.accountCode;
-        bucket.sideBMinor += line.creditMinor - line.debitMinor;
-        bucket.sideBAnchor = pickAnchor(bucket.sideBAnchor, line);
+        const delta = line.creditMinor - line.debitMinor;
+        addAccountSubBalance(bucket.sideBAccounts, line.accountCode, delta, line);
+        bucket.sideBMinor += delta;
       } else if (line.accountNature === 'IC_REVENUE') {
         // Seller (A) recognizes IC revenue from Buyer (B): net credit normal.
         const pairKey = `REVEXP:${line.companyId}->${counterpartyId}:${line.currency}`;
@@ -637,12 +775,12 @@ export class IntercompanyEliminationService {
           line.companyId,
           counterpartyId,
           line.currency,
-          line.accountCode,
+          accounts.icRevenueAccountCode,
           accounts.icExpenseAccountCode,
         );
-        bucket.sideAAccountCode = line.accountCode;
-        bucket.sideAMinor += line.creditMinor - line.debitMinor;
-        bucket.sideAAnchor = pickAnchor(bucket.sideAAnchor, line);
+        const delta = line.creditMinor - line.debitMinor;
+        addAccountSubBalance(bucket.sideAAccounts, line.accountCode, delta, line);
+        bucket.sideAMinor += delta;
       } else if (line.accountNature === 'IC_EXPENSE') {
         // Buyer (B) recognizes IC expense from Seller (A): net debit normal.
         const pairKey = `REVEXP:${counterpartyId}->${line.companyId}:${line.currency}`;
@@ -660,11 +798,11 @@ export class IntercompanyEliminationService {
           line.companyId,
           line.currency,
           accounts.icRevenueAccountCode,
-          line.accountCode,
+          accounts.icExpenseAccountCode,
         );
-        bucket.sideBAccountCode = line.accountCode;
-        bucket.sideBMinor += line.debitMinor - line.creditMinor;
-        bucket.sideBAnchor = pickAnchor(bucket.sideBAnchor, line);
+        const delta = line.debitMinor - line.creditMinor;
+        addAccountSubBalance(bucket.sideBAccounts, line.accountCode, delta, line);
+        bucket.sideBMinor += delta;
       }
     }
 
@@ -683,39 +821,53 @@ export class IntercompanyEliminationService {
       const absMatched = absBigInt(signedMatched);
       const deltaMinor = b.sideAMinor - b.sideBMinor;
       const absDeltaMinor = absBigInt(deltaMinor);
+      const sideAAccountSummary = summarizeAccountCodes(
+        b.sideAAccounts,
+        b.defaultSideAAccountCode,
+      );
+      const sideBAccountSummary = summarizeAccountCodes(
+        b.sideBAccounts,
+        b.defaultSideBAccountCode,
+      );
+      const allocA = allocateSideSubBalances(b.sideAAccounts, signedMatched);
+      const allocB = allocateSideSubBalances(b.sideBAccounts, signedMatched);
 
       if (signedMatched !== 0n) {
         const lines: Array<Omit<EliminationJournalProposalLine, 'lineNumber'>> = [];
-        pushSignedLine(
-          lines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyBId,
-            counterpartyCompanyId: b.companyAId,
-            anchor: b.sideBAnchor,
-            accountCode: b.sideBAccountCode,
-            accountName: 'Intercompany Payable',
-            currency: b.currency,
-            memo: `HGB §303 IC payable elimination vs ${b.companyAId}`,
-          },
-          signedMatched,
-          'DEBIT',
-        );
-        pushSignedLine(
-          lines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyAId,
-            counterpartyCompanyId: b.companyBId,
-            anchor: b.sideAAnchor,
-            accountCode: b.sideAAccountCode,
-            accountName: 'Intercompany Receivable',
-            currency: b.currency,
-            memo: `HGB §303 IC receivable elimination vs ${b.companyBId}`,
-          },
-          signedMatched,
-          'CREDIT',
-        );
+        for (const entry of allocB.matched) {
+          pushSignedLine(
+            lines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyBId,
+              counterpartyCompanyId: b.companyAId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Payable',
+              currency: b.currency,
+              memo: `HGB §303 IC payable elimination vs ${b.companyAId}`,
+            },
+            entry.amountMinor,
+            'DEBIT',
+          );
+        }
+        for (const entry of allocA.matched) {
+          pushSignedLine(
+            lines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyAId,
+              counterpartyCompanyId: b.companyBId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Receivable',
+              currency: b.currency,
+              memo: `HGB §303 IC receivable elimination vs ${b.companyBId}`,
+            },
+            entry.amountMinor,
+            'CREDIT',
+          );
+        }
         proposals.push(
           makeProposal(
             `ELIM-${pairKey}`,
@@ -740,8 +892,8 @@ export class IntercompanyEliminationService {
           companyAId: b.companyAId,
           companyBId: b.companyBId,
           currency: b.currency,
-          sideAAccountCode: b.sideAAccountCode,
-          sideBAccountCode: b.sideBAccountCode,
+          sideAAccountCode: sideAAccountSummary,
+          sideBAccountCode: sideBAccountSummary,
           sideAMinor: b.sideAMinor,
           sideBMinor: b.sideBMinor,
           eliminatedMinor: absMatched,
@@ -751,39 +903,41 @@ export class IntercompanyEliminationService {
           suspenseAccountCode: accounts.icDriftSuspenseAccountCode,
         });
 
-        const remA = b.sideAMinor - signedMatched;
-        const remB = b.sideBMinor - signedMatched;
         const suspenseLines: Array<Omit<EliminationJournalProposalLine, 'lineNumber'>> = [];
-        pushSignedLine(
-          suspenseLines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyBId,
-            counterpartyCompanyId: b.companyAId,
-            anchor: b.sideBAnchor,
-            accountCode: b.sideBAccountCode,
-            accountName: 'Intercompany Payable',
-            currency: b.currency,
-            memo: `Unreconciled IC payable tail cleared to suspense (${pairKey})`,
-          },
-          remB,
-          'DEBIT',
-        );
-        pushSignedLine(
-          suspenseLines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyAId,
-            counterpartyCompanyId: b.companyBId,
-            anchor: b.sideAAnchor,
-            accountCode: b.sideAAccountCode,
-            accountName: 'Intercompany Receivable',
-            currency: b.currency,
-            memo: `Unreconciled IC receivable tail cleared to suspense (${pairKey})`,
-          },
-          remA,
-          'CREDIT',
-        );
+        for (const entry of allocB.remainders) {
+          pushSignedLine(
+            suspenseLines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyBId,
+              counterpartyCompanyId: b.companyAId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Payable',
+              currency: b.currency,
+              memo: `Unreconciled IC payable tail cleared to suspense (${pairKey})`,
+            },
+            entry.amountMinor,
+            'DEBIT',
+          );
+        }
+        for (const entry of allocA.remainders) {
+          pushSignedLine(
+            suspenseLines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyAId,
+              counterpartyCompanyId: b.companyBId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Receivable',
+              currency: b.currency,
+              memo: `Unreconciled IC receivable tail cleared to suspense (${pairKey})`,
+            },
+            entry.amountMinor,
+            'CREDIT',
+          );
+        }
         pushSignedLine(
           suspenseLines,
           {
@@ -824,39 +978,53 @@ export class IntercompanyEliminationService {
       const absMatched = absBigInt(signedMatched);
       const deltaMinor = b.sideAMinor - b.sideBMinor;
       const absDeltaMinor = absBigInt(deltaMinor);
+      const sideAAccountSummary = summarizeAccountCodes(
+        b.sideAAccounts,
+        b.defaultSideAAccountCode,
+      );
+      const sideBAccountSummary = summarizeAccountCodes(
+        b.sideBAccounts,
+        b.defaultSideBAccountCode,
+      );
+      const allocA = allocateSideSubBalances(b.sideAAccounts, signedMatched);
+      const allocB = allocateSideSubBalances(b.sideBAccounts, signedMatched);
 
       if (signedMatched !== 0n) {
         const lines: Array<Omit<EliminationJournalProposalLine, 'lineNumber'>> = [];
-        pushSignedLine(
-          lines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyAId,
-            counterpartyCompanyId: b.companyBId,
-            anchor: b.sideAAnchor,
-            accountCode: b.sideAAccountCode,
-            accountName: 'Intercompany Revenue',
-            currency: b.currency,
-            memo: `HGB §305 IC revenue elimination vs ${b.companyBId}`,
-          },
-          signedMatched,
-          'DEBIT',
-        );
-        pushSignedLine(
-          lines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyBId,
-            counterpartyCompanyId: b.companyAId,
-            anchor: b.sideBAnchor,
-            accountCode: b.sideBAccountCode,
-            accountName: 'Intercompany Expense',
-            currency: b.currency,
-            memo: `HGB §305 IC expense elimination vs ${b.companyAId}`,
-          },
-          signedMatched,
-          'CREDIT',
-        );
+        for (const entry of allocA.matched) {
+          pushSignedLine(
+            lines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyAId,
+              counterpartyCompanyId: b.companyBId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Revenue',
+              currency: b.currency,
+              memo: `HGB §305 IC revenue elimination vs ${b.companyBId}`,
+            },
+            entry.amountMinor,
+            'DEBIT',
+          );
+        }
+        for (const entry of allocB.matched) {
+          pushSignedLine(
+            lines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyBId,
+              counterpartyCompanyId: b.companyAId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Expense',
+              currency: b.currency,
+              memo: `HGB §305 IC expense elimination vs ${b.companyAId}`,
+            },
+            entry.amountMinor,
+            'CREDIT',
+          );
+        }
         proposals.push(
           makeProposal(
             `ELIM-${pairKey}`,
@@ -881,8 +1049,8 @@ export class IntercompanyEliminationService {
           companyAId: b.companyAId,
           companyBId: b.companyBId,
           currency: b.currency,
-          sideAAccountCode: b.sideAAccountCode,
-          sideBAccountCode: b.sideBAccountCode,
+          sideAAccountCode: sideAAccountSummary,
+          sideBAccountCode: sideBAccountSummary,
           sideAMinor: b.sideAMinor,
           sideBMinor: b.sideBMinor,
           eliminatedMinor: absMatched,
@@ -892,39 +1060,41 @@ export class IntercompanyEliminationService {
           suspenseAccountCode: accounts.icDriftSuspenseAccountCode,
         });
 
-        const remA = b.sideAMinor - signedMatched;
-        const remB = b.sideBMinor - signedMatched;
         const suspenseLines: Array<Omit<EliminationJournalProposalLine, 'lineNumber'>> = [];
-        pushSignedLine(
-          suspenseLines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyAId,
-            counterpartyCompanyId: b.companyBId,
-            anchor: b.sideAAnchor,
-            accountCode: b.sideAAccountCode,
-            accountName: 'Intercompany Revenue',
-            currency: b.currency,
-            memo: `Unreconciled IC revenue tail cleared to suspense (${pairKey})`,
-          },
-          remA,
-          'DEBIT',
-        );
-        pushSignedLine(
-          suspenseLines,
-          {
-            tenantId: request.tenantId,
-            companyId: b.companyBId,
-            counterpartyCompanyId: b.companyAId,
-            anchor: b.sideBAnchor,
-            accountCode: b.sideBAccountCode,
-            accountName: 'Intercompany Expense',
-            currency: b.currency,
-            memo: `Unreconciled IC expense tail cleared to suspense (${pairKey})`,
-          },
-          remB,
-          'CREDIT',
-        );
+        for (const entry of allocA.remainders) {
+          pushSignedLine(
+            suspenseLines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyAId,
+              counterpartyCompanyId: b.companyBId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Revenue',
+              currency: b.currency,
+              memo: `Unreconciled IC revenue tail cleared to suspense (${pairKey})`,
+            },
+            entry.amountMinor,
+            'DEBIT',
+          );
+        }
+        for (const entry of allocB.remainders) {
+          pushSignedLine(
+            suspenseLines,
+            {
+              tenantId: request.tenantId,
+              companyId: b.companyBId,
+              counterpartyCompanyId: b.companyAId,
+              anchor: entry.anchor,
+              accountCode: entry.accountCode,
+              accountName: 'Intercompany Expense',
+              currency: b.currency,
+              memo: `Unreconciled IC expense tail cleared to suspense (${pairKey})`,
+            },
+            entry.amountMinor,
+            'CREDIT',
+          );
+        }
         pushSignedLine(
           suspenseLines,
           {

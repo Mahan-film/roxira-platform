@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import {
@@ -937,5 +938,228 @@ describe('IntercompanyEliminationService', () => {
     expect(run.proposals[0].balanced).toBe(true);
     expect(run.proposals[0].totalDebitMinor).toBe(3_000n);
     expect(run.proposals[0].totalCreditMinor).toBe(3_000n);
+  });
+
+  it('preserves distinct lines for multiple IC sub-accounts (1150 & 1151) without overwriting account codes', async () => {
+    const { service } = makeHarness(companies);
+
+    const run = await service.runElimination(
+      baseRequest({
+        groupCompanyIds: [CO_PARENT, CO_SUB_1],
+        toleranceMinor: 5_000n,
+        trialBalanceLines: [
+          {
+            tenantId: TENANT_A,
+            companyId: CO_PARENT,
+            branchId: 'br-a',
+            accountCode: '1150',
+            accountNature: 'IC_RECEIVABLE',
+            currency: 'EUR',
+            debitMinor: 15_000n,
+            creditMinor: 0n,
+            counterpartyCompanyId: CO_SUB_1,
+          },
+          {
+            tenantId: TENANT_A,
+            companyId: CO_PARENT,
+            branchId: 'br-b',
+            accountCode: '1151',
+            accountNature: 'IC_RECEIVABLE',
+            currency: 'EUR',
+            debitMinor: 12_000n,
+            creditMinor: 0n,
+            counterpartyCompanyId: CO_SUB_1,
+          },
+          {
+            tenantId: TENANT_A,
+            companyId: CO_SUB_1,
+            accountCode: '2150',
+            accountNature: 'IC_PAYABLE',
+            currency: 'EUR',
+            debitMinor: 0n,
+            creditMinor: 25_000n,
+            counterpartyCompanyId: CO_PARENT,
+          },
+        ],
+      }),
+    );
+
+    expect(run.status).toBe('ELIMINATED_WITH_SUSPENSE');
+    const elim = run.proposals.find((p) => p.category === 'HGB_303_AR_AP')!;
+    expect(elim.balanced).toBe(true);
+    const elim1150 = elim.lines.find((l) => l.accountCode === '1150')!;
+    const elim1151 = elim.lines.find((l) => l.accountCode === '1151')!;
+    const elim2150 = elim.lines.find((l) => l.accountCode === '2150')!;
+    expect(elim1150.creditMinor).toBe(15_000n);
+    expect(elim1150.branchId).toBe('br-a');
+    expect(elim1151.creditMinor).toBe(10_000n);
+    expect(elim1151.branchId).toBe('br-b');
+    expect(elim2150.debitMinor).toBe(25_000n);
+
+    const susp = run.proposals.find((p) => p.category === 'FX_TIMING_SUSPENSE')!;
+    expect(susp.balanced).toBe(true);
+    expect(susp.lines.find((l) => l.accountCode === '1151')!.creditMinor).toBe(2_000n);
+    expect(susp.lines.find((l) => l.accountCode === '1999')!.debitMinor).toBe(2_000n);
+
+    expect(run.suspenseReport.items[0].sideAAccountCode).toBe('1150,1151');
+    expect(run.suspenseReport.items[0].sideBAccountCode).toBe('2150');
+  });
+
+  it('balances mixed-sign sub-accounts cleanly across elimination lines', async () => {
+    const { service } = makeHarness(companies);
+
+    const run = await service.runElimination(
+      baseRequest({
+        groupCompanyIds: [CO_PARENT, CO_SUB_1],
+        trialBalanceLines: [
+          {
+            tenantId: TENANT_A,
+            companyId: CO_PARENT,
+            accountCode: '1150',
+            accountNature: 'IC_RECEIVABLE',
+            currency: 'EUR',
+            debitMinor: 15_000n,
+            creditMinor: 0n,
+            counterpartyCompanyId: CO_SUB_1,
+          },
+          {
+            tenantId: TENANT_A,
+            companyId: CO_PARENT,
+            accountCode: '1151',
+            accountNature: 'IC_RECEIVABLE',
+            currency: 'EUR',
+            debitMinor: 0n,
+            creditMinor: 2_000n,
+            counterpartyCompanyId: CO_SUB_1,
+          },
+          {
+            tenantId: TENANT_A,
+            companyId: CO_SUB_1,
+            accountCode: '2150',
+            accountNature: 'IC_PAYABLE',
+            currency: 'EUR',
+            debitMinor: 0n,
+            creditMinor: 13_000n,
+            counterpartyCompanyId: CO_PARENT,
+          },
+        ],
+      }),
+    );
+
+    expect(run.status).toBe('ELIMINATED');
+    expect(run.proposals).toHaveLength(1);
+    const elim = run.proposals[0];
+    expect(elim.balanced).toBe(true);
+    expect(elim.totalDebitMinor).toBe(15_000n);
+    expect(elim.totalCreditMinor).toBe(15_000n);
+    expect(elim.lines.find((l) => l.accountCode === '1150')!.creditMinor).toBe(15_000n);
+    expect(elim.lines.find((l) => l.accountCode === '1151')!.debitMinor).toBe(2_000n);
+    expect(elim.lines.find((l) => l.accountCode === '2150')!.debitMinor).toBe(13_000n);
+  });
+
+  it('uses 24-hex-char fingerprint slice for runId and canonical decimal strings for bigint', async () => {
+    const { service } = makeHarness(companies);
+    const req = baseRequest({
+      groupCompanyIds: [CO_PARENT, CO_SUB_1],
+      toleranceMinor: 0n,
+      trialBalanceLines: [
+        {
+          tenantId: TENANT_A,
+          companyId: CO_PARENT,
+          accountCode: '1150',
+          accountNature: 'IC_RECEIVABLE',
+          currency: 'EUR',
+          debitMinor: 100n,
+          creditMinor: 0n,
+          counterpartyCompanyId: CO_SUB_1,
+        },
+        {
+          tenantId: TENANT_A,
+          companyId: CO_SUB_1,
+          accountCode: '2150',
+          accountNature: 'IC_PAYABLE',
+          currency: 'EUR',
+          debitMinor: 0n,
+          creditMinor: 100n,
+          counterpartyCompanyId: CO_PARENT,
+        },
+      ],
+    });
+    const run = await service.runElimination(req);
+    expect(run.runId).toBe(`CONSOL-20261231-${run.requestFingerprint.slice(0, 24)}`);
+    expect(run.runId.length).toBe(`CONSOL-20261231-`.length + 24);
+
+    // Canonical JSON uses decimal string "100" (no trailing "n").
+    const expectedCanonical = JSON.stringify({
+      accounts: {
+        icCogsAccountCode: '5100',
+        icDriftSuspenseAccountCode: '1999',
+        icExpenseAccountCode: '6100',
+        icInventoryAccountCode: '1300',
+        icPayableAccountCode: '2150',
+        icReceivableAccountCode: '1150',
+        icRevenueAccountCode: '4100',
+      },
+      groupCompanyIds: [CO_PARENT, CO_SUB_1],
+      inventoryLots: [],
+      periodEndDate: '2026-12-31',
+      relationships: [],
+      reportingCurrency: 'EUR',
+      tenantId: TENANT_A,
+      toleranceMinor: '0',
+      trialBalanceLines: [
+        {
+          accountCode: '1150',
+          accountNature: 'IC_RECEIVABLE',
+          companyId: CO_PARENT,
+          counterpartyCompanyId: CO_SUB_1,
+          creditMinor: '0',
+          currency: 'EUR',
+          debitMinor: '100',
+          tenantId: TENANT_A,
+        },
+        {
+          accountCode: '2150',
+          accountNature: 'IC_PAYABLE',
+          companyId: CO_SUB_1,
+          counterpartyCompanyId: CO_PARENT,
+          creditMinor: '100',
+          currency: 'EUR',
+          debitMinor: '0',
+          tenantId: TENANT_A,
+        },
+      ],
+    });
+    const expectedHash = createHash('sha256').update(expectedCanonical).digest('hex');
+    expect(run.requestFingerprint).toBe(expectedHash);
+  });
+
+  it('rejects impossible calendar ISO dates and inverted relationship date windows', async () => {
+    const { service } = makeHarness(companies);
+
+    await expect(
+      service.runElimination(baseRequest({ periodEndDate: '2026-02-31' })),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      service.runElimination(
+        baseRequest({
+          groupCompanyIds: [CO_PARENT, CO_SUB_1],
+          relationships: [
+            {
+              id: 'rel-inverted',
+              tenantId: TENANT_A,
+              sellerCompanyId: CO_PARENT,
+              buyerCompanyId: CO_SUB_1,
+              relationshipType: 'PARENT_SUBSIDIARY',
+              effectiveFrom: '2026-12-31',
+              effectiveTo: '2026-01-01',
+              active: true,
+            },
+          ],
+          trialBalanceLines: [],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });
