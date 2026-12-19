@@ -8,6 +8,7 @@ import { SystemRole } from '../catalogue';
 import { MembershipsRepository, MembershipWithTenant } from '../repositories/memberships.repository';
 import { AccessService } from './access.service';
 import { AuditService } from './audit.service';
+import { EntitlementService } from './entitlement.service';
 import { EntitlementsService } from './entitlements.service';
 
 /** A user may own at most this many organisations (abuse guard for open signup). */
@@ -27,6 +28,8 @@ export class OrganizationsService {
     private readonly audit: AuditService,
     /** Optional so existing unit tests build the service unchanged. */
     @Optional() private readonly provisioning?: TenantProvisioningService,
+    /** Optional so existing unit tests build the service unchanged. */
+    @Optional() private readonly planEntitlements?: EntitlementService,
   ) {}
 
   listMine(userId: string): Promise<MembershipWithTenant[]> {
@@ -42,6 +45,10 @@ export class OrganizationsService {
     const tenant = await this.tenantsService.create(name);
     await this.memberships.create({ tenantId: tenant.id, userId, roleKey: SystemRole.OWNER, status: 'ACTIVE' });
     await this.entitlements.grantDefaults(tenant.id);
+    // Not fail-open: a tenant without a plan row is refused (403) on every metered feature.
+    if (this.planEntitlements) {
+      await this.planEntitlements.setPlan(tenant.id, this.planEntitlements.getDefaultPlanKey());
+    }
     await this.provisioning?.run(tenant.id);
     const user = await this.users.findById(userId, { callerUserId: userId });
     if (user && !user.tenantId) {
