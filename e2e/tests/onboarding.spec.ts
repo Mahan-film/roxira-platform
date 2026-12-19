@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, fa, findSessionFile, loginAsTestTenant, openApp, SESSION_STORAGE_KEY } from '../app/fixtures';
+import { test, expect, fa, findSessionFile, loginAsTestTenant, openApp, parseFa, SESSION_STORAGE_KEY } from '../app/fixtures';
 import { apiGet } from './m1/import-ui';
 
 /**
@@ -107,16 +107,38 @@ test.describe('T96 · new company onboarding wizard', () => {
     expect(years[0].status).toBe('OPEN');
   });
 
-  test('05 step 3: a chart template ensures the standard accounts', async ({ page }) => {
+  test('05 step 3: a chart template adds the standard accounts', async ({ page }) => {
     await loginAsTestTenant(page, '/app/onboarding');
     await expect(tab(page, 'chart')).toHaveAttribute('aria-current', 'step');
-    const before = await apiGet<unknown[]>(page, 'accounting/accounts');
+    const templates = await apiGet<Array<{ key: string; name: string; accountCount: number }>>(
+      page,
+      'accounting/chart-templates',
+    );
+    expect(templates.length).toBeGreaterThan(0);
+    const chosen = templates[0];
+    // GET accounting/accounts invokes AccountingService.ensureDefaultAccounts (#1614), which lazy-seeds
+    // the default 4-level chart (85 accounts) even on the fresh empty tenant minted by mint_e2e_session.js.
+    const before = await apiGet<Array<{ code: string; level?: string | null }>>(page, 'accounting/accounts');
+    const beforeCodes = new Set(before.map((a) => a.code));
     await page.getByRole('button', { name: /^اعمال قالب/ }).first().click();
-    await expect(page.getByTestId('chart-applied')).toBeVisible();
+    const appliedNotice = page.getByTestId('chart-applied');
+    await expect(appliedNotice).toBeVisible();
+    await expect(appliedNotice).toContainText(`قالب «${chosen.name}» اعمال شد`);
     await expect(tab(page, 'chart')).toContainText('انجام شد');
-    const after = await apiGet<unknown[]>(page, 'accounting/accounts');
-    expect(after.length).toBeGreaterThan(0);
-    expect(after.length).toBeGreaterThanOrEqual(before.length);
+    const after = await apiGet<Array<{ code: string; level?: string | null }>>(page, 'accounting/accounts');
+    const afterCodes = new Set(after.map((a) => a.code));
+    for (const code of beforeCodes) {
+      expect(afterCodes.has(code), `account ${code} must remain after applying ${chosen.key}`).toBe(true);
+    }
+    expect(after).toHaveLength(chosen.accountCount);
+    expect(new Set(after.map((a) => a.level).filter(Boolean))).toEqual(
+      new Set(['GROUP', 'KOL', 'MOEIN', 'TAFSILI']),
+    );
+    const noticeText = (await appliedNotice.textContent()) ?? '';
+    const addedMatch = noticeText.match(/؛\s*([۰-۹\d٬,]+)\s*حساب افزوده شد/);
+    expect(addedMatch, `expected added-account count in "${noticeText}"`).toBeTruthy();
+    expect(parseFa(addedMatch![1])).toBe(after.length - before.length);
+    expect((await onboardingState(page)).steps.chart).toBe('done');
   });
 
   test('06 step 4: opening balances link into the import flow and can be skipped', async ({ page }) => {

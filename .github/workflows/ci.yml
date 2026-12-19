@@ -945,14 +945,16 @@ jobs:
       - name: Mint fresh tenants for the extra acceptance specs (#1473)
         # onboarding needs a company that has never opened the dashboard; the import and voucher specs
         # get their own tenant so they never touch the two M1 tenants above. Run once on shard 1.
+        # output_apps/enterprise_hub/node_modules is already installed by "Backend install, build, fresh migrations".
         if: matrix.shard == 1
         working-directory: output_apps/enterprise_hub
         run: |
           NODE_PATH="$PWD/node_modules" node ../../scripts/ci/mint_e2e_session.js "$RUNNER_TEMP/session.onboarding.json"
           NODE_PATH="$PWD/node_modules" node ../../scripts/ci/mint_e2e_session.js "$RUNNER_TEMP/session.app.json"
       - name: Run onboarding and first-customer-journey specs (#1473)
-        # Same stack and tests/ config as the M1 gate. first-customer-journey signs up its own tenant
-        # through /signup and reads APP_E2E_BASE_URL, not E2E_BASE_URL.
+        # Same stack and tests/ config as the M1 gate. onboarding.spec.ts uses sessionKind: 'm1', which
+        # reads APP_E2E_SESSION_FILE_M1 (e2e/app/fixtures.ts). first-customer-journey signs up its own
+        # tenant through /signup and reads APP_E2E_BASE_URL, not E2E_BASE_URL.
         if: matrix.shard == 1
         working-directory: e2e
         env:
@@ -964,6 +966,8 @@ jobs:
         run: npx playwright test tests/onboarding.spec.ts tests/first-customer-journey.spec.ts --project=chromium --reporter=list,html
       - name: Run import-formats and voucher-actions specs (#1473)
         # These live in e2e/app and need playwright.app.config.ts (testDir ./app, workers 1, chromium+webkit).
+        # 08-import-formats.spec.ts uses sessionKind: 'import' and 13-voucher-actions.spec.ts uses the default
+        # sessionKind: 'seeded'; both fall back to APP_E2E_SESSION_FILE (e2e/app/fixtures.ts).
         # Chromium only here: CI installs chromium only.
         if: matrix.shard == 1
         working-directory: e2e
