@@ -32,16 +32,17 @@ _CHAR_MAP = str.maketrans(
 
 _DIGIT_MAP = str.maketrans(
     "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9"
-    "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669",
-    "01234567890123456789",
+    "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+    "\u0966\u0967\u0968\u0969\u096a\u096b\u096c\u096d\u096e\u096f",
+    "012345678901234567890123456789",
 )
 
 # Arabic/Persian harakat, tanwin, shadda, sukun, superscript alef, tatweel
 _HARAKAT_AND_TATWEEL_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
 
-# Bidi control marks, ALM, soft hyphen, BOM, ZWJ
+# Bidi control marks, ALM, soft hyphen, BOM, ZWSP, ZWJ
 _BIDI_AND_INVISIBLE_RE = re.compile(
-    r"[\u200d\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\u00ad\ufeff]"
+    r"[\u200b\u200d\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\u00ad\ufeff]"
 )
 
 # Collapse multiple ZWNJ into a single ZWNJ
@@ -60,8 +61,8 @@ def normalize_persian_search(text: object) -> str:
     Rules:
     - Unicode NFC normalisation.
     - Arabic ي/ى/ئ -> ی, ك -> ک, ة/ۀ -> ه, hamza-alef (أ/إ/آ/ٱ) -> ا, ؤ -> و.
-    - Persian (۰-۹) and Arabic-Indic (٠-٩) digits -> ASCII 0-9.
-    - Strip harakat/diacritics, tatweel (ـ), and bidi/invisible marks.
+    - Persian (۰-۹), Arabic-Indic (٠-٩), and Devanagari/Eastern (०-९) digits -> ASCII 0-9.
+    - Strip harakat/diacritics, tatweel (ـ), and bidi/zero-width invisible marks (incl. ZWSP U+200B).
     - Collapse repeated ZWNJ and strip ZWNJ at whitespace/punctuation boundaries.
     - Collapse whitespace runs and strip leading/trailing whitespace.
     """
