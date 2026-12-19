@@ -383,6 +383,7 @@ describe('Access by Time Window (#230 / T76)', () => {
           branchId: null,
           branchScoped: false,
           require2fa: false,
+          tenantStatus: 'active',
         }),
       };
       // Real service with an enforced, always-closed schedule: only the owner role exemption lets this through.

@@ -1,8 +1,9 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { LessThanOrEqual, Repository } from 'typeorm';
 import { TenantScope } from '../../access/services/tenant-scope';
 import { TenantEntity } from '../entities/tenant.entity';
+import { TenantStatus } from '../enums/tenant-status.enum';
 
 /**
  * لایه Repository ماژول Tenants — تنها نقطه دسترسی به جدول `tenants`.
@@ -91,6 +92,54 @@ export class TenantsRepository {
     const tenantId = this.requireTenantId(id);
     await this.runScoped(tenantId, async (repo) => {
       await repo.update({ id: tenantId }, { require2fa });
+    });
+  }
+
+  async updateCancellation(
+    id: string,
+    status: TenantStatus,
+    deleteAfter: Date | null,
+    cancelledAt: Date | null,
+    reason: string | null = null,
+  ): Promise<TenantEntity | null> {
+    const tenantId = this.requireTenantId(id);
+    // Keep isActive=true during CANCELLED_READONLY so read/export endpoints remain accessible
+    // through the grace window while AccessGuard blocks writes; markPurged sets isActive=false.
+    return this.runScoped(tenantId, async (repo) => {
+      const res = await repo.update(
+        { id: tenantId },
+        {
+          status,
+          deleteAfter,
+          cancelledAt,
+          cancellationReason: reason,
+        },
+      );
+      if (!res.affected) return null;
+      return repo.findOne({ where: { id: tenantId } });
+    });
+  }
+
+  async findExpiredCancelledTenants(now = new Date()): Promise<TenantEntity[]> {
+    return this.repository.find({
+      where: {
+        status: TenantStatus.CANCELLED_READONLY,
+        deleteAfter: LessThanOrEqual(now),
+      },
+    });
+  }
+
+  async markPurged(id: string): Promise<void> {
+    const tenantId = this.requireTenantId(id);
+    await this.runScoped(tenantId, async (repo) => {
+      await repo.update(
+        { id: tenantId },
+        {
+          status: TenantStatus.PURGED,
+          purgedAt: new Date(),
+          isActive: false,
+        },
+      );
     });
   }
 
