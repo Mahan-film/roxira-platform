@@ -323,6 +323,7 @@ export class InvoicingRepository {
       currency?: InvoiceEntity['currency'];
       direction?: InvoiceEntity['direction'];
       branchId?: string;
+      overdueBefore?: string;
       skip: number;
       take: number;
     },
@@ -355,6 +356,14 @@ export class InvoicingRepository {
       if (options.branchId) {
         query.andWhere('invoice.branchId = :branchId', {
           branchId: options.branchId,
+        });
+      }
+      if (options.overdueBefore) {
+        query.andWhere('invoice.status = :overdueStatus', {
+          overdueStatus: InvoiceStatus.ISSUED,
+        });
+        query.andWhere('invoice.dueDate < :overdueBefore', {
+          overdueBefore: options.overdueBefore,
         });
       }
 

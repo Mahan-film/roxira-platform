@@ -177,6 +177,7 @@ const buildInvoice = (
   id: 'inv-1',
   tenantId: 'tenant-a',
   taxInvoiceNumber: 'TI-1',
+  dueDate: null,
   direction: InvoiceDirection.SALE,
   einvoiceType: EInvoiceType.WITH_BUYER,
   subject: InvoiceSubject.ORIGINAL,
