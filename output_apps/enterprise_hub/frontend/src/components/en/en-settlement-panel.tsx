@@ -161,7 +161,7 @@ export function EnSettlementPanel() {
             min={1}
             value={amount}
             onChange={(event) => setAmount(Number(event.target.value))}
-            className="w-32 rounded-md border border-border bg-card px-2 py-1 text-right font-mono text-sm text-foreground focus:border-emerald-400/50 focus:outline-none"
+            className="w-32 rounded-md border border-border bg-card px-2 py-1 text-end font-mono text-sm text-foreground focus:border-emerald-400/50 focus:outline-none"
           />
         </div>
 

@@ -92,7 +92,7 @@ export function PasskeyLoginButton() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-11 z-[60] w-72 rounded-2xl border border-white/10 bg-[#0B111F] p-4 text-slate-100 shadow-2xl shadow-black/50">
+        <div className="absolute end-0 top-11 z-[60] w-72 rounded-2xl border border-white/10 bg-[#0B111F] p-4 text-slate-100 shadow-2xl shadow-black/50">
           <div className="mb-3 flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-sm font-bold text-white">
               <KeyRound className="size-4 text-indigo-300" />
@@ -114,20 +114,21 @@ export function PasskeyLoginButton() {
               : "Use a hardware security key or a synced passkey."}
           </p>
 
-          <label className="mb-2 block text-[11px] font-semibold text-slate-300">
+          <label htmlFor="passkey-phone" className="mb-2 block text-[11px] font-semibold text-slate-300">
             Phone number (optional)
           </label>
           <input
+            id="passkey-phone"
             value={phone}
             onChange={(event) => setPhone(event.target.value)}
             placeholder="09xxxxxxxxx"
             inputMode="numeric"
             dir="ltr"
-            className="mb-3 h-10 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-slate-100 placeholder:text-slate-600 focus:border-indigo-400/50 focus:outline-none"
+            className="mb-3 h-10 w-full rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-slate-100 placeholder:text-slate-400 focus:border-indigo-400/50 focus:outline-none"
           />
 
           {error && (
-            <p className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+            <p role="alert" className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
               {error}
             </p>
           )}
@@ -151,7 +152,7 @@ export function PasskeyLoginButton() {
             )}
           </button>
 
-          <p className="mt-3 flex items-center justify-center gap-1.5 text-[10px] text-slate-500">
+          <p className="mt-3 flex items-center justify-center gap-1.5 text-[10px] text-slate-400">
             <ShieldCheck className="size-3" />
             Phishing-resistant WebAuthn / FIDO2
           </p>

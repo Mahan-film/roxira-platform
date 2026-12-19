@@ -19,6 +19,7 @@ import { navIcon } from "@/components/app/nav-icons";
 import { BranchSwitcher } from "@/components/app/branch-switcher";
 import { NotificationsButton } from "@/components/app/notifications-button";
 import { useAssistantEnabled } from "@/lib/use-assistant-enabled";
+import { MAIN_CONTENT_ID } from "@/lib/i18n/bidi-a11y";
 import { OPERATOR_ITEMS, SETTINGS_ITEM, activeHref, visibleGroups } from "@/lib/nav-menu";
 import { cn } from "@/lib/utils";
 
@@ -298,6 +299,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       <AccessProvider>
       <ImportHandoffProvider>
         <div className="dark flex min-h-screen flex-1 bg-background text-foreground">
+          <a
+            href={`#${MAIN_CONTENT_ID}`}
+            className="sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-indigo-600 focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-white focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            رفتن به محتوای اصلی
+          </a>
           <aside className="sticky top-0 hidden h-screen w-64 shrink-0 overflow-y-auto overscroll-contain border-e border-border bg-card/60 p-4 lg:block">
             <SidebarContent pathname={pathname} />
           </aside>
@@ -353,7 +360,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               <NotificationsButton />
             </header>
 
-            <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:py-8">
+            <main
+              id={MAIN_CONTENT_ID}
+              tabIndex={-1}
+              className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 outline-none sm:px-6 lg:py-8"
+            >
               <ShellContent pathname={pathname}>{children}</ShellContent>
             </main>
             <FinanceAssistantFab pathname={pathname} />

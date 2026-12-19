@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { EnSiteHeader } from "@/components/en/en-site-header";
 import { EnSettlementPanel } from "@/components/en/en-settlement-panel";
+import { MAIN_CONTENT_ID } from "@/lib/i18n/bidi-a11y";
 import { INTERNATIONAL_CURRENCIES } from "@/types/currency";
 import ModuleSandboxModal, { ModuleKey } from "@/components/en/ModuleSandboxModal";
 
@@ -165,7 +166,7 @@ export default function InternationalPortal() {
       {/* HEADER */}
       <EnSiteHeader onRequestApiAccess={openApiModal} />
 
-      <main className="flex-1">
+      <main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 outline-none">
         {/* HERO SECTION */}
         <section className="relative overflow-hidden border-b border-border">
           <div
@@ -251,7 +252,7 @@ export default function InternationalPortal() {
                 key={key}
                 type="button"
                 onClick={() => setActiveModule(key)}
-                className="group flex flex-col gap-3 rounded-2xl border border-border bg-card p-6 text-left transition-all hover:border-indigo-400/50 hover:bg-card/80 cursor-pointer"
+                className="group flex flex-col gap-3 rounded-2xl border border-border bg-card p-6 text-start transition-all hover:border-indigo-400/50 hover:bg-card/80 cursor-pointer"
               >
                 <span className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted">
                   <Icon className={`size-5 ${accent}`} />
@@ -643,7 +644,7 @@ Request early access and we will contact you.`}</code>
                     value={leadName}
                     onChange={(e) => setLeadName(e.target.value)}
                     disabled={leadLoading}
-                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -656,7 +657,7 @@ Request early access and we will contact you.`}</code>
                     value={leadCompany}
                     onChange={(e) => setLeadCompany(e.target.value)}
                     disabled={leadLoading}
-                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -669,7 +670,7 @@ Request early access and we will contact you.`}</code>
                     value={leadEmail}
                     onChange={(e) => setLeadEmail(e.target.value)}
                     disabled={leadLoading}
-                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
                   />
                 </div>
                 <div>
@@ -682,12 +683,12 @@ Request early access and we will contact you.`}</code>
                     value={leadPhone}
                     onChange={(e) => setLeadPhone(e.target.value)}
                     disabled={leadLoading}
-                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
                   />
                 </div>
 
                 {leadError && (
-                  <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg p-2.5">
+                  <p role="alert" className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg p-2.5">
                     {leadError}
                   </p>
                 )}

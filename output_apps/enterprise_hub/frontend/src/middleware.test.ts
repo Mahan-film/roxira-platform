@@ -5,8 +5,10 @@ import { NextRequest } from "next/server.js";
 
 import { middleware } from "./middleware.ts";
 
-const call = (host: string, path: string) =>
-  middleware(new NextRequest(`https://${host}${path}`, { headers: { host } }));
+const call = (host: string, path: string, extraHeaders: Record<string, string> = {}) =>
+  middleware(
+    new NextRequest(`https://${host}${path}`, { headers: { host, ...extraHeaders } }),
+  );
 const location = (res: Response) => res.headers.get("location");
 
 test("roxira.net: /app and /app/* are served directly by the unified dual-domain shell", () => {
@@ -36,6 +38,26 @@ test("roxira.net: other Iran-only suites still go to /, /admin stays a plain pas
     assert.equal(location(call("roxira.net", path)), "https://roxira.net/", path);
   }
   assert.equal(location(call("roxira.net", "/admin")), null);
+});
+
+test("roxira.net: /app/* preserves CSP headers and resolves host even with loopback x-forwarded-host", () => {
+  const appRes = call("roxira.net", "/app/accounting", {
+    "x-forwarded-host": "127.0.0.1:3001",
+  });
+  assert.equal(location(appRes), null);
+  assert.equal(appRes.headers.get("x-middleware-next"), "1");
+  assert.ok(
+    appRes.headers.get("Content-Security-Policy-Report-Only") ||
+      appRes.headers.get("Content-Security-Policy"),
+  );
+
+  const rootRewrite = call("roxira.net", "/", { "x-forwarded-host": "127.0.0.1:3001" });
+  assert.equal(rootRewrite.headers.get("x-middleware-rewrite")?.endsWith("/en"), true);
+
+  const viaForwardedHost = call("127.0.0.1:3001", "/", {
+    "x-forwarded-host": "roxira.net, 10.0.0.1",
+  });
+  assert.equal(viaForwardedHost.headers.get("x-middleware-rewrite")?.endsWith("/en"), true);
 });
 
 test("roxira.ir keeps serving /app; the Smart Judge domain sends /app to roxira.ir", () => {

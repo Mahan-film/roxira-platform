@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server.js";
 
+import { resolveEffectiveHost } from "./lib/i18n/bidi-a11y.ts";
+
 /**
  * تفکیک دامنه‌ای لایه UI/UX:
  *
@@ -106,7 +108,9 @@ function buildStrictCsp(nonce: string, isHttps: boolean, enforceMode: boolean): 
 
 function routeRequest(request: NextRequest, requestHeaders: Headers): NextResponse {
   const { pathname } = request.nextUrl;
-  const domain = resolveDomain(request.headers.get("host") ?? "");
+  const domain = resolveDomain(
+    resolveEffectiveHost(request.headers.get("x-forwarded-host"), request.headers.get("host")),
+  );
 
   if (domain === "ghazi") {
     // مسیرهای پورتال سازمانی در دامنه قاضی معنا ندارند؛ به همان مسیر روی
@@ -169,7 +173,7 @@ function routeRequest(request: NextRequest, requestHeaders: Headers): NextRespon
     }
     // Serve /app/* directly on roxira.net (RootLayout sets lang="en" dir="ltr").
     if (hasPrefix(pathname, "/app")) {
-      return NextResponse.next();
+      return NextResponse.next({ request: { headers: requestHeaders } });
     }
     // مسیرهای داخلی سازمانی در پورتال بین‌المللی به ریشه بازگردانده می‌شوند تا هیچ نشت دامنه‌ای به دامنه .ir رخ ندهد
     if (ROXIRA_ONLY_PATHS.some((path) => hasPrefix(pathname, path))) {

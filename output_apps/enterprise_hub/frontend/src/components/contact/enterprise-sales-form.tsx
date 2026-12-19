@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { CheckCircle2, Loader2, Send } from "lucide-react";
 
+import { buildErrorDescribedBy } from "@/lib/i18n/bidi-a11y";
+
 type SubmitStatus = "idle" | "submitting" | "success" | "error";
 
 const INQUIRY_ENDPOINT =
@@ -22,7 +24,7 @@ const MODULE_OPTIONS = [
 ];
 
 const INPUT_CLASS =
-  "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none transition-colors placeholder:text-slate-600 focus:border-indigo-400/60 disabled:opacity-60";
+  "mt-2 w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-400/60 disabled:opacity-60";
 
 interface EnterpriseSalesFormProps {
   source?: string;
@@ -50,6 +52,8 @@ export function EnterpriseSalesForm({ source }: EnterpriseSalesFormProps) {
   const [reference, setReference] = useState<string | null>(null);
 
   const submitting = status === "submitting";
+  const nameA11y = buildErrorDescribedBy("name", Boolean(errors.name));
+  const phoneA11y = buildErrorDescribedBy("phone", Boolean(errors.phone));
 
   const toggleModule = (label: string) => {
     setModules((prev) =>
@@ -148,9 +152,15 @@ export function EnterpriseSalesForm({ source }: EnterpriseSalesFormProps) {
             value={name}
             disabled={submitting}
             onChange={(event) => setName(event.target.value)}
+            aria-invalid={nameA11y["aria-invalid"]}
+            aria-describedby={nameA11y["aria-describedby"]}
             className={INPUT_CLASS}
           />
-          {errors.name && <p className="mt-1.5 text-[11px] text-rose-400">{errors.name}</p>}
+          {errors.name && (
+            <p id={nameA11y.errorId} role="alert" className="mt-1.5 text-[11px] text-rose-400">
+              {errors.name}
+            </p>
+          )}
         </div>
 
         <div>
@@ -166,9 +176,15 @@ export function EnterpriseSalesForm({ source }: EnterpriseSalesFormProps) {
             disabled={submitting}
             onChange={(event) => setPhone(event.target.value)}
             placeholder="0912 000 0000"
+            aria-invalid={phoneA11y["aria-invalid"]}
+            aria-describedby={phoneA11y["aria-describedby"]}
             className={`${INPUT_CLASS} font-mono`}
           />
-          {errors.phone && <p className="mt-1.5 text-[11px] text-rose-400">{errors.phone}</p>}
+          {errors.phone && (
+            <p id={phoneA11y.errorId} role="alert" className="mt-1.5 text-[11px] text-rose-400">
+              {errors.phone}
+            </p>
+          )}
         </div>
 
         <fieldset className="sm:col-span-2">
@@ -200,7 +216,7 @@ export function EnterpriseSalesForm({ source }: EnterpriseSalesFormProps) {
       </div>
 
       {status === "error" && submitError && (
-        <p className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-[11px] text-rose-200">
+        <p role="alert" className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-[11px] text-rose-200">
           {submitError}
         </p>
       )}
