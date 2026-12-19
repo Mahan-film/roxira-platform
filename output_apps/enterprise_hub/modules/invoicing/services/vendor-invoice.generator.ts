@@ -51,7 +51,7 @@ export interface VendorInvoiceLineItem {
 
 /**
  * Effective-dated tax treatment rule.
- * Facts are requires-primary-check: never hardcoded, dynamically effective-dated.
+ * Built-in statutory baselines are effective-dated; call `registerRule()` to add or override rules.
  */
 export interface EffectiveTaxTreatmentRule {
   jurisdiction: string;
@@ -151,7 +151,15 @@ export function getCurrencyExponent(currency: Currency | string): number {
   return 2;
 }
 
-function divideHalfUp(numerator: bigint, denominator: bigint): bigint {
+/**
+ * Exact BigInt half-up rounding **away from zero** (e.g. `1.5 -> 2`, `-1.5 -> -2`),
+ * matching statutory tax and minor-unit rounding policy (not banker's half-even rounding).
+ * Requires `denominator > 0n`.
+ */
+export function divideHalfUp(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) {
+    throw new BadRequestException('Rounding denominator must be a positive integer.');
+  }
   if (numerator >= 0n) {
     return (numerator + denominator / 2n) / denominator;
   }
@@ -328,7 +336,7 @@ export class EffectiveTaxTreatmentRegistry {
     },
   ];
 
-  /** Register or update a statutory tax treatment rule dynamically (no hardcoding). */
+  /** Register or update a statutory tax treatment rule dynamically (overrides built-in baseline rules sharing the same key). */
   registerRule(rule: EffectiveTaxTreatmentRule): void {
     const existingIdx = this.rules.findIndex(
       (r) =>
@@ -811,7 +819,8 @@ export class VendorInvoiceGenerator {
   /**
    * Adapts a bigint `VendorInvoiceDocument` to `CreateInvoiceDto` (modules/invoicing/dto/create-invoice.dto.ts),
    * whose wire contract defines `InvoiceItemDto.unitPrice: number` and `vatRate?: number`.
-   * Uses `fromMinor` (modules/accounting/money.ts) for 2-decimal currencies and guards > 2^51 minor units.
+   * Uses `minorToExactMajorString` + `decimalTextToWireNumber` for ISO 4217 exponents (0/2/3 decimals)
+   * and guards `|unitPriceMinor| > Number.MAX_SAFE_INTEGER` (2^53 - 1).
    */
   toLedgerCreateInvoiceDto(doc: VendorInvoiceDocument): CreateInvoiceDto {
     const sellerInfo: InvoicePartyInfoDto = {

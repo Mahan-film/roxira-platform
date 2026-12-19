@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Currency } from '../../currency/enums/currency.enum';
 import { InvoiceDirection, InvoiceSubject } from '../enums/invoice-kind.enum';
+import { ISO_4217_CURRENCY_EXPONENTS } from '../../country_packs/currency-exponents';
 import {
   EffectiveTaxTreatmentRegistry,
   GaplessNumberSequencer,
@@ -8,6 +9,7 @@ import {
   PostgresSequencerStore,
   VendorInvoiceGenerator,
   VendorInvoiceRequest,
+  divideHalfUp,
   getCurrencyExponent,
   multiplyMinorByQuantity,
   minorToExactMajorString,
@@ -541,14 +543,47 @@ describe('VendorInvoiceGenerator (T321 / R31)', () => {
       expect(() => generator.toLedgerCreateInvoiceDto(hugeDoc)).toThrow(/exceed IEEE 754 safe integer limit/);
     });
 
+    it('divideHalfUp enforces explicit half-up away-from-zero rounding and rejects non-positive denominator', () => {
+      expect(divideHalfUp(3n, 2n)).toBe(2n);
+      expect(divideHalfUp(-3n, 2n)).toBe(-2n);
+      expect(divideHalfUp(15n, 10n)).toBe(2n);
+      expect(divideHalfUp(-15n, 10n)).toBe(-2n);
+      expect(divideHalfUp(14n, 10n)).toBe(1n);
+      expect(divideHalfUp(-14n, 10n)).toBe(-1n);
+      expect(divideHalfUp(0n, 10n)).toBe(0n);
+      expect(() => divideHalfUp(1n, 0n)).toThrow(BadRequestException);
+      expect(() => divideHalfUp(1n, -2n)).toThrow(BadRequestException);
+    });
+
     it('correctly resolves currency exponents for standard ISO, 0-decimal, 3-decimal, and IRT', () => {
+      // Directly assert the authoritative ISO 4217 exponent map entries
+      expect(ISO_4217_CURRENCY_EXPONENTS.CLP).toBe(0);
+      expect(ISO_4217_CURRENCY_EXPONENTS.IRR).toBe(0);
+      expect(ISO_4217_CURRENCY_EXPONENTS.JPY).toBe(0);
+      expect(ISO_4217_CURRENCY_EXPONENTS.KRW).toBe(0);
+      expect(ISO_4217_CURRENCY_EXPONENTS.VND).toBe(0);
+      expect(ISO_4217_CURRENCY_EXPONENTS.AED).toBe(2);
+      expect(ISO_4217_CURRENCY_EXPONENTS.EUR).toBe(2);
+      expect(ISO_4217_CURRENCY_EXPONENTS.GBP).toBe(2);
+      expect(ISO_4217_CURRENCY_EXPONENTS.MYR).toBe(2);
+      expect(ISO_4217_CURRENCY_EXPONENTS.USD).toBe(2);
+      expect(ISO_4217_CURRENCY_EXPONENTS.BHD).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.IQD).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.JOD).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.KWD).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.LYD).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.OMR).toBe(3);
+      expect(ISO_4217_CURRENCY_EXPONENTS.TND).toBe(3);
+
       expect(getCurrencyExponent('IRT')).toBe(0);
       expect(getCurrencyExponent('IRR')).toBe(0);
       expect(getCurrencyExponent('CLP')).toBe(0);
+      expect(getCurrencyExponent('JPY')).toBe(0);
       expect(getCurrencyExponent('JOD')).toBe(3);
       expect(getCurrencyExponent('KWD')).toBe(3);
       expect(getCurrencyExponent('EUR')).toBe(2);
       expect(getCurrencyExponent('USD')).toBe(2);
+      expect(getCurrencyExponent('MYR')).toBe(2);
       expect(EU_MEMBER_COUNTRIES.has('DE')).toBe(true);
       expect(EU_MEMBER_COUNTRIES.has('US')).toBe(false);
     });

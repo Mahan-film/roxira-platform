@@ -41,13 +41,27 @@ describePg('fin_document_counters & PostgresSequencerStore (NOSUPERUSER NOBYPASS
     await testDb?.cleanup();
   });
 
-  it('enables FORCE ROW LEVEL SECURITY on fin_document_counters', async () => {
+  it('enables FORCE ROW LEVEL SECURITY and tenant policy on fin_document_counters', async () => {
     const [row] = await testDb.rawQuery<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
       `SELECT relrowsecurity, relforcerowsecurity
        FROM pg_class
        WHERE relname = 'fin_document_counters'`,
     );
     expect(row).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
+
+    const policies = await testDb.rawQuery<{
+      policyname: string;
+      qual: string | null;
+      with_check: string | null;
+    }>(
+      `SELECT policyname, qual, with_check
+       FROM pg_policies
+       WHERE tablename = 'fin_document_counters'`,
+    );
+    expect(policies).toHaveLength(1);
+    expect(policies[0].policyname).toBe('fin_document_counters_tenant');
+    expect(policies[0].qual).toContain('app.tenant_id');
+    expect(policies[0].with_check).toContain('app.tenant_id');
   });
 
   it('allocates gapless consecutive numbers under concurrency and leaves no gap on rollback', async () => {
