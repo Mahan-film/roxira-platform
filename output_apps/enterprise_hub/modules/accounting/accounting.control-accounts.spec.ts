@@ -482,6 +482,26 @@ describe('T226 Control accounts are system-posted only', () => {
       expect(entry.entryNumber).toBe('SYS-ALL-1');
     });
 
+    it('fails closed when isSystem: true is paired with actorUserId: null or empty string', async () => {
+      for (const actorUserId of [null, '']) {
+        await expect(
+          service.createJournalEntry(
+            TENANT_ID,
+            {
+              entryNumber: `SYS-NULL-${actorUserId === null ? 'NULL' : 'EMPTY'}`,
+              description: 'تلاش دور زدن حساب کنترلی با actorUserId تهی',
+              lines: [
+                { accountCode: '1020', debit: 1000, credit: 0 },
+                { accountCode: '4010', debit: 0, credit: 1000 },
+              ],
+            },
+            undefined,
+            { isSystem: true, actorUserId },
+          ),
+        ).rejects.toThrow(ControlAccountPostingException);
+      }
+    });
+
     it('TreasuryLedgerPostingAdapter passes isSystem: true when posting to AR/AP', async () => {
       const createSpy = jest.spyOn(service, 'createJournalEntry');
       const adapter = new TreasuryLedgerPostingAdapter(service, {

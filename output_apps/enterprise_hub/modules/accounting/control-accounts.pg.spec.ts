@@ -9,7 +9,7 @@ import 'reflect-metadata';
 import { CalendarService } from '../calendar/calendar.service';
 import { CurrencyService } from '../currency/services/currency.service';
 import { createTestDatabase, describePg, TEST_T1 as T1, TEST_T2 as T2, TestDatabaseContext } from '../../test/support/test-pg';
-import { AddSystemPostedOnlyToChartOfAccounts1789900099000 } from '../../migrations/1789900099000-AddSystemPostedOnlyToChartOfAccounts';
+import { AddSystemPostedOnlyToChartOfAccounts1789900171000 } from '../../migrations/1789900171000-AddSystemPostedOnlyToChartOfAccounts';
 import { ControlAccountPostingException } from './exceptions/ledger.exceptions';
 import { AccountingRepository } from './repositories/accounting.repository';
 import { FiscalYearRepository } from './repositories/fiscal-year.repository';
@@ -184,7 +184,7 @@ describePg('Control accounts & server-side adjustment period on PostgreSQL (roxi
   });
 
   it('backfills system_posted_only on pre-existing tenant rows during migration up() under FORCE RLS', async () => {
-    const migration = new AddSystemPostedOnlyToChartOfAccounts1789900099000();
+    const migration = new AddSystemPostedOnlyToChartOfAccounts1789900171000();
     const qr = testDb.owner.createQueryRunner();
     await qr.connect();
     try {

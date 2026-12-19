@@ -35,7 +35,7 @@ import { CurrencyService } from '../../currency/services/currency.service';
 import {
   FX_SCALE,
 } from '../constants/accounting.constants';
-import { isControlAccount, isControlReportLine } from '../constants/iran-chart-template';
+import { isControlAccount } from '../constants/iran-chart-template';
 import {
   ControlAccountPostingException,
   DuplicateEntryNumberError,
@@ -902,9 +902,9 @@ export class AccountingService {
     options?: PostEntryOptions,
     manager?: EntityManager,
   ): Promise<void> {
-    // Programmatic service-to-service calls (posting rules, banking, treasury) set isSystem: true.
-    // User-initiated requests (which carry actorUserId) must never bypass control accounts.
-    if (options?.isSystem === true && !options?.actorUserId) {
+    // Programmatic service-to-service calls (posting rules, banking, treasury) set isSystem: true
+    // and omit actorUserId (undefined). Explicitly passing null, empty string, or a user id fails closed.
+    if (options?.isSystem === true && options.actorUserId === undefined) {
       return;
     }
     const controlViolations = accounts.filter((acc) => acc.systemPostedOnly);

@@ -436,6 +436,8 @@ export class CaptureService {
           .filter((code): code is string => Boolean(code)),
       ),
     );
+    // Early UX rejection before building the voucher; assertControlAccountsAllowed also re-checks
+    // systemPostedOnly inside createJournalEntry at post time (guards against concurrent flag flips).
     if (itemCodes.length > 0) {
       const accounts = await this.accounting.findAccountsByCodes(tenantId, itemCodes);
       const systemPosted = accounts.filter((acc) => acc.systemPostedOnly);

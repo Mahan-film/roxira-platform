@@ -1,13 +1,13 @@
 import { QueryRunner } from 'typeorm';
-import { AddSystemPostedOnlyToChartOfAccounts1789900099000 } from '../../migrations/1789900099000-AddSystemPostedOnlyToChartOfAccounts';
+import { AddSystemPostedOnlyToChartOfAccounts1789900171000 } from '../../migrations/1789900171000-AddSystemPostedOnlyToChartOfAccounts';
 
-describe('AddSystemPostedOnlyToChartOfAccounts1789900099000', () => {
-  let migration: AddSystemPostedOnlyToChartOfAccounts1789900099000;
+describe('AddSystemPostedOnlyToChartOfAccounts1789900171000', () => {
+  let migration: AddSystemPostedOnlyToChartOfAccounts1789900171000;
   let queries: string[];
   let runner: QueryRunner;
 
   beforeEach(() => {
-    migration = new AddSystemPostedOnlyToChartOfAccounts1789900099000();
+    migration = new AddSystemPostedOnlyToChartOfAccounts1789900171000();
     queries = [];
     runner = {
       query: jest.fn(async (sql: string) => {
