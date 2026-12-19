@@ -9,6 +9,9 @@ pub const MAX_CANDIDATES: usize = 128;
 /// Strict maximum number of token vectors per query or candidate document.
 pub const MAX_TOKENS: usize = 512;
 
+/// Strict maximum total token vectors across `query_tokens` and all `candidates`.
+pub const MAX_TOTAL_TOKENS: usize = 16_384;
+
 /// Strict maximum HTTP request body size (4 MiB) for loopback sidecar endpoints.
 pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -321,11 +324,22 @@ pub fn handle_maxsim_rerank(req: &MaxSimRerankRequest) -> Result<MaxSimRerankRes
     }
 
     let dim = validate_token_matrix(&req.query_tokens, None, "query")?;
+    let mut total_tokens = req.query_tokens.len();
     for (idx, cand) in req.candidates.iter().enumerate() {
         if cand.tokens.len() > MAX_TOKENS {
             return Err(EmbedError::PayloadTooLarge(format!(
                 "candidate {idx} tokens length {} exceeds max_tokens {MAX_TOKENS}",
                 cand.tokens.len()
+            )));
+        }
+        total_tokens = total_tokens.checked_add(cand.tokens.len()).ok_or_else(|| {
+            EmbedError::PayloadTooLarge(format!(
+                "total tokens overflow exceeds max_total_tokens {MAX_TOTAL_TOKENS}"
+            ))
+        })?;
+        if total_tokens > MAX_TOTAL_TOKENS {
+            return Err(EmbedError::PayloadTooLarge(format!(
+                "total tokens {total_tokens} exceeds max_total_tokens {MAX_TOTAL_TOKENS}"
             )));
         }
         let _ = validate_token_matrix(&cand.tokens, Some(dim), &format!("candidate[{idx}]"))?;

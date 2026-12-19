@@ -8,6 +8,7 @@ pub use maxsim::{
     l2_normalize, l2_normalize_matrix, maxsim_rerank, quantize_int8, quantize_matrix_int8,
     Int8QuantizedVector, Int8TokenMatrix, MaxSimCandidate, MaxSimPrecision, MaxSimRankedItem,
     MaxSimRerankRequest, MaxSimRerankResponse, MAX_CANDIDATES, MAX_HTTP_BODY_BYTES, MAX_TOKENS,
+    MAX_TOTAL_TOKENS,
 };
 pub use supply_chain::{
     compute_file_sha256, is_valid_commit_sha40, is_valid_sha256_hex, verify_model_dir,
@@ -510,6 +511,7 @@ fn write_http_response(stream: &mut TcpStream, status: u16, json_body: &str) {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        411 => "Length Required",
         413 => "Payload Too Large",
         _ => "Internal Server Error",
     };
@@ -534,7 +536,7 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
-    let mut content_length: usize = 0;
+    let mut content_length: Option<usize> = None;
     loop {
         let mut hdr = String::new();
         match reader.read_line(&mut hdr) {
@@ -549,7 +551,21 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
                     .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
                 {
                     match v.trim().parse::<usize>() {
-                        Ok(len) => content_length = len,
+                        Ok(len) => {
+                            if let Some(prev) = content_length {
+                                if prev != len {
+                                    drop(reader);
+                                    write_http_response(
+                                        &mut stream,
+                                        400,
+                                        &json_error_body("conflicting content-length headers"),
+                                    );
+                                    let _ = stream.shutdown(Shutdown::Both);
+                                    return;
+                                }
+                            }
+                            content_length = Some(len);
+                        }
                         Err(_) => {
                             drop(reader);
                             write_http_response(
@@ -565,6 +581,20 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
             }
         }
     }
+    let content_length = match content_length {
+        Some(len) => len,
+        None if method.eq_ignore_ascii_case("POST") => {
+            drop(reader);
+            write_http_response(
+                &mut stream,
+                411,
+                &json_error_body("content-length header is required for POST requests"),
+            );
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+        None => 0,
+    };
     if content_length > MAX_HTTP_BODY_BYTES {
         drop(reader);
         write_http_response(
@@ -588,20 +618,32 @@ fn handle_client(mut stream: TcpStream, backend: &dyn EmbeddingBackend) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-/// Ensures the sidecar only ever binds to a loopback interface (`127.0.0.1`, `::1`, or `localhost`).
-pub fn validate_loopback_bind(bind_addr: &str) -> Result<SocketAddr, EmbedError> {
-    let mut addrs = bind_addr.to_socket_addrs().map_err(|e| {
-        EmbedError::InvalidPayload(format!("invalid bind address '{bind_addr}': {e}"))
-    })?;
-    let addr = addrs.next().ok_or_else(|| {
+fn require_all_loopback(
+    bind_addr: &str,
+    addrs: &[SocketAddr],
+) -> Result<SocketAddr, EmbedError> {
+    let first = *addrs.first().ok_or_else(|| {
         EmbedError::InvalidPayload(format!("no socket address for '{bind_addr}'"))
     })?;
-    if !addr.ip().is_loopback() {
-        return Err(EmbedError::InvalidPayload(format!(
-            "refusing non-loopback bind address '{addr}': sidecar is loopback-only"
-        )));
+    for addr in addrs {
+        if !addr.ip().is_loopback() {
+            return Err(EmbedError::InvalidPayload(format!(
+                "refusing non-loopback bind address '{addr}': sidecar is loopback-only"
+            )));
+        }
     }
-    Ok(addr)
+    Ok(first)
+}
+
+/// Ensures the sidecar only ever binds to a loopback interface (`127.0.0.1`, `::1`, or `localhost`).
+pub fn validate_loopback_bind(bind_addr: &str) -> Result<SocketAddr, EmbedError> {
+    let addrs: Vec<SocketAddr> = bind_addr
+        .to_socket_addrs()
+        .map_err(|e| {
+            EmbedError::InvalidPayload(format!("invalid bind address '{bind_addr}': {e}"))
+        })?
+        .collect();
+    require_all_loopback(bind_addr, &addrs)
 }
 
 pub fn serve_loopback(
@@ -1235,11 +1277,108 @@ mod golden_tests {
     }
 
     #[test]
+    fn maxsim_rejects_total_tokens_exceeding_bound_with_413() {
+        let backend = DeterministicQuantizedBackend;
+        // 33 candidates * 500 tokens = 16,500 > MAX_TOTAL_TOKENS (16,384),
+        // while both candidates.len() <= MAX_CANDIDATES and per-item tokens.len() <= MAX_TOKENS.
+        let candidates: Vec<MaxSimCandidate> = (0..33)
+            .map(|i| MaxSimCandidate {
+                id: format!("c{i}"),
+                tokens: vec![vec![1.0_f32, 0.0]; 500],
+            })
+            .collect();
+        let req = MaxSimRerankRequest {
+            query_tokens: vec![vec![1.0_f32, 0.0]; 4],
+            candidates,
+            top_k: None,
+            precision: MaxSimPrecision::I8,
+            normalize: false,
+        };
+        let err = handle_maxsim_rerank(&req).unwrap_err();
+        assert!(matches!(err, EmbedError::PayloadTooLarge(_)));
+
+        let body = serde_json::to_string(&req).unwrap();
+        let (status, resp) = dispatch_http_request(&backend, "POST", "/v1/rerank/maxsim", &body);
+        assert_eq!(status, 413);
+        assert!(resp.contains("max_total_tokens"));
+    }
+
+    #[test]
+    fn supply_chain_iterative_walk_handles_deep_directory_and_skips_manifest_recheck() {
+        let dir = TempDir::new("sc-deep");
+        let mut nested = dir.path.clone();
+        for _ in 0..120 {
+            nested = nested.join("d");
+        }
+        fs::create_dir_all(&nested).unwrap();
+        let deep_cfg = nested.join("config.json");
+        fs::write(&deep_cfg, r#"{"hidden_size":64,"trust_remote_code":false}"#).unwrap();
+        let model_path = dir.path.join("model.onnx");
+        fs::write(&model_path, b"onnx-weights").unwrap();
+        let rel_cfg = deep_cfg
+            .strip_prefix(&dir.path)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let mut files = BTreeMap::new();
+        files.insert("model.onnx".to_string(), compute_file_sha256(&model_path).unwrap());
+        files.insert(rel_cfg, compute_file_sha256(&deep_cfg).unwrap());
+        let manifest_path = write_manifest(&dir.path, VALID_REV, files);
+        let report = verify_model_dir(&dir.path, &manifest_path).unwrap();
+        assert_eq!(report.status, "verified");
+        assert_eq!(report.verified_files, 2);
+
+        // Verify a forbidden extension deep in the tree is still caught iteratively.
+        let deep_bad = nested.join("evil.pkl");
+        fs::write(&deep_bad, b"bad").unwrap();
+        let err = verify_model_dir(&dir.path, &manifest_path).unwrap_err();
+        assert!(matches!(err, SupplyChainError::ForbiddenExtension { .. }));
+    }
+
+    #[test]
     fn loopback_guard_refuses_non_loopback_bind_addresses() {
         assert!(validate_loopback_bind("127.0.0.1:0").is_ok());
         assert!(validate_loopback_bind("[::1]:0").is_ok());
         assert!(validate_loopback_bind("0.0.0.0:8089").is_err());
         assert!(validate_loopback_bind("[::]:8089").is_err());
+
+        // Multi-address resolution must reject empty lists and any non-loopback entry.
+        assert!(require_all_loopback("empty:0", &[]).is_err());
+        let mixed: Vec<SocketAddr> = vec![
+            "127.0.0.1:8089".parse().unwrap(),
+            "192.0.2.10:8089".parse().unwrap(),
+        ];
+        assert!(require_all_loopback("mixed:8089", &mixed).is_err());
+        let both_loopback: Vec<SocketAddr> = vec![
+            "127.0.0.1:8089".parse().unwrap(),
+            "[::1]:8089".parse().unwrap(),
+        ];
+        assert!(require_all_loopback("localhost:8089", &both_loopback).is_ok());
+    }
+
+    #[test]
+    fn loopback_http_requires_content_length_on_post() {
+        let backend = build_backend(BackendMode::Deterministic, Path::new("/tmp/nonexistent"));
+        let (addr, handle) = serve_loopback_with_bound_addr("127.0.0.1:0", backend, 1).unwrap();
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let raw_req = "POST /embed HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n{\"inputs\":[\"hi\"]}";
+        s.write_all(raw_req.as_bytes()).unwrap();
+        s.flush().unwrap();
+        let _ = s.shutdown(Shutdown::Write);
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        let status = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse::<u16>()
+            .unwrap_or(0);
+        assert_eq!(status, 411);
+        handle.join().unwrap().unwrap();
     }
 
     #[test]

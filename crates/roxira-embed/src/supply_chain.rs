@@ -329,53 +329,57 @@ fn resolve_no_symlink_child(
     Ok(canonical_target)
 }
 
-/// Recursively walks `dir` using `symlink_metadata` (never following symlinks) to reject
-/// unlisted symlinks, forbidden extensions (`.bin`, `.pt`, `.pth`, `.pkl`, `.pickle`, `.py`, ...),
-/// and any JSON config enabling `trust_remote_code: true`.
+/// Iteratively walks `root_dir` using an explicit stack and `symlink_metadata` (never following
+/// symlinks) to reject unlisted symlinks, forbidden extensions (`.bin`, `.pt`, `.pth`, `.pkl`,
+/// `.pickle`, `.py`, ...), and any JSON config enabling `trust_remote_code: true`.
+/// Skips re-inspecting `canonical_manifest_path`, which `load_manifest` has already validated.
 fn audit_model_dir_tree(
     canonical_root: &Path,
-    dir: &Path,
     canonical_manifest_path: &Path,
 ) -> Result<(), SupplyChainError> {
-    let entries = fs::read_dir(dir).map_err(|e| SupplyChainError::Io {
-        path: dir.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|e| SupplyChainError::Io {
+    let mut stack: Vec<PathBuf> = vec![canonical_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| SupplyChainError::Io {
             path: dir.display().to_string(),
             reason: e.to_string(),
         })?;
-        let path = entry.path();
-        let rel_display = path
-            .strip_prefix(canonical_root)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        let meta = fs::symlink_metadata(&path).map_err(|e| SupplyChainError::Io {
-            path: rel_display.clone(),
-            reason: e.to_string(),
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err(SupplyChainError::SymlinkForbidden(rel_display));
-        }
-        if meta.file_type().is_dir() {
-            audit_model_dir_tree(canonical_root, &path, canonical_manifest_path)?;
-            continue;
-        }
-        let ext = lowercase_extension(&rel_display).unwrap_or_default();
-        if FORBIDDEN_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(SupplyChainError::ForbiddenExtension {
-                path: rel_display,
-                ext,
-            });
-        }
-        if ext == "json" {
-            let canonical_file = fs::canonicalize(&path).map_err(|e| SupplyChainError::Io {
+        for entry in entries {
+            let entry = entry.map_err(|e| SupplyChainError::Io {
+                path: dir.display().to_string(),
+                reason: e.to_string(),
+            })?;
+            let path = entry.path();
+            let rel_display = path
+                .strip_prefix(canonical_root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            let meta = fs::symlink_metadata(&path).map_err(|e| SupplyChainError::Io {
                 path: rel_display.clone(),
                 reason: e.to_string(),
             })?;
-            if canonical_file != canonical_manifest_path {
+            if meta.file_type().is_symlink() {
+                return Err(SupplyChainError::SymlinkForbidden(rel_display));
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let ext = lowercase_extension(&rel_display).unwrap_or_default();
+            if FORBIDDEN_EXTENSIONS.contains(&ext.as_str()) {
+                return Err(SupplyChainError::ForbiddenExtension {
+                    path: rel_display,
+                    ext,
+                });
+            }
+            if ext == "json" {
+                let canonical_file = fs::canonicalize(&path).map_err(|e| SupplyChainError::Io {
+                    path: rel_display.clone(),
+                    reason: e.to_string(),
+                })?;
+                if canonical_file == canonical_manifest_path {
+                    continue;
+                }
                 inspect_json_for_trust_remote_code(&path, &rel_display)?;
             }
         }
@@ -484,7 +488,7 @@ pub fn verify_model_dir(
 
     // Step 1: Audit entire model directory tree for unlisted symlinks, forbidden extensions,
     // and any JSON config containing `trust_remote_code: true`.
-    audit_model_dir_tree(&canonical_root, &canonical_root, &canonical_manifest)?;
+    audit_model_dir_tree(&canonical_root, &canonical_manifest)?;
 
     // Step 2: Verify every manifest entry strictly (extension allowlist, no traversal/symlink,
     // SHA-256 match).
@@ -499,7 +503,7 @@ pub fn verify_model_dir(
         }
         let target = resolve_no_symlink_child(&canonical_root, &rel_path, rel_str)?;
         let ext = lowercase_extension(rel_str).unwrap_or_default();
-        if ext == "json" {
+        if ext == "json" && target != canonical_manifest {
             inspect_json_for_trust_remote_code(&target, rel_str)?;
         }
         let actual_digest = compute_file_sha256(&target)?;
