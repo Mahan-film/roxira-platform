@@ -15,6 +15,7 @@ import {
   describePg,
   TestDatabaseContext,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from '../accounting/testing/noop-dimension-service';
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -30,7 +31,7 @@ describePg('Cash boxes and POS settlements on PostgreSQL (T54)', () => {
     testDb = await createTestDatabase('cashbox_pg');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     acctRepo = new AccountingRepository(testDb.scope);
-    const accounting = new AccountingService(acctRepo, currency);
+    const accounting = new AccountingService(acctRepo, currency, undefined, undefined, noopDimensionService);
     const postingRepo = new PostingRulesRepository(testDb.scope);
     const postingRules = new PostingRulesService(postingRepo, accounting);
     cashBoxService = new CashBoxService(testDb.scope, postingRules);

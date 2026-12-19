@@ -11,6 +11,7 @@ import {
   TEST_T1 as T1,
   TEST_T2 as T2,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 describePg('Dual-Amount Ledger & FX Rates on PostgreSQL (T138)', () => {
   let testDb: TestDatabaseContext;
@@ -24,7 +25,7 @@ describePg('Dual-Amount Ledger & FX Rates on PostgreSQL (T138)', () => {
       round: (v: number) => v,
     } as unknown as CurrencyService;
     repository = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repository, currency);
+    accounting = new AccountingService(repository, currency, undefined, undefined, noopDimensionService);
   }, 120000);
 
   afterAll(async () => {

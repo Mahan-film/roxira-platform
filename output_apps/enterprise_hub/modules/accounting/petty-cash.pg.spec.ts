@@ -16,6 +16,7 @@ import {
   describePg,
   TestDatabaseContext,
 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const T1 = '66666666-6666-4666-8666-666666666666';
 const T2 = '77777777-7777-4777-8777-777777777777';
@@ -31,7 +32,7 @@ describePg('Petty cash on PostgreSQL', () => {
     testDb = await createTestDatabase('pc');
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     const repo = new AccountingRepository(testDb.scope);
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     reports = new FinancialReportsService(repo, new FiscalYearRepository(testDb.app), new LedgerReportRepository(testDb.scope));
     engine = new PostingRulesService(new PostingRulesRepository(testDb.scope), accounting);
     petty = new PettyCashService(new PettyCashRepository(testDb.app), repo, accounting, {

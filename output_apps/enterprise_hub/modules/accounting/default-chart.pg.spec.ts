@@ -7,6 +7,7 @@ import { AccountingRepository } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
 import { ChartTemplateService } from './services/chart-template.service';
 import { createTestDatabase, describePg, TestDatabaseContext, TEST_T1 as T1, TEST_T2 as T2 } from '../../test/support/test-pg';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 /** #1614: a new company starts with the default 4-level chart, by sign-up hook or by first use. */
 describePg('Default 4-level chart at sign-up (#1614)', () => {
@@ -29,7 +30,7 @@ describePg('Default 4-level chart at sign-up (#1614)', () => {
     const currency = { convert: (v: number) => v, round: (v: number) => v } as unknown as CurrencyService;
     repo = new AccountingRepository(testDb.scope);
     provisioning = new TenantProvisioningService();
-    accounting = new AccountingService(repo, currency);
+    accounting = new AccountingService(repo, currency, undefined, undefined, noopDimensionService);
     templates = new ChartTemplateService(repo, provisioning);
     templates.onModuleInit();
   }, 120000);

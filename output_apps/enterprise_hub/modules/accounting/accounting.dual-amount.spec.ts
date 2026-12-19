@@ -12,6 +12,7 @@ import {
 } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
 import { minorToDecimal } from './money';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const currencyService = {
   convert: (value: number) => value,
@@ -220,6 +221,9 @@ describe('AccountingService - Dual-Amount Ledger & FX Rates (T138)', () => {
     service = new AccountingService(
       repo as unknown as AccountingRepository,
       currencyService,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
   });
 

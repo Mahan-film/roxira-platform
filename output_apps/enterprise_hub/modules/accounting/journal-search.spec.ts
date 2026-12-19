@@ -7,6 +7,7 @@ import { AccountingRepository } from './repositories/accounting.repository';
 import { journalSearchWhere, likeContains, needsSearch } from './repositories/journal-search.sql';
 import { AccountingService } from './services/accounting.service';
 import { CurrencyService } from '../currency/services/currency.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const T = '11111111-1111-4111-8111-111111111111';
 
@@ -93,7 +94,7 @@ describe('AccountingService.findAllJournalEntries search routing', () => {
       searchEntries: jest.fn().mockResolvedValue([[], 0]),
       findAndCountEntries: jest.fn().mockResolvedValue([[], 0]),
     };
-    const service = new AccountingService(repo as unknown as AccountingRepository, {} as CurrencyService);
+    const service = new AccountingService(repo as unknown as AccountingRepository, {} as CurrencyService, undefined, undefined, noopDimensionService);
     return { repo, service };
   };
   const query = (extra: Partial<QueryJournalEntryDto>) => ({ page: 2, limit: 10, ...extra }) as QueryJournalEntryDto;

@@ -35,6 +35,7 @@ import {
 } from './__fixtures__/statements';
 import { ReconRepository } from './recon.repository';
 import { ReconService } from './recon.service';
+import { noopDimensionService } from '../../accounting/testing/noop-dimension-service';
 
 const HOST = process.env.ROXIRA_TEST_PG_HOST;
 const describePg = HOST ? describe : describe.skip;
@@ -115,6 +116,9 @@ describePg('Reconciliation assistant on PostgreSQL', () => {
     accounting = new AccountingService(
       new AccountingRepository(new TenantScope(ds)),
       currencyStub,
+      undefined,
+      undefined,
+      noopDimensionService,
     );
     banking = new BankingService(
       new BankingRepository(ds.getRepository(BankAccountEntity), ds.getRepository(BankStatementLineEntity), ds),

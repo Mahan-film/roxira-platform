@@ -7,6 +7,7 @@ import {
   TrialBalanceRawRow,
 } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 const TENANT = '00000000-0000-0000-0000-000000000001';
 const ACCOUNTS = 42;
@@ -57,7 +58,7 @@ describe('AccountingService.getTrialBalance — large ledger', () => {
       findAllAccounts: jest.fn(async () => accounts),
       getTrialBalance: jest.fn(async () => raw),
     } as unknown as AccountingRepository;
-    const service = new AccountingService(repository, currencyService);
+    const service = new AccountingService(repository, currencyService, undefined, undefined, noopDimensionService);
 
     const result = await service.getTrialBalance(TENANT);
 
@@ -79,7 +80,7 @@ describe('AccountingService.getTrialBalance — large ledger', () => {
       findAllAccounts: jest.fn(async () => accounts),
       getTrialBalance: jest.fn(async () => raw.slice(1)),
     } as unknown as AccountingRepository;
-    const service = new AccountingService(repository, currencyService);
+    const service = new AccountingService(repository, currencyService, undefined, undefined, noopDimensionService);
 
     const result = await service.getTrialBalance(TENANT);
 
@@ -94,7 +95,7 @@ describe('AccountingService.getTrialBalance — large ledger', () => {
       findAllAccounts: jest.fn(async () => accounts),
       getTrialBalance: jest.fn(async () => []),
     } as unknown as AccountingRepository;
-    const service = new AccountingService(repository, currencyService);
+    const service = new AccountingService(repository, currencyService, undefined, undefined, noopDimensionService);
 
     const result = await service.getTrialBalance(TENANT);
 

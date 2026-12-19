@@ -11,8 +11,8 @@ export class DimensionEntity {
   @Column({ type: 'uuid', name: 'tenant_id' })
   tenantId: string;
 
-  @Column({ type: 'varchar', length: 12 })
-  kind: DimensionKind;
+  @Column({ type: 'varchar', length: 32 })
+  kind: DimensionKind | string;
 
   @Column({ type: 'varchar', length: 32 })
   code: string;

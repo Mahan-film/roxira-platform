@@ -10,6 +10,7 @@ import {
 } from './repositories/accounting.repository';
 import { AccountingService } from './services/accounting.service';
 import { minorToDecimal } from './money';
+import { noopDimensionService } from './testing/noop-dimension-service';
 
 /** سرویس ارز ساختگی (بدون ConfigService) برای تست‌های واحد. */
 const currencyService = {
@@ -129,7 +130,7 @@ class FakeAccountingRepository {
 const buildService = () => {
   const repository =
     new FakeAccountingRepository() as unknown as AccountingRepository;
-  return new AccountingService(repository, currencyService);
+  return new AccountingService(repository, currencyService, undefined, undefined, noopDimensionService);
 };
 
 const baseEntry = (entryNumber: string, lines: object[]) => ({

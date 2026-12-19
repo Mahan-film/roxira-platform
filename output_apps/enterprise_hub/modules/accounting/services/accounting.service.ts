@@ -3,10 +3,12 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { BudgetControlService } from './budget-control.service';
+import { DimensionService } from './dimension.service';
 import { assertNotAiIdentity } from '../../access/access-context';
 import { PARTNER_ADVISOR_ROLE } from '../../access/catalogue';
 import { LedgerAuditService } from '../../access/services/ledger-audit.service';
@@ -140,6 +142,10 @@ interface NormalisedJournalLine {
   detailCode: string | null;
   costCenterCode: string | null;
   projectCode: string | null;
+  productLineCode?: string | null;
+  regionCode?: string | null;
+  grantCode?: string | null;
+  dimensions?: Record<string, string>;
   branchId: string | null;
   txCurrencyCode: string;
   fxRateApplied: string;
@@ -168,7 +174,32 @@ export class AccountingService {
     /** Optional so unit tests and tools can build the service without the access module. */
     @Optional() private readonly ledgerAudit?: LedgerAuditService,
     private readonly budgetControl?: BudgetControlService,
+    /**
+     * Always provided by AccountingModule. Typed optional only so the positional constructor
+     * stays compatible; posting fails closed when it is missing (see enforceDimensionRules).
+     */
+    private readonly dimensionService?: DimensionService,
   ) {}
+
+  /** Analytic-dimension rules (T181). Never skipped: a missing service is a wiring error, not "no rules". */
+  private async enforceDimensionRules(
+    tenantId: string,
+    lines: NormalisedJournalLine[],
+    manager?: EntityManager,
+  ): Promise<void> {
+    if (!this.dimensionService) {
+      throw new InternalServerErrorException(
+        'DimensionService is not wired into AccountingService; refusing to post without dimension-rule validation.',
+      );
+    }
+    if (!(await this.dimensionService.hasActiveRules(tenantId))) {
+      return;
+    }
+    const uniqueCodes = Array.from(new Set(lines.map((l) => l.accountCode)));
+    const accounts = await this.accountingRepository.findAccountsByCodes(tenantId, uniqueCodes, manager);
+    const accountTypes = new Map(accounts.map((a) => [a.code, a.accountType]));
+    await this.dimensionService.validateLineRules(tenantId, lines, accountTypes);
+  }
 
   private toAccountDto(entity: ChartOfAccountEntity): AccountResponseDto {
     return {
@@ -420,6 +451,10 @@ export class AccountingService {
       detailCode: line.detailCode?.trim() || null,
       costCenterCode: line.costCenterCode?.trim() || null,
       projectCode: line.projectCode?.trim() || null,
+      productLineCode: line.productLineCode?.trim() || null,
+      regionCode: line.regionCode?.trim() || null,
+      grantCode: line.grantCode?.trim() || null,
+      dimensions: line.dimensions,
       branchId: line.branchId ?? defaultBranchId ?? null,
       txCurrencyCode,
       fxRateApplied,
@@ -887,6 +922,10 @@ export class AccountingService {
       detailCode: line.detailCode,
       costCenterCode: line.costCenterCode,
       projectCode: line.projectCode,
+      productLineCode: line.productLineCode,
+      regionCode: line.regionCode,
+      grantCode: line.grantCode,
+      dimensions: line.dimensions,
       branchId: line.branchId,
       txCurrencyCode: line.txCurrencyCode,
       fxRateApplied: line.fxRateApplied,
@@ -1008,6 +1047,7 @@ export class AccountingService {
       // Resolved once, after the number is known to be free (same order as before).
       if (lineInputs == null) {
         lineInputs = await this.resolveLineInputs(tenantId, normalizedLines, manager);
+        await this.enforceDimensionRules(tenantId, normalizedLines, manager);
       }
       if (this.budgetControl && status === JournalEntryStatus.POSTED) {
         const warnings: string[] = [];
@@ -1235,6 +1275,7 @@ export class AccountingService {
         this.mapPeriodLock(error);
       }
       const lineInputs = await this.resolveLineInputs(tenantId, normalizedLines, manager);
+      await this.enforceDimensionRules(tenantId, normalizedLines, manager);
       try {
         await this.accountingRepository.replaceEntryContent(
           tenantId,
