@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { TriangleAlert, ArrowRight, BookCheck, Calculator, Download, FileText, Printer, Wallet } from "lucide-react";
+import { TriangleAlert, ArrowRight, BookCheck, Calculator, CheckCircle2, Download, FileText, Printer, RefreshCw, Wallet } from "lucide-react";
 
 import { ErrorNotice, LoadingLine, PageHeader, StatCard, loadErrorMessage } from "@/components/app/app-ui";
 import { EnterpriseRouteGuard } from "@/components/auth/enterprise-route-guard";
@@ -25,6 +25,7 @@ import {
   downloadPayslipPdf,
   getInsuranceList,
   getPayrollRates,
+  getPayrollReconciliation,
   getPayrollRun,
   getWageTaxFiles,
   listPayrollRuns,
@@ -34,7 +35,7 @@ import { formatJalaliDateTime, formatMoneyRial, formatNumber } from "@/lib/fa-fo
 import { printPayslip } from "@/lib/print/open-payslip-window";
 import { payrollSteps } from "@/lib/payroll-steps";
 import { PayrollStepper } from "@/components/hr/payroll-steps";
-import type { InsuranceListQuery, PayrollRun, PayrollRunItem, Payslip } from "@/types/hr";
+import type { InsuranceListQuery, PayrollReconciliation, PayrollRun, PayrollRunItem, Payslip } from "@/types/hr";
 
 const JALALI_MONTHS = [
   "فروردین",
@@ -239,6 +240,7 @@ export default function PayrollPage() {
             <Label htmlFor="payroll-year">سال</Label>
             <Input
               id="payroll-year"
+              data-testid="payroll-year-input"
               type="number"
               dir="ltr"
               className="w-28"
@@ -252,6 +254,7 @@ export default function PayrollPage() {
             <Label htmlFor="payroll-month">ماه</Label>
             <select
               id="payroll-month"
+              data-testid="payroll-month-select"
               className="h-8 rounded-lg border border-input bg-transparent px-2.5 text-sm"
               value={month}
               onChange={(e) => setMonth(Number(e.target.value))}
@@ -263,12 +266,21 @@ export default function PayrollPage() {
               ))}
             </select>
           </div>
-          <Button onClick={calculate} disabled={busy || run?.status === "POSTED"}>
+          <Button
+            data-testid="payroll-calculate-btn"
+            onClick={calculate}
+            disabled={busy || run?.status === "POSTED"}
+          >
             <Calculator />
             {run && run.periodYear === year && run.periodMonth === month ? "محاسبه مجدد" : "محاسبه حقوق"}
           </Button>
           {draft && (
-            <Button variant="secondary" onClick={post} disabled={busy || run.employeeCount === 0}>
+            <Button
+              data-testid="payroll-post-btn"
+              variant="secondary"
+              onClick={post}
+              disabled={busy || run.employeeCount === 0}
+            >
               <BookCheck />
               ثبت سند در حسابداری
             </Button>
@@ -296,14 +308,17 @@ export default function PayrollPage() {
         <>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-semibold">{periodLabel(run.periodYear, run.periodMonth)}</h2>
-            <Badge variant={draft ? "secondary" : "default"}>{run.statusLabel}</Badge>
+            <Badge data-testid="payroll-run-status" variant={draft ? "secondary" : "default"}>
+              {run.statusLabel}
+            </Badge>
             {run.journalEntryNumber && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground" data-testid="payroll-journal-entry">
                 سند {run.journalEntryNumber} · {formatJalaliDateTime(run.postedAt)}
               </span>
             )}
             {run.payslips.length > 0 && (
               <Button
+                data-testid="payroll-payslips-pdf-btn"
                 variant="outline"
                 size="sm"
                 onClick={() => void downloadPayrollRunPayslipsPdf(run.id)}
@@ -357,12 +372,12 @@ export default function PayrollPage() {
             </Card>
           )}
 
-          <Card>
+          <Card data-testid="payroll-payslips-card">
             <CardHeader>
               <CardTitle>فیش‌های این ماه</CardTitle>
             </CardHeader>
             <div className="overflow-x-auto">
-              <Table>
+              <Table data-testid="payroll-payslip-table">
                 <TableHeader>
                   <TableRow>
                     <TableHead>کارمند</TableHead>
@@ -438,6 +453,8 @@ export default function PayrollPage() {
           </Card>
 
           {selected && <PayslipView runId={run.id} payslip={selected} onClose={() => setSelected(null)} />}
+
+          <PayrollReconciliationCard runId={run.id} refreshToken={`${run.status}:${run.totalGross}:${run.totalNet}:${run.journalEntryId ?? ""}`} />
 
           <InsuranceListCard runId={run.id} />
         </>
@@ -582,7 +599,7 @@ function InsuranceListCard({ runId }: { runId: number }) {
   ];
 
   return (
-    <Card>
+    <Card data-testid="payroll-insurance-card">
       <CardHeader>
         <CardTitle>لیست بیمه تأمین اجتماعی</CardTitle>
         <CardDescription>
@@ -614,15 +631,124 @@ function InsuranceListCard({ runId }: { runId: number }) {
           </ul>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={download} disabled={busy || !form.workshopCode || !form.workshopName || !form.employerName}>
+          <Button
+            data-testid="payroll-download-insurance-btn"
+            onClick={download}
+            disabled={busy || !form.workshopCode || !form.workshopName || !form.employerName}
+          >
             <Download />
             دریافت لیست بیمه
           </Button>
-          <Button variant="outline" onClick={downloadTaxFiles} disabled={busy}>
+          <Button
+            data-testid="payroll-download-tax-btn"
+            variant="outline"
+            onClick={downloadTaxFiles}
+            disabled={busy}
+          >
             <Download />
             برگه کاری مالیات حقوق
           </Button>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function PayrollReconciliationCard({
+  runId,
+  refreshToken,
+}: {
+  runId: number;
+  refreshToken: string;
+}) {
+  const [recon, setRecon] = useState<PayrollReconciliation | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [manualTick, setManualTick] = useState(0);
+
+  const reload = useCallback(() => setManualTick((t) => t + 1), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    getPayrollReconciliation(runId, controller.signal)
+      .then((res) => {
+        setRecon(res);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(loadErrorMessage(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [runId, refreshToken, manualTick]);
+
+  return (
+    <Card data-testid="payroll-reconciliation-card">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <div>
+          <CardTitle>تطبیق سند حسابداری حقوق</CardTitle>
+          <CardDescription>
+            کنترل تراز بدهکار و بستانکار سند با جمع فیش‌ها و سرجمع اجرای ماهانه
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2">
+          {recon && (
+            <Badge
+              data-testid="payroll-reconciliation-status"
+              variant={recon.ok ? "secondary" : "destructive"}
+            >
+              {recon.ok ? <CheckCircle2 className="me-1 size-3.5" /> : <TriangleAlert className="me-1 size-3.5" />}
+              {recon.ok ? "تراز و منطبق" : "دارای مغایرت"}
+            </Badge>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={reload}
+            disabled={loading}
+            data-testid="payroll-reconciliation-refresh"
+          >
+            <RefreshCw className="size-3.5" />
+            بروزرسانی کنترل
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <LoadingLine show={loading} />
+        <ErrorNotice title="خطا در دریافت گزارش تطبیق حقوق" message={error} />
+        {recon && (
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">جمع بدهکار سند</p>
+                <p className="mt-1 text-base font-semibold tabular-nums" data-testid="payroll-reconciliation-debit">
+                  {formatMoneyRial(recon.debitTotal)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">جمع بستانکار سند</p>
+                <p className="mt-1 text-base font-semibold tabular-nums" data-testid="payroll-reconciliation-credit">
+                  {formatMoneyRial(recon.creditTotal)}
+                </p>
+              </div>
+            </div>
+            {recon.problems.length > 0 && (
+              <ul
+                className="list-inside list-disc space-y-1 text-sm text-destructive"
+                data-testid="payroll-reconciliation-problems"
+              >
+                {recon.problems.map((problem) => (
+                  <li key={problem}>{problem}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
       </CardContent>
     </Card>
   );

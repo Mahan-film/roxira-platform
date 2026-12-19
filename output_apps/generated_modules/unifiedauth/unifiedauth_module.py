@@ -619,8 +619,22 @@ def _do_login(identifier: str, password: str) -> Dict[str, Any]:
     user = get_user(ident)
     if not user:
         raise HTTPException(status_code=401, detail="کاربری با این شناسه یافت نشد.")
-    if not verify_password(password, user.get("password_hash") or ""):
+    stored_hash = user.get("password_hash") or ""
+    if not verify_password(password, stored_hash):
         raise HTTPException(status_code=401, detail="رمز عبور نادرست است.")
+    if stored_hash and not stored_hash.startswith("pbkdf2_sha256$"):
+        new_hash = hash_password(password)
+        with _db_lock, _get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+                (new_hash, user["id"], stored_hash),
+            )
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE password_hash IS NOT NULL AND password_hash != '' AND password_hash NOT LIKE 'pbkdf2_sha256$%'"
+            ).fetchone()[0]
+            conn.commit()
+        if cur.rowcount > 0:
+            logger.info("[AUTH] Upgraded legacy hash; remaining legacy rows=%d", remaining)
     token = issue_jwt(user)
     return {
         "status": "AUTHENTICATED",

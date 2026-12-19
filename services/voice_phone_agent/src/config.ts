@@ -15,6 +15,19 @@ const num = (k: string, d: number) => {
   return Number.isFinite(v) && process.env[k] !== '' && process.env[k] !== undefined ? v : d;
 };
 
+/** Combines a comma-separated key list and individual key slots, preserving order without duplicates. */
+export function collectUniqueKeys(csv: string, singles: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...csv.split(','), ...singles]) {
+    const k = raw.trim();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out;
+}
+
 /** Reads the primary model ID for a role from config/models.yaml without external YAML dependencies (T161). */
 export function loadRoleModel(role: string): string {
   // MODELS_YAML: deployed copies (e.g. roxira-ci /srv/data/phone/agent) live outside the repo tree.
@@ -67,10 +80,28 @@ export const cfg = {
   proxyUrl: str('PROXY_URL', 'http://127.0.0.1:10808'),
 
   sttProvider: str('STT_PROVIDER', 'groq') as 'groq' | 'openai' | 'smartjudge',
-  // all Groq keys from the pool, rotated on 429/5xx
-  groqKeys: ['GROQ_API_KEY', 'GROQ_API_KEY_2', 'GROQ_API_KEY_3', 'GROQ_API_KEY_4'].map((k) => str(k)).filter(Boolean),
+  // all Groq keys from the pool, rotated on 401/403/429/5xx
+  groqKeys: [
+    'GROQ_API_KEY', 'GROQ_API_KEY_2', 'GROQ_API_KEY_3', 'GROQ_API_KEY_4',
+    'GROQ_API_KEY_5', 'GROQ_API_KEY_6', 'GROQ_API_KEY_7', 'GROQ_API_KEY_8',
+  ].map((k) => str(k)).filter(Boolean),
+  // a Groq key that answered 401/403/429 is skipped for this many minutes (0 = no cooldown)
+  groqKeyCooldownMs: num('GROQ_KEY_COOLDOWN_MIN', 10) * 60_000,
   // whisper-large-v3 beat -turbo on simulated Persian phone audio (CER 0.046 vs 0.058, +60 ms), 2026-11-15
   groqSttModel: str('GROQ_STT_MODEL', 'whisper-large-v3'),
+  // AssemblyAI Sync EU fallback (live-verified: 5/5 keys HTTP 200 in 756-871 ms, confidence ~0.76)
+  assemblyaiKeys: collectUniqueKeys(
+    str('ASSEMBLYAI_API_KEYS'),
+    ['ASSEMBLYAI_API_KEY', 'ASSEMBLYAI_API_KEY_2', 'ASSEMBLYAI_API_KEY_3', 'ASSEMBLYAI_API_KEY_4', 'ASSEMBLYAI_API_KEY_5'].map((k) => str(k)),
+  ),
+  // an AssemblyAI key that answered 401/403/429 is skipped for this many minutes (0 = no cooldown)
+  assemblyaiKeyCooldownMs: num('ASSEMBLYAI_KEY_COOLDOWN_MIN', 10) * 60_000,
+  assemblyaiUrl: str('ASSEMBLYAI_URL', 'https://sync.eu.assemblyai.com/v1/transcribe'),
+  assemblyaiModel: str('ASSEMBLYAI_MODEL', 'universal-3-6-pro'),
+  assemblyaiMinConfidence: num('ASSEMBLYAI_MIN_CONFIDENCE', 0.45),
+  // Optional legal vocabulary hint (comma-separated). Empty by default: live Sync EU tests showed
+  // keyterms_prompt increased latency from ~800 ms to >2000 ms without improving Persian transcript quality.
+  assemblyaiKeyterms: str('ASSEMBLYAI_KEYTERMS').split(',').map((s) => s.trim()).filter(Boolean),
   // hybrid = Whisper + Gemini in parallel (Whisper gates noise, Gemini text wins); whisper = Whisper only
   sttMode: str('STT_MODE', 'hybrid') as 'hybrid' | 'whisper',
   // Gemini hears real phone Persian much better than Whisper, but on heavy noise it invents a plausible

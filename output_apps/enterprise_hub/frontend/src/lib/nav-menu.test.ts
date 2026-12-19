@@ -127,12 +127,14 @@ test("visibleGroups with can=()=>true keeps everything except assistant when dis
   const full = visibleGroups(() => true, { assistantEnabled: true });
   const hrefs = full.flatMap((group) => group.items.map((item) => item.href));
   assert.ok(hrefs.includes("/app/assistant"));
+  assert.ok(hrefs.includes("/app/accounting/assistant"));
   const withoutAssistant = visibleGroups(() => true, { assistantEnabled: false });
   const hrefs2 = withoutAssistant.flatMap((group) => group.items.map((item) => item.href));
   assert.ok(!hrefs2.includes("/app/assistant"));
+  assert.ok(!hrefs2.includes("/app/accounting/assistant"));
   // everything else stays
   for (const href of hrefs) {
-    if (href === "/app/assistant") continue;
+    if (href === "/app/assistant" || href === "/app/accounting/assistant") continue;
     assert.ok(hrefs2.includes(href), `${href} missing with assistant disabled`);
   }
 });

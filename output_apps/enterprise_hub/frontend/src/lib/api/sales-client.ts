@@ -1,12 +1,16 @@
 import {
+  BackorderListResponse,
   ChangeSalesQuotationStatusDto,
   ConvertQuotationDto,
+  CreateInvoiceFromDeliveryDto,
   CreatePriceTierDto,
   CreateSalesDeliveryDto,
   CreateSalesOrderDto,
   CreateSalesQuotationDto,
+  InvoiceFromDeliveryResponse,
   ListPriceTiersQueryDto,
   OrderFulfilmentResponse,
+  OrderInvoicingResponse,
   PriceTier,
   QuerySalesOrderDto,
   QuerySalesQuotationDto,
@@ -190,6 +194,38 @@ export async function createSalesDelivery(
       signal,
     },
   );
+}
+
+export async function listBackorders(
+  partyCode?: string,
+  signal?: AbortSignal,
+): Promise<BackorderListResponse> {
+  const params = new URLSearchParams();
+  if (partyCode) params.set('partyCode', partyCode);
+  const qs = params.toString();
+  const url = qs ? `${SALES_ENDPOINT}/backorders?${qs}` : `${SALES_ENDPOINT}/backorders`;
+  return apiRequest<BackorderListResponse>(url, { method: 'GET', signal });
+}
+
+export async function createInvoiceFromDelivery(
+  payload: CreateInvoiceFromDeliveryDto,
+  signal?: AbortSignal,
+): Promise<InvoiceFromDeliveryResponse> {
+  return apiRequest<InvoiceFromDeliveryResponse>(`${SALES_ENDPOINT}/invoices/from-deliveries`, {
+    method: 'POST',
+    body: payload,
+    signal,
+  });
+}
+
+export async function getOrderInvoicing(
+  orderId: number,
+  signal?: AbortSignal,
+): Promise<OrderInvoicingResponse> {
+  return apiRequest<OrderInvoicingResponse>(`${SALES_ENDPOINT}/orders/${orderId}/invoicing`, {
+    method: 'GET',
+    signal,
+  });
 }
 
 // -------------------------------------------------------------- price tiers

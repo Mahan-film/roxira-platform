@@ -1,4 +1,4 @@
-# Strategy now (one page, 2026-11-20; updated 2026-11-21)
+# Strategy now (one page, 2026-11-20; updated 2026-12-11)
 
 This page is a map, not a new source of truth. Every claim links to the document it comes from. "Unverified" means I could not confirm it on `origin/main` (head `e56805260` when written). For the live state read [STATE.md](STATE.md); for how work is built read [FACTORY.md](FACTORY.md).
 
@@ -26,7 +26,11 @@ Rows are `T<n>`; each is a GitHub issue with a "Done when" spec (issue numbers a
 | CI box and phone agent | Box CI images, runner, remote local CI, merge desk, phone stack deploy kit | T227 to T233 (#947, #949, #951, #956, #959, #965) | [STATE.md](STATE.md), [LINUX_CI_BOX.md](ops/LINUX_CI_BOX.md) |
 | After the product | Outside pilots, payroll decision, WhatsApp capture, POS and payroll for DE | not scheduled | [MASTER_PLAN_2026-11-16.md](strategy/MASTER_PLAN_2026-11-16.md) phases 1 and 2 (paused by the product-first decision) |
 
-Research digests: R1 to R9 ([R1](strategy/research/R1_PRODUCT_UX.md), [R2/R3](strategy/research/R2_R3_INFRA_ASSISTANT.md), [R4](strategy/research/R4_COUNTRY_PACKS.md), [R5-R7](strategy/research/R5_R6_R7_GTM_LEGAL_PORTFOLIO.md), [R8](strategy/research/R8_FACT_CHECK.md), [R9](strategy/research/R9_FIRST_CUSTOMER.md)), [R10-R12](strategy/research/R10_R11_R12_BUSINESS_GROWTH_TECH.md), R13 to R16 and R18/R19 above, [R19](strategy/research/R19_REUSE_MAP.md). The R17 digest was not found as a file under `docs/strategy/research/` (unverified; [STATE.md](STATE.md) says R1-R17 and R19 are digested).
+Research digests: R1 to R9 ([R1](strategy/research/R1_PRODUCT_UX.md), [R2/R3](strategy/research/R2_R3_INFRA_ASSISTANT.md), [R4](strategy/research/R4_COUNTRY_PACKS.md), [R5-R7](strategy/research/R5_R6_R7_GTM_LEGAL_PORTFOLIO.md), [R8](strategy/research/R8_FACT_CHECK.md), [R9](strategy/research/R9_FIRST_CUSTOMER.md)), [R10-R12](strategy/research/R10_R11_R12_BUSINESS_GROWTH_TECH.md), R13 to R16 and R18/R19 above, [R19](strategy/research/R19_REUSE_MAP.md), [R36](strategy/research/R36_DIGEST.md), [R39](strategy/research/R39_DIGEST.md), and R41–R45 ([PR #1692](https://github.com/Mahan-film/roxira-platform/pull/1692) adding `docs/strategy/research/R41_TO_R45_DIGEST.md`). The R17 digest was not found as a file under `docs/strategy/research/` (unverified; [STATE.md](STATE.md) says R1-R17 and R19 are digested).
+
+### Current execution focus (WAVE 45–46, 2026-12-11)
+- **Priority 1 (`#1473` gate):** Complete default-pack automatic accounting E2E acceptance (`S1–S12`) before unfreezing non-default packs, billing (`R31`), or `R33` upgrades.
+- **R41–R45 architecture tracks:** Software-factory throughput & SPDX runtime licence gate (`MIT`/`Apache-2.0`/`BSD-2-Clause`/`BSD-3-Clause`/`ISC`/`PostgreSQL`/`CC0-1.0` only), unified `/app/*` dual-domain `CountryPack` & capability gates, 500-law bi-temporal `AKN 3.1 / ELI` + `BGE-M3` ONNX INT8 / `ColBERT MaxSim` retrieval, PostgreSQL 17 `FORCE RLS` + Valkey `9.2.1` right-sizing, and 1405 default-pack statutory rules.
 
 ## 3. Smart Judge plan (R18 decision)
 Decision (main hub, 2026-11-20): adopt the report's **Option 2**, a phased Smart Judge v2 on the current shared server. The trigger to move it to its own server is the ERP guard alert in T254; moving and paying for a server stays the owner's decision ([R18_SMART_JUDGE.md](strategy/research/R18_SMART_JUDGE.md)).

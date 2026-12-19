@@ -91,7 +91,7 @@ suite('Password auth (e2e, real Postgres)', () => {
   });
 
   const signup = (ip: string, name: string, org?: string) =>
-    api(ip).post('signup').send({ username: `e2e-${name}`, email: `e2e-${name}@example.com`, password: PW, organizationName: org });
+    api(ip).post('signup').send({ username: `e2e-${name}`, email: `e2e-${name}@example.com`, password: PW, organizationName: org, acceptTerms: true });
 
   it('signup creates the account, its own tenant, and a working session', async () => {
     const ip = freshIp();

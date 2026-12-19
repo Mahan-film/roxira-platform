@@ -31,6 +31,7 @@ export const metadata: Metadata = {
     siteName: "روکسیرا",
     locale: "fa_IR",
     type: "website",
+    images: [{ url: "https://roxira.ir/icons/roxira-512.png", width: 512, height: 512, alt: "روکسیرا" }],
   },
 };
 
@@ -105,7 +106,7 @@ export default function HomePage() {
             </span>
             <span className="flex flex-col leading-tight">
               <span className="text-sm font-bold text-white">روکسیرا</span>
-              <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+              <span className="font-mono text-[10px] text-slate-400" dir="ltr">
                 Roxira
               </span>
             </span>
@@ -224,7 +225,7 @@ export default function HomePage() {
       </main>
 
       <footer className="border-t border-white/10 bg-slate-950">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-center text-[11px] text-slate-500 sm:flex-row sm:px-6 sm:text-right">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-center text-[11px] text-slate-400 sm:flex-row sm:px-6 sm:text-right">
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="size-3 text-emerald-400" />
             روکسیرا — نرم‌افزار ماژولار مدیریت کسب‌وکار

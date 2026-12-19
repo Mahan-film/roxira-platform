@@ -13,6 +13,7 @@ import {
   PaginatedResponse,
   PayrollCalculation,
   PayrollRates,
+  PayrollReconciliation,
   PayrollRun,
   Payslip,
   QueryEmployeeDto,
@@ -264,6 +265,17 @@ export async function postPayrollRun(
 ): Promise<PayrollRun> {
   return apiRequest<PayrollRun>(`${HR_ENDPOINT}/payroll-runs/${id}/post`, {
     method: "POST",
+    signal,
+  });
+}
+
+/** کنترل تطبیق حسابداری اجرای حقوق — GET /enterprise-hub/hr/payroll-runs/:id/reconciliation */
+export async function getPayrollReconciliation(
+  runId: number,
+  signal?: AbortSignal,
+): Promise<PayrollReconciliation> {
+  return apiRequest<PayrollReconciliation>(`${HR_ENDPOINT}/payroll-runs/${runId}/reconciliation`, {
+    method: "GET",
     signal,
   });
 }

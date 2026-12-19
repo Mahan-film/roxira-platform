@@ -20,6 +20,13 @@ export interface TenantMe {
   name: string;
   slug: string;
   tenantRole: TenantRole | null;
+  countryCode?: string;
+  packVersion?: string;
+  bookCurrencyCode?: string;
+  defaultCalendar?: string;
+  timezone?: string;
+  locale?: string;
+  fiscalYearStartMonth?: number;
   /** حالت بدون رصد کارکنان (Works-Council / BetrVG §87(1)6) */
   noEmployeeTelemetry?: boolean;
 }

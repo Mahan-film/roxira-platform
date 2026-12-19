@@ -39,6 +39,22 @@ case " $SET_NAMES " in *" $MASTER "*) ;; *) die "$MASTER missing: bash scripts/o
 
 TMPCFG="$(mktemp)"; trap 'rm -f "$TMPCFG"' EXIT
 python3 render_litellm.py --env-file "$SRC_ENV" --out "$TMPCFG"
+# Validate optional outbound proxy without ever printing proxy URLs (may contain credentials).
+PROXY_STATE="$(python3 - "$SRC_ENV" <<'PY'
+import os, sys, proxy_env
+try:
+    resolved = proxy_env.load_proxy_env_from_file(sys.argv[1], os.environ)
+except ValueError as exc:
+    print(f"[keypool] ERROR: {exc}", file=sys.stderr)
+    sys.exit(1)
+print("enabled" if resolved else "direct")
+PY
+)"
+if [ "$PROXY_STATE" = "enabled" ]; then
+  log "proxy: enabled (NO_PROXY includes mandatory internal hosts; URL redacted)"
+else
+  log "proxy: direct (no proxy env configured)"
+fi
 log "image: $IMAGE (bind 127.0.0.1:$PORT)"
 if [ "$APPLY" != 1 ]; then log "dry-run only. Re-run with --apply to install."; exit 0; fi
 
@@ -50,9 +66,10 @@ cp "$TMPCFG" "$GEN/litellm.config.yaml"
 [ -s "$GEN/keypool-db.pass" ] || { openssl rand -hex 24 > "$GEN/keypool-db.pass"; chmod 600 "$GEN/keypool-db.pass"; }
 [ -s "$GEN/litellm.salt" ] || { printf 'sk-%s' "$(openssl rand -hex 24)" > "$GEN/litellm.salt"; chmod 600 "$GEN/litellm.salt"; }
 python3 - "$SRC_ENV" "$GEN/keypool.env" "$GEN/keypool-db.pass" "$GEN/litellm.salt" <<'PY'
-import sys, keypool_config as k
+import os, sys, keypool_config as k, proxy_env
 pool = k.load_pool()
 got = k.parse_env_names(sys.argv[1], k.all_key_names(pool))
+pvars = proxy_env.load_proxy_env_from_file(sys.argv[1], os.environ)
 with open(sys.argv[2], "w") as fh:
     for n, v in got.items():
         fh.write(f"{n}={v}\n")
@@ -60,6 +77,8 @@ with open(sys.argv[2], "w") as fh:
         pw = open(sys.argv[3]).read().strip()
         fh.write(f"DATABASE_URL=postgresql://litellm:{pw}@keypool_db:5432/litellm\n")
         fh.write(f"LITELLM_SALT_KEY={open(sys.argv[4]).read().strip()}\n")
+    for n, v in pvars.items():
+        fh.write(f"{n}={v}\n")
 PY
 chmod 600 "$GEN/keypool.env"
 export KEYPOOL_IMAGE="$IMAGE"

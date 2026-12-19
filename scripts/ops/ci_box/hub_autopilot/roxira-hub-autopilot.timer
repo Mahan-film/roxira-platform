@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Roxira Hub Autopilot every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=15s
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import {
   FIXED_ASSET_METHOD_LABELS,
@@ -6,6 +8,7 @@ import {
   formatAssetDate,
   formatAssetMoney,
   formatDepreciationRunSummary,
+  formatFixedAssetError,
   isValidJalaliPeriod,
   jalaliMonthLabel,
 } from "./fixed-assets-ui.ts";
@@ -50,4 +53,34 @@ test("summarizes monthly depreciation run and validates Jalali period", () => {
   assert.match(summary, /اردیبهشت/);
   assert.match(summary, /۵٬۰۰۰٬۰۰۰ ریال/);
   assert.match(summary, /JV-10/);
+});
+
+test("formatFixedAssetError maps HTTP 423 and 409 to Persian messages", () => {
+  assert.match(formatFixedAssetError(423), /دوره مالی قفل/);
+  assert.match(formatFixedAssetError(409), /تکراری|فروش رفته/);
+  assert.equal(formatFixedAssetError(423, "دوره بسته است"), "دوره بسته است");
+  assert.match(formatFixedAssetError(500), /ارتباط با سرور/);
+});
+
+test("fixed-assets page uses logical CSS properties and exposes S8 data-testid hooks", () => {
+  const src = readFileSync(
+    resolve(import.meta.dirname, "../app/app/accounting/fixed-assets/page.tsx"),
+    "utf8",
+  );
+  assert.equal(/\b(ml-|mr-|pl-|pr-|text-left|text-right)\b/.test(src), false);
+  for (const id of [
+    "fixed-assets-page",
+    "fixed-assets-register-card",
+    "fixed-assets-depreciation-card",
+    "dep-run-submit",
+    "fixed-assets-register-form",
+    "fa-submit-btn",
+    "fixed-assets-table",
+    "fixed-asset-dispose-drawer",
+    "dispose-submit-btn",
+    "fixed-asset-disposal-result",
+    "fixed-asset-schedule-drawer",
+  ]) {
+    assert.ok(src.includes(id), `missing data-testid ${id}`);
+  }
 });

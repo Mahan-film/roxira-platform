@@ -86,13 +86,13 @@ export default function GrossProfitReportPage() {
           actions={
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" asChild>
-                <a href={getExportUrl("xlsx")} target="_blank" rel="noopener noreferrer">
-                  <FileSpreadsheet className="ml-1.5 h-4 w-4" /> خروجی اکسل
+                <a href={getExportUrl("xlsx")} target="_blank" rel="noopener noreferrer" data-testid="gp-export-xlsx">
+                  <FileSpreadsheet className="ms-1.5 h-4 w-4" /> خروجی اکسل
                 </a>
               </Button>
               <Button variant="outline" size="sm" asChild>
-                <a href={getExportUrl("pdf")} target="_blank" rel="noopener noreferrer">
-                  <FileText className="ml-1.5 h-4 w-4" /> خروجی PDF
+                <a href={getExportUrl("pdf")} target="_blank" rel="noopener noreferrer" data-testid="gp-export-pdf">
+                  <FileText className="ms-1.5 h-4 w-4" /> خروجی PDF
                 </a>
               </Button>
             </div>
@@ -140,8 +140,8 @@ export default function GrossProfitReportPage() {
               </div>
 
               <div>
-                <Button type="submit" disabled={loading} className="w-full">
-                  {loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Download className="ml-2 h-4 w-4" />}
+                <Button type="submit" disabled={loading} className="w-full" data-testid="gp-refresh-btn">
+                  {loading ? <Loader2 className="ms-2 h-4 w-4 animate-spin" /> : <Download className="ms-2 h-4 w-4" />}
                   به‌روزرسانی گزارش
                 </Button>
               </div>
@@ -200,9 +200,9 @@ export default function GrossProfitReportPage() {
                       <TableRow>
                         <TableHead className="w-16">ردیف</TableHead>
                         <TableHead>عنوان ({report.groupBy === "item" ? "کالا" : report.groupBy === "customer" ? "مشتری" : "فاکتور"})</TableHead>
-                        <TableHead className="text-left">درآمد (ریال)</TableHead>
-                        <TableHead className="text-left">بهای تمام‌شده (ریال)</TableHead>
-                        <TableHead className="text-left">سود ناخالص (ریال)</TableHead>
+                        <TableHead className="text-end">درآمد (ریال)</TableHead>
+                        <TableHead className="text-end">بهای تمام‌شده (ریال)</TableHead>
+                        <TableHead className="text-end">سود ناخالص (ریال)</TableHead>
                         <TableHead className="text-center w-28">حاشیه سود</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -211,9 +211,9 @@ export default function GrossProfitReportPage() {
                         <TableRow key={idx}>
                           <TableCell>{formatNumber(idx + 1)}</TableCell>
                           <TableCell className="font-medium">{group.key}</TableCell>
-                          <TableCell className="text-left font-mono">{formatMoneyRial(group.revenue)}</TableCell>
-                          <TableCell className="text-left font-mono">{formatMoneyRial(group.cogs)}</TableCell>
-                          <TableCell className="text-left font-mono font-bold text-primary">
+                          <TableCell className="text-end font-mono">{formatMoneyRial(group.revenue)}</TableCell>
+                          <TableCell className="text-end font-mono">{formatMoneyRial(group.cogs)}</TableCell>
+                          <TableCell className="text-end font-mono font-bold text-primary">
                             {formatMoneyRial(group.profit)}
                           </TableCell>
                           <TableCell className="text-center font-mono text-xs">{group.margin}</TableCell>

@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiClientError } from "@/lib/api/http-client";
 import { createSupplierInvoice, listGoodsReceipts } from "@/lib/api/purchasing-client";
-import { formatMinorMoney, formatQuantity, parseDecimalToScaledBigInt } from "./purchasing-format";
+import { formatMinorMoney, formatPurchasingError, formatQuantity, parseDecimalToScaledBigInt } from "./purchasing-format";
 import type { GoodsReceipt, PurchaseOrder, SupplierInvoice } from "@/types/purchasing";
 
 interface InvoiceLineState {
@@ -147,7 +148,11 @@ export function InvoiceCreateDrawer({
       onSuccess(res);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "خطا در ثبت صورتحساب خرید.");
+      if (err instanceof ApiClientError) {
+        setError(formatPurchasingError(err.statusCode, err.details.join(" | ")));
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ثبت صورتحساب خرید.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -215,7 +220,7 @@ export function InvoiceCreateDrawer({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="text-right">کد کالا (SKU)</TableHead>
+                    <TableHead className="text-start">کد کالا (SKU)</TableHead>
                     <TableHead className="text-center">مقدار رسید انبار</TableHead>
                     <TableHead className="text-center">بهای سفارش (ریال)</TableHead>
                     <TableHead className="w-36 text-center">مقدار صورتحساب *</TableHead>

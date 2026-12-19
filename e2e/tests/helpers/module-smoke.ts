@@ -202,6 +202,7 @@ export async function ensureSmokeAuth(page: Page, creds: SmokeCredentials): Prom
   await page.locator('#pw-email').fill(creds.email);
   await page.locator('#pw-password').fill(creds.password);
   await page.locator('#pw-org').fill(creds.organization);
+  await page.locator('#pw-accept-terms').check();
   await page.getByRole('button', { name: 'ساخت حساب' }).click();
 
   await page.waitForURL(/\/app/, { timeout: 35_000 });

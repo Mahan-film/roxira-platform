@@ -11,6 +11,8 @@ import {
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
 import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
   FORGOT_GENERIC_RESPONSE,
   FORGOT_LIMIT_PER_IDENTIFIER,
   FORGOT_LIMIT_PER_IP,
@@ -28,6 +30,8 @@ import {
   SIGNUP_LIMIT_PER_IP,
   SIGNUP_LIMIT_REDIS_PREFIX,
   SIGNUP_UNAVAILABLE_ERROR,
+  TERMS_ACCEPTANCE_REQUIRED_ERROR,
+  TERMS_VERSION_MISMATCH_ERROR,
   UiLocale,
 } from '../constants/password-auth.constants';
 import { REDIS_CLIENT } from '../constants/auth.constants';
@@ -126,6 +130,10 @@ export class PasswordAuthService {
       throw new HttpException(LOGIN_RATE_LIMIT_ERROR, HttpStatus.TOO_MANY_REQUESTS);
     }
 
+    if (dto.acceptTerms !== true) {
+      throw new BadRequestException(TERMS_ACCEPTANCE_REQUIRED_ERROR);
+    }
+
     const username = dto.username ? normalizeUsername(dto.username) : null;
     const email = dto.email ? normalizeEmail(dto.email) : null;
     if (!username && !email) {
@@ -152,7 +160,17 @@ export class PasswordAuthService {
       throw new ConflictException(SIGNUP_UNAVAILABLE_ERROR);
     }
 
+    const suppliedTermsVersion = dto.termsVersion?.trim();
+    if (suppliedTermsVersion && suppliedTermsVersion !== CURRENT_TERMS_VERSION) {
+      throw new BadRequestException(TERMS_VERSION_MISMATCH_ERROR);
+    }
+    const suppliedPrivacyVersion = dto.privacyVersion?.trim();
+    if (suppliedPrivacyVersion && suppliedPrivacyVersion !== CURRENT_PRIVACY_VERSION) {
+      throw new BadRequestException(TERMS_VERSION_MISMATCH_ERROR);
+    }
+
     const passwordHash = await hashPassword(dto.password);
+    const acceptedAt = new Date();
     let user: UserEntity;
     try {
       user = await this.authRepository.create({
@@ -162,9 +180,13 @@ export class PasswordAuthService {
         email,
         displayName: dto.displayName || null,
         passwordHash,
-        passwordUpdatedAt: new Date(),
+        passwordUpdatedAt: acceptedAt,
         serviceDomain: AuthServiceDomain.ROXIRA,
-        lastLoginAt: new Date(),
+        lastLoginAt: acceptedAt,
+        termsAcceptedVersion: CURRENT_TERMS_VERSION,
+        termsAcceptedAt: acceptedAt,
+        privacyAcceptedVersion: CURRENT_PRIVACY_VERSION,
+        privacyAcceptedAt: acceptedAt,
       });
     } catch (error) {
       if (isUniqueViolation(error)) {

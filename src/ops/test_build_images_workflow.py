@@ -1,4 +1,4 @@
-"""Offline checks for .github/workflows/build-images.yml (#1559 phase 1)."""
+"""Offline checks for .github/workflows/build-images.yml (#1559 phase 1 / #1735 multi-arch)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def _load_workflow() -> dict:
     return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
-def test_build_images_workflow_uses_arm64_and_pushes_all_three_services() -> None:
+def test_build_images_workflow_uses_multiarch_and_pushes_all_three_services() -> None:
     wf = _load_workflow()
     triggers = wf.get("on", wf.get(True))
     assert "push" in triggers
@@ -22,11 +22,17 @@ def test_build_images_workflow_uses_arm64_and_pushes_all_three_services() -> Non
     assert wf["permissions"] == {"contents": "read"}
 
     job = wf["jobs"]["build"]
-    assert job["runs-on"] == "ubuntu-24.04-arm"
+    assert job["runs-on"] == "${{ matrix.runner }}"
     assert job["permissions"] == {"contents": "read", "packages": "write"}
 
-    entries = job["strategy"]["matrix"]["include"]
-    by_service = {item["service"]: item for item in entries}
+    matrix = job["strategy"]["matrix"]
+    assert set(matrix["arch"]) == {"arm64", "amd64"}
+    entries = matrix["include"]
+
+    runners = {item["arch"]: item["runner"] for item in entries if "arch" in item}
+    assert runners == {"arm64": "ubuntu-24.04-arm", "amd64": "ubuntu-24.04"}
+
+    by_service = {item["service"]: item for item in entries if "service" in item}
     assert set(by_service) == {
         "enterprise_app",
         "roxira_enterprise_backend",
@@ -36,6 +42,7 @@ def test_build_images_workflow_uses_arm64_and_pushes_all_three_services() -> Non
     assert by_service["enterprise_app"]["dockerfile"] == "Dockerfile.prod"
     assert by_service["roxira_enterprise_backend"]["image"] == "ghcr.io/mahan-film/roxira-backend"
     assert by_service["roxira_enterprise_frontend"]["image"] == "ghcr.io/mahan-film/roxira-frontend"
+    assert "merge-manifests" in wf["jobs"]
 
 
 def test_build_images_workflow_has_no_secret_build_args() -> None:
@@ -54,4 +61,4 @@ def test_build_images_workflow_has_no_secret_build_args() -> None:
     assert "secrets." not in labels
     assert "NEXT_PUBLIC_UMAMI_WEBSITE_ID" in build_args
     assert "GIT_SHA=" in build_args
-    assert build_step["with"]["platforms"] == "linux/arm64"
+    assert build_step["with"]["platforms"] == "linux/${{ matrix.arch }}"

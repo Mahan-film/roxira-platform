@@ -116,7 +116,6 @@ def rollback_commands(repo: str = REPO) -> list[str]:
     return [
         f"gh repo edit {repo} --visibility public --accept-visibility-change-consequences"
         "   # first check that no Actions log printed a secret",
-        f"gh workflow enable agent-automerge.yml -R {repo}",
         "sed -i 's/^dry_run = false/dry_run = true/' ~/.config/roxira-merge-gate/merge_gate.toml"
         "   # as mahanfilms, so the gate does not race the merge queue",
         f"gh variable set CI_RUNNER_MODE -b hosted -R {repo}",
@@ -210,18 +209,6 @@ def step_flip(gh: Gh, apply: bool) -> None:
     say("  repo is private")
 
 
-def step_disable_automerge(gh: Gh, apply: bool) -> None:
-    wf = "agent-automerge.yml"
-    if not apply:
-        say(f"  would run: gh workflow disable {wf} -R {gh.repo}")
-        return
-    if gh.workflow_state(wf).startswith("disabled"):
-        say(f"  {wf} already disabled")
-        return
-    gh.run("workflow", "disable", wf, "-R", gh.repo)
-    say(f"  {wf} disabled")
-
-
 def step_check_gate_label(gh: Gh, apply: bool, gate_toml: Path) -> Result:
     """Label exists + gate configured for it + one gate tick in --dry-run (log only) exits 0 with the live config."""
     try:
@@ -278,9 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         say("2. flip to private")
         step_flip(gh, apply)
-        say("3. disable agent-automerge.yml")
-        step_disable_automerge(gh, apply)
-        say("4. merge gate sees the merge-queue label")
+        say("3. merge gate sees the merge-queue label")
         lok, lev = step_check_gate_label(gh, apply, gate_toml)
         say(f"  [{'ok' if lok else 'FAIL'}] {lev}")
         if not lok and apply:
@@ -292,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             say(f"  {c}")
         return 1
 
-    say("5. rollback commands (NOT run)")
+    say("4. rollback commands (NOT run)")
     for c in rollback_commands(gh.repo):
         say(f"  {c}")
     say("done" if apply else "dry-run complete: nothing was changed")

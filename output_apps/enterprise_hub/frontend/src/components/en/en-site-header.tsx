@@ -96,7 +96,7 @@ export function EnSiteHeader({ onRequestApiAccess }: EnSiteHeaderProps) {
             <span className="truncate text-xs font-bold text-white sm:text-sm">
               Roxira<span className="hidden sm:inline"> International</span>
             </span>
-            <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+            <span className="font-mono text-[10px] text-slate-400" dir="ltr">
               roxira.net
             </span>
           </span>

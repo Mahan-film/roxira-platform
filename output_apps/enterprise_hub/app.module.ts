@@ -46,6 +46,7 @@ import { OnboardingModule } from './modules/onboarding/onboarding.module';
 import { SearchModule } from './modules/search/search.module';
 import { FeatureFlagsModule } from './modules/feature_flags/feature-flags.module';
 import { OpsErrorsModule } from './modules/ops_errors/ops-errors.module';
+import { DurableWorkflowsModule } from './modules/durable_workflows/durable-workflows.module';
 
 const ENV_FILES = [path.resolve('/opt/roxira_platform/.env'), path.resolve(process.cwd(), '.env')].filter(
   (file) => {
@@ -132,6 +133,7 @@ const ENV_FILES = [path.resolve('/opt/roxira_platform/.env'), path.resolve(proce
     SearchModule,
     FeatureFlagsModule,
     OpsErrorsModule,
+    DurableWorkflowsModule,
   ],
 })
 export class AppModule {}

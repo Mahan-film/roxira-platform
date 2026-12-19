@@ -95,8 +95,12 @@ def test_default_embed_without_url_uses_sentence_transformers(monkeypatch):
     fake = types.ModuleType("sentence_transformers")
 
     class FakeST:
-        def __init__(self, name):
+        def __init__(self, name, **kwargs):
             self.name = name
+            assert kwargs.get("revision")
+            assert kwargs.get("trust_remote_code") is False
+            # bge-m3 ships only pytorch_model.bin: safetensors must not be forced
+            assert "use_safetensors" not in (kwargs.get("model_kwargs") or {})
 
         def encode(self, texts, normalize_embeddings=True):
             assert normalize_embeddings is True

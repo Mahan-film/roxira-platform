@@ -153,7 +153,7 @@ export function PosReturnPanel({ warehouseId, isOnline, onSuccess }: PosReturnPa
             placeholder="مثلاً 11111111-1111-4111-8111-111111111111"
             value={invoiceIdInput}
             onChange={(e) => setInvoiceIdInput(e.target.value)}
-            className="text-left font-mono text-xs"
+            className="text-end font-mono text-xs"
           />
         </div>
         <div className="flex items-end">
@@ -247,7 +247,7 @@ export function PosReturnPanel({ warehouseId, isOnline, onSuccess }: PosReturnPa
                       onChange={(e) =>
                         setQuantities((prev) => ({ ...prev, [idx]: e.target.value }))
                       }
-                      className="w-24 text-left font-mono text-xs h-8"
+                      className="w-24 text-end font-mono text-xs h-8"
                     />
                   </div>
                 </div>

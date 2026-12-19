@@ -36,29 +36,12 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 
 | File | name | Triggers |
 | --- | --- | --- |
-| agent-automerge.yml | Agent auto-merge | workflow_dispatch, workflow_run |
-| agent-review.yml | Agent review | pull_request_target, workflow_dispatch |
-| agent-task.yml | Agent task | issues, workflow_dispatch |
 | box-heartbeat-watchdog.yml | Box heartbeat dead-man switch | schedule, workflow_dispatch |
-| build-images.yml | Build arm64 images | pull_request, push, workflow_dispatch |
+| build-images.yml | Build multi-arch images (arm64 + amd64) | pull_request, push, workflow_dispatch |
 | ci.yml | CI | merge_group, pull_request, push, schedule, workflow_dispatch |
 | codeql.yml | CodeQL | push, schedule |
-| deploy-prod.yml | Deploy prod | workflow_dispatch, workflow_run |
-| deps-audit-weekly.yml | Weekly dependency audit | schedule, workflow_dispatch |
-| e2e-smoke.yml | E2E smoke (production) | schedule, workflow_dispatch |
-| factory-build.yml | Factory build | pull_request |
-| factory-plan.yml | Factory plan | issue_comment, issues |
-| factory-research.yml | Factory research | issues, workflow_dispatch |
-| factory-status.yml | Factory status | issue_comment |
-| model-eval.yml | Model eval (coding smoke + gate) | workflow_dispatch |
-| model-registry-check.yml | Model registry check | schedule, workflow_dispatch |
-| model-tournament.yml | Model Tournament | workflow_dispatch |
 | mutation-accounting.yml | Accounting Mutation Report (Stryker) | pull_request, schedule, workflow_dispatch |
-| preview-e2e.yml | Preview E2E | workflow_dispatch |
-| project-pages.yml | Factory project pages | workflow_dispatch |
 | review-desk.yml | Review desk | schedule, workflow_dispatch |
-| rx-automerge.yml | RX auto-merge | workflow_dispatch, workflow_run |
-| tech-radar-weekly.yml | Tech radar weekly | workflow_dispatch |
 | uptime.yml | Uptime check (production) | schedule, workflow_dispatch |
 | zap-baseline-nightly.yml | Nightly OWASP ZAP baseline scan | schedule, workflow_dispatch |
 
@@ -83,6 +66,8 @@ run `python3 scripts/gen_system_inventory.py` (CI-style check: `--check`).
 | agent_runner | openai/gpt-oss-120b, openai/gpt-oss-20b, deepseek/deepseek-v4.1-flash |
 | agent_runner_public | qwen/qwen3.8-27b:free |
 | architect | anthropic/claude-opus-5 |
+| bifrost_executor | mistral/mistral-code-latest, openrouter-paid/deepseek/deepseek-v4.1-flash, openrouter-paid/z-ai/glm-5.3-flash |
+| bifrost_review | openrouter-free/nvidia/nemotron-3-ultra-550b-a55b:free, mistral/mistral-code-latest, openrouter-paid/z-ai/glm-5.3-flash, openrouter-paid/deepseek/deepseek-v4.1-flash |
 | cheap | deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4-flash-0731, qwen/qwen3.8-flash, google/gemini-3.1-flash-lite, deepseek/deepseek-v4-flash |
 | cheap_agent | z-ai/glm-5.3-flash, deepseek/deepseek-v4.1-flash |
 | drafting | deepseek/deepseek-v4-pro, deepseek/deepseek-v4.1-flash, nvidia/nemotron-3-ultra-550b-a55b:free |

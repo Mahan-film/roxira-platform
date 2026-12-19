@@ -27,6 +27,9 @@ export interface MenuGroup {
  *
  * Footer: تنظیمات (Settings - /app/settings)
  */
+/** The finance assistant (typed or spoken CEO questions) lives under accounting. */
+export const FINANCE_ASSISTANT_HREF = "/app/accounting/assistant";
+
 export const MENU_GROUPS: MenuGroup[] = [
   {
     id: "home",
@@ -153,6 +156,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         module: "banking",
         keywords: ["money", "بانک", "چک", "صندوق", "تنخواه", "خسارت", "پول", "خزانه‌داری"],
       },
+      {
+        href: "/app/damages",
+        label: "خسارت تاخیر تادیه",
+        icon: "Scale",
+        module: "banking",
+        keywords: ["خسارت", "تاخیر تادیه", "شاخص بانک مرکزی", "ماده ۵۲۲"],
+      },
     ],
   },
   {
@@ -195,6 +205,13 @@ export const MENU_GROUPS: MenuGroup[] = [
     label: "حسابداری و مالیات",
     icon: "BookOpenCheck",
     items: [
+      {
+        href: FINANCE_ASSISTANT_HREF,
+        label: "دستیار مالی",
+        icon: "MessageSquareText",
+        module: "accounting",
+        keywords: ["finance assistant", "ai", "دستیار", "دستیار مالی", "سود", "نرخ دلار", "بدهکاران", "voice", "صوتی"],
+      },
       {
         href: "/app/accounting/vouchers",
         label: "اسناد حسابداری",
@@ -245,6 +262,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ["dimension", "مرکز هزینه", "پروژه", "تفصیلی شناور"],
       },
       {
+        href: "/app/accounting/review",
+        label: "مرور حساب‌ها",
+        icon: "ListTree",
+        module: "accounting",
+        keywords: ["مرور حساب", "تراز آزمایشی", "کل", "معین", "تفصیلی", "گردش"],
+      },
+      {
         href: "/app/contracting",
         label: "پروژه‌ها و قراردادها",
         icon: "Briefcase",
@@ -272,6 +296,13 @@ export const MENU_GROUPS: MenuGroup[] = [
         module: "tax",
         keywords: ["دفاتر الکترونیک", "دفتر کل", "دفتر روزنامه", "سامانه ثبت دفاتر"],
       },
+      {
+        href: "/app/tax/kartable",
+        label: "مغایرت کارپوشه مودیان",
+        icon: "FileCheck",
+        module: "tax",
+        keywords: ["کارپوشه", "مغایرت", "مودیان", "سامانه مودیان"],
+      },
     ],
   },
   {
@@ -295,6 +326,13 @@ export const MENU_GROUPS: MenuGroup[] = [
           "بودجه",
           "پژوهش حقوقی",
         ],
+      },
+      {
+        href: "/app/reports/sales",
+        label: "گزارش فروش",
+        icon: "ChartColumn",
+        module: "invoicing",
+        keywords: ["فروش", "گزارش فروش", "مشتری", "فروشنده", "کالا"],
       },
       {
         href: "/app/reports/gross-profit",
@@ -410,7 +448,9 @@ export function visibleGroups(
   opts: { assistantEnabled: boolean },
 ): MenuGroup[] {
   const isVisible = (item: MenuLeaf): boolean => {
-    if (item.href === "/app/assistant" && !opts.assistantEnabled) return false;
+    if ((item.href === "/app/assistant" || item.href === FINANCE_ASSISTANT_HREF) && !opts.assistantEnabled) return false;
+    // The endpoints need assistant:read on top of the accounting read the entry is listed under.
+    if (item.href === FINANCE_ASSISTANT_HREF && !can("assistant", "read")) return false;
     if (item.href === "/app") return true;
     if (!item.module) return true;
     return can(item.module, "read");

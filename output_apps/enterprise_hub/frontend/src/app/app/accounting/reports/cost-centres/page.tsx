@@ -47,7 +47,7 @@ import {
 const FIELD_CLASS =
   "h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-const AMOUNT_CELL = "text-left tabular-nums whitespace-nowrap text-xs";
+const AMOUNT_CELL = "text-end tabular-nums whitespace-nowrap text-xs";
 
 function CostCentreTrialBalanceView() {
   const [unit] = useMoneyUnit();
@@ -288,9 +288,9 @@ function CostCentreTrialBalanceView() {
                 placeholder="مثلاً CC-100 یا خالی برای همه"
                 value={query.costCenterCode ?? ""}
                 onChange={(e) => setQuery((curr) => ({ ...curr, costCenterCode: e.target.value }))}
-                className="h-9 pr-2 pl-8 font-mono text-xs"
+                className="h-9 ps-2 pe-8 font-mono text-xs"
               />
-              <Building2 className="absolute left-2.5 top-2.5 size-4 text-muted-foreground pointer-events-none" />
+              <Building2 className="absolute end-2.5 top-2.5 size-4 text-muted-foreground pointer-events-none" />
             </div>
           </div>
 
@@ -305,7 +305,7 @@ function CostCentreTrialBalanceView() {
               <span>شامل اسناد بستن حساب‌ها (پایان دوره)</span>
             </label>
 
-            <div className="mr-auto flex gap-2">
+            <div className="ms-auto flex gap-2">
               <Button type="submit" size="sm" disabled={loading} className="gap-1.5">
                 <Filter className="size-4" />
                 اعمال فیلتر
@@ -378,9 +378,9 @@ function CostCentreTrialBalanceView() {
                 placeholder="جستجو در نام یا کد مرکز و حساب‌ها..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="h-9 pr-9 text-xs"
+                className="h-9 ps-9 text-xs"
               />
-              <Search className="absolute right-2.5 top-2.5 size-4 text-muted-foreground pointer-events-none" />
+              <Search className="absolute start-2.5 top-2.5 size-4 text-muted-foreground pointer-events-none" />
             </div>
 
             <div className="flex items-center gap-2">
@@ -450,10 +450,10 @@ function CostCentreTrialBalanceView() {
                               <TableHead className="min-w-44">نام حساب</TableHead>
                               <TableHead className="w-20">سطح</TableHead>
                               {report.groups.flatMap((group) => [
-                                <TableHead key={`${group}-d`} className="text-left min-w-28 text-xs">
+                                <TableHead key={`${group}-d`} className="text-end min-w-28 text-xs">
                                   {TRIAL_BALANCE_GROUP_LABELS[group]} بدهکار
                                 </TableHead>,
-                                <TableHead key={`${group}-c`} className="text-left min-w-28 text-xs">
+                                <TableHead key={`${group}-c`} className="text-end min-w-28 text-xs">
                                   {TRIAL_BALANCE_GROUP_LABELS[group]} بستانکار
                                 </TableHead>,
                               ])}
@@ -517,10 +517,10 @@ function CostCentreTrialBalanceView() {
                         <TableHead className="min-w-44">شرح</TableHead>
                         <TableHead className="w-20" />
                         {report.groups.flatMap((group) => [
-                          <TableHead key={`grand-${group}-d`} className="text-left min-w-28 text-xs font-bold">
+                          <TableHead key={`grand-${group}-d`} className="text-end min-w-28 text-xs font-bold">
                             {TRIAL_BALANCE_GROUP_LABELS[group]} بدهکار
                           </TableHead>,
-                          <TableHead key={`grand-${group}-c`} className="text-left min-w-28 text-xs font-bold">
+                          <TableHead key={`grand-${group}-c`} className="text-end min-w-28 text-xs font-bold">
                             {TRIAL_BALANCE_GROUP_LABELS[group]} بستانکار
                           </TableHead>,
                         ])}

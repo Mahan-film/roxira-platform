@@ -5,8 +5,16 @@ import {
   DSKKAR_LAYOUT,
   DSKWOR_LAYOUT,
   InsuranceListWorker,
+  TAMIN_V6_STATUTORY_DSK_RATE,
 } from './services/insurance-list';
-import { buildWageTaxFiles, WageTaxPerson } from './services/wage-tax-files';
+import {
+  buildWageTaxFiles,
+  WageTaxPerson,
+  WH_COLUMN_COUNT,
+  WH_COLUMNS,
+  WP_COLUMN_COUNT,
+  WP_COLUMNS,
+} from './services/wage-tax-files';
 
 const M = 1_000_000;
 const worker: InsuranceListWorker = {
@@ -146,20 +154,41 @@ describe('wage tax working files', () => {
     ).toThrow(/disagree/);
   });
 
-  it('neutralises formula injection in wage tax CSV exports', () => {
+  it('neutralises formula injection and ASCII commas in wage tax UTF-8 CSV exports (23-col WP / 39-col WH)', () => {
     const maliciousPerson: WageTaxPerson = {
       ...person,
       firstName: '=CMD|\' /C calc\'!A0',
-      lastName: '+EXCEL_POC',
+      lastName: '+EXCEL_POC,INC',
       fatherName: '@SUM(1,2)',
     };
     const files = buildWageTaxFiles(1405, 1, 'MAIN', [maliciousPerson], {
       totalGross: 120,
       totalTax: 5,
     });
+    const wpLines = files.wpFile.trim().split('\r\n');
+    const whLines = files.whFile.trim().split('\r\n');
+    expect(WP_COLUMNS).toHaveLength(WP_COLUMN_COUNT);
+    expect(WH_COLUMNS).toHaveLength(WH_COLUMN_COUNT);
+    expect(wpLines[0].split(',')).toHaveLength(23);
+    expect(wpLines[1].split(',')).toHaveLength(23);
+    expect(whLines[0].split(',')).toHaveLength(39);
+    expect(whLines[1].split(',')).toHaveLength(39);
     expect(files.wpFile).toContain('\'=CMD|\' /C calc\'!A0');
-    expect(files.wpFile).toContain('\'+EXCEL_POC');
-    expect(files.wpFile).toContain('\'@SUM(1,2)');
+    expect(files.wpFile).toContain('\'+EXCEL_POC،INC');
+    expect(files.wpFile).toContain('\'@SUM(1،2)');
+    expect(files.whFile).not.toContain(',INC');
+  });
+
+  it('defaults DSK_RATE to 27 for Tamin v6 statutory export', () => {
+    const files = buildInsuranceList(
+      { workshopCode: '1234567890', workshopName: 'کارگاه', employerName: 'کارفرما' },
+      1405,
+      1,
+      [worker],
+    );
+    const kar = readDbf(Buffer.from(files.workshopDbf, 'base64'))[0];
+    expect(kar.DSK_RATE).toBe(TAMIN_V6_STATUTORY_DSK_RATE);
+    expect(kar.DSK_RATE).toBe(27);
   });
 
   it('neutralises formula injection in insurance list CSV exports', () => {

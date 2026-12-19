@@ -17,18 +17,37 @@ export class TenantsRepository {
     @Optional() private readonly scope?: TenantScope,
   ) {}
 
+  private requireTenantId(id: string): string {
+    const trimmed = typeof id === 'string' ? id.trim() : '';
+    if (!trimmed) {
+      throw new Error('TenantsRepository requires a non-empty tenant id');
+    }
+    return trimmed;
+  }
+
+  private runScoped<T>(
+    id: string,
+    fn: (repo: Repository<TenantEntity>) => Promise<T>,
+  ): Promise<T> {
+    const tenantId = this.requireTenantId(id);
+    if (this.scope) {
+      return this.scope.run(tenantId, (manager) =>
+        fn(manager.getRepository(TenantEntity)),
+      );
+    }
+    return fn(this.repository);
+  }
+
   async create(data: Partial<TenantEntity>): Promise<TenantEntity> {
     const entity = this.repository.create(data);
     return this.repository.save(entity);
   }
 
   async findById(id: string): Promise<TenantEntity | null> {
-    if (this.scope) {
-      return this.scope.run(id, (manager) =>
-        manager.getRepository(TenantEntity).findOne({ where: { id } }),
-      );
-    }
-    return this.repository.findOne({ where: { id } });
+    const tenantId = this.requireTenantId(id);
+    return this.runScoped(tenantId, (repo) =>
+      repo.findOne({ where: { id: tenantId } }),
+    );
   }
 
   async findBySlug(slug: string): Promise<TenantEntity | null> {
@@ -39,25 +58,40 @@ export class TenantsRepository {
     id: string,
     defaultVatRate: number,
   ): Promise<TenantEntity | null> {
-    await this.repository.update({ id }, { defaultVatRate });
-    return this.findById(id);
+    const tenantId = this.requireTenantId(id);
+    return this.runScoped(tenantId, async (repo) => {
+      const res = await repo.update({ id: tenantId }, { defaultVatRate });
+      if (!res.affected) return null;
+      return repo.findOne({ where: { id: tenantId } });
+    });
   }
 
   async updateName(id: string, name: string): Promise<TenantEntity | null> {
-    await this.repository.update({ id }, { name });
-    return this.findById(id);
+    const tenantId = this.requireTenantId(id);
+    return this.runScoped(tenantId, async (repo) => {
+      const res = await repo.update({ id: tenantId }, { name });
+      if (!res.affected) return null;
+      return repo.findOne({ where: { id: tenantId } });
+    });
   }
 
   async updateSettings(
     id: string,
     fields: Partial<TenantEntity>,
   ): Promise<TenantEntity | null> {
-    await this.repository.update({ id }, fields);
-    return this.findById(id);
+    const tenantId = this.requireTenantId(id);
+    return this.runScoped(tenantId, async (repo) => {
+      const res = await repo.update({ id: tenantId }, fields);
+      if (!res.affected) return null;
+      return repo.findOne({ where: { id: tenantId } });
+    });
   }
 
   async updateRequire2fa(id: string, require2fa: boolean): Promise<void> {
-    await this.repository.update({ id }, { require2fa });
+    const tenantId = this.requireTenantId(id);
+    await this.runScoped(tenantId, async (repo) => {
+      await repo.update({ id: tenantId }, { require2fa });
+    });
   }
 
   /** Platform-operator listing (entitlements screen only; never exposed to tenants). */

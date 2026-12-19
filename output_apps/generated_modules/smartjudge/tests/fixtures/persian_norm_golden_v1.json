@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "contract": "persian_norm.normalize_persian_search",
+  "purpose": "Shared golden JSON vectors for byte-identical parity between Python smartjudge and PyO3 Rust accelerators at index and query time.",
+  "vectors": [
+    {
+      "id": "null_input",
+      "input": null,
+      "expected_norm": "",
+      "expected_utf8_hex": ""
+    },
+    {
+      "id": "whitespace_only",
+      "input": "   \t\n  ",
+      "expected_norm": "",
+      "expected_utf8_hex": ""
+    },
+    {
+      "id": "arabic_kaf_yeh_alef_maksura_hamza",
+      "input": "كبير يادداشت موسى رئيس",
+      "expected_norm": "کبیر یادداشت موسی رییس"
+    },
+    {
+      "id": "teh_marbuta_and_heh_yeh",
+      "input": "مادۀ ۵ و مادة ۲۵",
+      "expected_norm": "ماده 5 و ماده 25"
+    },
+    {
+      "id": "alef_variants_and_waw_hamza",
+      "input": "أحكام إلغاء آیین‌نامه ٱلعمل مؤثر",
+      "expected_norm": "احکام الغاء ایین\u200cنامه العمل موثر"
+    },
+    {
+      "id": "persian_and_arabic_indic_digits",
+      "input": "بند ۰۱۲۳۴۵۶۷۸۹ و ٠١٢٣٤٥٦٧٨٩",
+      "expected_norm": "بند 0123456789 و 0123456789"
+    },
+    {
+      "id": "harakat_tatweel_and_shadda",
+      "input": "قانونِ مَدَنیّـ مصوّب",
+      "expected_norm": "قانون مدنی مصوب"
+    },
+    {
+      "id": "bidi_and_invisible_marks",
+      "input": "\ufeff\u200fحکم\u200e \u202aدادگاه\u202c \u00adقطعی\u200d",
+      "expected_norm": "حکم دادگاه قطعی"
+    },
+    {
+      "id": "zwnj_intra_word_preserved_and_edges_stripped",
+      "input": " \u200c کتاب\u200c\u200cها\u200c، می\u200cشود \u200c ",
+      "expected_norm": "کتاب\u200cها، می\u200cشود"
+    },
+    {
+      "id": "index_query_symmetry_default_pack",
+      "input": "مادهٔ ۱۲۳ آیین‌نامهٔ اجرایی\u200f",
+      "expected_norm": "ماده 123 ایین\u200cنامه اجرایی"
+    }
+  ]
+}

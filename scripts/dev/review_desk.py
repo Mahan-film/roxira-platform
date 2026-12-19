@@ -82,6 +82,7 @@ PROVIDER_LABELS = {
     "groq": "Groq API",
     "openrouter-paid": "OpenRouter",
     "openrouter-free": "OpenRouter",
+    "bifrost": "Bifrost Gateway",
 }
 
 # ---- secrets ---------------------------------------------------------------------------------------
@@ -1320,6 +1321,240 @@ def check_models(log=print) -> int:
     return 1 if bad else 0
 
 
+BIFROST_REVIEW_ROLE = "bifrost_review"
+DEFAULT_BIFROST_URL = "http://127.0.0.1:4010/v1"
+GATEWAY_ENV_FILE = "~/Secrets/roxira/llm-gateway.env"
+
+
+def _is_loopback_url(url: str) -> bool:
+    low = (url or "").strip().lower()
+    return low.startswith(("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost"))
+
+
+def make_gateway_opener(gateway_url: str) -> urllib.request.OpenerDirector:
+    """Bypass REVIEW_DESK_PROXY for local loopback gateways (e.g. Bifrost on 127.0.0.1:4010)."""
+    if _is_loopback_url(gateway_url):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return make_opener()
+
+
+def gateway_candidates(
+    author_fams: set[str],
+    gateway_models: list[str] | None = None,
+    registry_path: pathlib.Path | None = None,
+) -> tuple[list[Candidate], list[str]]:
+    """Build cross-family reviewer candidates for local Bifrost gateway (Groq excluded)."""
+    entries: list[dict] = []
+    if gateway_models:
+        for raw in gateway_models:
+            mid = raw.strip()
+            if mid.startswith("pool/"):
+                mid = mid[len("pool/") :]
+            if mid:
+                entries.append({"id": mid, "provider": "bifrost"})
+    else:
+        entries = list(model_registry.role_entries(BIFROST_REVIEW_ROLE, registry_path))
+    kept: list[Candidate] = []
+    skipped: list[str] = []
+    for e in entries:
+        mid = str(e.get("id") or "").strip()
+        if not mid:
+            continue
+        low = mid.lower()
+        if low.startswith("groq/") or "/groq/" in low:
+            skipped.append(f"bifrost/{mid}=skipped:groq-excluded")
+            continue
+        fam = crf.family(mid)
+        if fam in author_fams:
+            skipped.append(f"bifrost/{mid}=skipped:same-family({fam})")
+            continue
+        p = e.get("price_per_1m") or {}
+        p_in, p_out = float(p.get("in") or 0), float(p.get("out") or 0)
+        kept.append(
+            Candidate(
+                mid,
+                "bifrost",
+                fam,
+                paid=(p_in > 0 or p_out > 0),
+                price=(p_in, p_out),
+                extra=dict(e.get("extra_body") or {}),
+                max_chunk_chars=_chunk_cap(e.get("max_chunk_chars")),
+            )
+        )
+    return kept, skipped
+
+
+def make_gateway_attempt(
+    c: Candidate,
+    gateway_url: str,
+    api_key: str,
+    opener: urllib.request.OpenerDirector,
+    served_log: list[Served],
+    *,
+    timeout: float,
+) -> llm_route.Attempt:
+    base = gateway_url.rstrip("/")
+
+    def call(messages: list[dict[str, str]], max_tokens: int) -> tuple[str, int, int]:
+        body = {
+            "model": c.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": 0.1,
+            **c.extra,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "roxira-review-desk-local",
+        }
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
+        t0 = time.time()
+        req = urllib.request.Request(base + "/chat/completions", json.dumps(body).encode(), headers)
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                text, tin, tout = llm_route._parse_openai(r.read())
+        except urllib.error.HTTPError as e:
+            last = f"http{e.code}"
+            if e.code in (400, 413, 429):
+                try:
+                    err_body = e.read(4000).decode("utf-8", "replace")
+                except (OSError, ValueError):
+                    err_body = ""
+                if is_too_large(e.code, err_body):
+                    raise TooLarge(last) from None
+            raise llm_route.AttemptError(last) from None
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            raise llm_route.AttemptError("timeout") from None
+        text = strip_thinking(text or "")
+        try:
+            parse_review(text)
+        except ValueError:
+            _dump_bad_answer(c, text)
+            raise llm_route.AttemptError("badformat") from None
+        ms = int((time.time() - t0) * 1000)
+        served_log.append(Served(c.model, c.provider, c.family, ms))
+        return text, tin, tout
+
+    return llm_route.Attempt(
+        f"{c.provider}/{c.model}", BIFROST_REVIEW_ROLE, c.paid, call, c.price, public_only=not c.paid
+    )
+
+
+FREE_REASONING_MIN_MAX_TOKENS = 12000
+LOCAL_REVIEW_MAX_TOKENS_CAP = 16384
+
+
+def _is_free_reasoning_model(c: Candidate) -> bool:
+    """True for explicitly free-tier reasoning models likely to spend hidden tokens before answering."""
+    low = c.model.lower()
+    is_explicit_free = (not c.paid) and (
+        ":free" in low or "openrouter-free/" in low or "-free/" in low
+    )
+    return is_explicit_free and any(
+        tok in low for tok in ("nemotron", "reasoner", "reasoning", "-r1", "thinking", "qwq")
+    )
+
+
+def review_diff_file(
+    diff_path: str | pathlib.Path,
+    *,
+    gateway_url: str,
+    api_key: str = "",
+    author_fams: set[str] | None = None,
+    gateway_models: list[str] | None = None,
+    max_tokens: int = 12000,
+    timeout: float = 150.0,
+    chunk_chars: int = 90_000,
+    registry_path: pathlib.Path | None = None,
+    opener: urllib.request.OpenerDirector | None = None,
+    log=print,
+) -> Outcome:
+    """Preflight cross-family review of a local unified diff via local Bifrost (never calls GitHub)."""
+    p = pathlib.Path(diff_path)
+    diff = p.read_text(encoding="utf-8", errors="replace")
+    if not diff.strip():
+        return Outcome(0, "skipped:empty-diff", "no blocker", "", [])
+    fams = {f.strip().lower() for f in (author_fams or set()) if f.strip()}
+    cands, skipped = gateway_candidates(fams, gateway_models=gateway_models, registry_path=registry_path)
+    if not cands:
+        return Outcome(0, "failed:no cross-family gateway model left")
+    try:
+        ladder = json.loads(LADDER.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ladder = None
+    plan = plan_diff(diff, chunk_chars=chunk_chars, ladder=ladder)
+    if not plan.chunks:
+        plan.chunks = [["(no reviewable text diff: every file was summarised)"]]
+    gw_opener = opener or make_gateway_opener(gateway_url)
+    lessons = load_lessons()
+    pr_stub = {
+        "number": 0,
+        "title": f"Local preflight diff ({p.name})",
+        "body": "",
+        "headRefOid": "local",
+        "files": [],
+    }
+    reviews: list[Review] = []
+    served: list[Served] = []
+    trail: list[str] = list(skipped)
+    split_notes: list[str] = []
+    for i, chunk in enumerate(plan.chunks, 1):
+        served_log: list[Served] = []
+        splits: dict[str, int] = {}
+
+        def build(sub: list[str], is_part: bool, i: int = i) -> list[dict[str, str]]:
+            return build_messages(pr_stub, sub, i, len(plan.chunks), plan, lessons=lessons, part=is_part)
+
+        msgs = build(chunk, False)
+        ok_text: str | None = None
+        ok_name = ""
+        for c in cands:
+            att = with_split(
+                make_gateway_attempt(c, gateway_url, api_key, gw_opener, served_log, timeout=timeout),
+                c,
+                chunk,
+                build,
+                splits,
+            )
+            req_max_tokens = (
+                min(max(max_tokens, FREE_REASONING_MIN_MAX_TOKENS), LOCAL_REVIEW_MAX_TOKENS_CAP)
+                if _is_free_reasoning_model(c)
+                else max_tokens
+            )
+            try:
+                ok_text, _, _ = att.call(msgs, req_max_tokens)
+                ok_name = att.name
+                break
+            except llm_route.AttemptError as exc:
+                trail.append(f"{att.name}={exc}")
+                continue
+        if ok_text is None:
+            log(f"local-diff chunk {i}/{len(plan.chunks)}: all gateway models failed ({', '.join(trail)})", file=sys.stderr)
+            return Outcome(0, "failed:all gateway providers failed")
+        s = Served(
+            served_log[-1].model,
+            served_log[-1].provider,
+            served_log[-1].family,
+            sum(
+                x.ms
+                for x in served_log
+                if (x.model, x.provider) == (served_log[-1].model, served_log[-1].provider)
+            ),
+        )
+        if ok_name in splits:
+            split_notes.append(
+                f"chunk {i}/{len(plan.chunks)} ({chunk_size(chunk)} chars) sent as {splits[ok_name]} parts to {ok_name}"
+            )
+        trail.append(f"{ok_name}=ok({s.ms / 1000:.1f}s)")
+        served.append(s)
+        reviews.append(parse_review(ok_text))
+    rev = merge_reviews(reviews)
+    comment = format_comment(
+        "local", served, rev, plan, author_fams=fams, trail=trail, splits=split_notes
+    )
+    return Outcome(0, "local-review", rev.verdict, comment, served)
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1335,13 +1570,49 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="check the role ids against each provider's /models",
     )
+    ap.add_argument("--diff-file", default="", help="review a local unified diff via local gateway (no GitHub calls)")
+    ap.add_argument("--gateway-url", default="", help="OpenAI-compatible local gateway base URL (default: BIFROST_BASE_URL / LLM_GATEWAY_URL / http://127.0.0.1:4010/v1)")
+    ap.add_argument("--gateway-models", default="", help="comma-separated model IDs for --diff-file mode (default: config/models.yaml bifrost_review)")
+    ap.add_argument("--author-family", default="", help="comma-separated author model families to skip in --diff-file mode (e.g. mistral,deepseek)")
+    ap.add_argument("--fail-on-blocker", action="store_true", help="exit 4 when Verdict: blocker (for preflight checks)")
     ap.add_argument("--chunk-chars", type=int, default=90_000)
     ap.add_argument("--max-tokens", type=int, default=12000)
     ap.add_argument("--timeout", type=float, default=150.0)
     a = ap.parse_args(argv)
     load_env_file(os.environ.get("REVIEW_DESK_SECRETS", SECRETS_FILE))
+    load_env_file(os.environ.get("LLM_GATEWAY_ENV_FILE", GATEWAY_ENV_FILE))
     if a.check_models:
         return check_models()
+    if a.diff_file:
+        gw_url = (
+            a.gateway_url
+            or os.environ.get("BIFROST_BASE_URL")
+            or os.environ.get("LLM_GATEWAY_URL")
+            or DEFAULT_BIFROST_URL
+        )
+        gw_key = os.environ.get("BIFROST_API_KEY") or os.environ.get("LLM_GATEWAY_KEY") or ""
+        afams = {x.strip().lower() for x in a.author_family.split(",") if x.strip()}
+        gmodels = [x.strip() for x in a.gateway_models.split(",") if x.strip()] or None
+        local_max_tok = min(a.max_tokens, LOCAL_REVIEW_MAX_TOKENS_CAP)
+        out = review_diff_file(
+            a.diff_file,
+            gateway_url=gw_url,
+            api_key=gw_key,
+            author_fams=afams,
+            gateway_models=gmodels,
+            max_tokens=local_max_tok,
+            timeout=a.timeout,
+            chunk_chars=a.chunk_chars,
+        )
+        if out.status.startswith("failed"):
+            print(f"local-review: {out.status}", file=sys.stderr)
+            return 3
+        print(f"local-review: {out.status}, Verdict: {out.verdict}", file=sys.stderr)
+        if out.comment:
+            print(out.comment)
+        if a.fail_on_blocker and out.verdict == "blocker":
+            return 4
+        return 0
     if a.pr:
         numbers = a.pr
     else:

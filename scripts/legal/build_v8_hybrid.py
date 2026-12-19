@@ -35,6 +35,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
+# legal_tokenize imports output_apps.* at module level; the file is loaded by path
+# (run_v8h_gate.sh sets no PYTHONPATH), so the repo root must be importable first.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 DEFAULT_SRC = "iran_laws_v6"
 DEFAULT_DST = "iran_laws_v8h"

@@ -99,8 +99,20 @@ def ensure_collection() -> None:
 def embed_texts(texts: list[str]) -> list[list[float]]:
     from sentence_transformers import SentenceTransformer
 
+    from output_apps.generated_modules.smartjudge.legal_graph.embed_revisions import (
+        resolve_embed_revision,
+        safetensors_kwargs,
+    )
+
     print("[v2] loading BAAI/bge-m3 (local, CPU) ...")
-    model = SentenceTransformer("BAAI/bge-m3")
+    model_name = "BAAI/bge-m3"
+    revision = resolve_embed_revision(model_name)
+    model = SentenceTransformer(
+        model_name,
+        revision=revision,
+        trust_remote_code=False,
+        model_kwargs=safetensors_kwargs(model_name),
+    )
     vectors = model.encode(texts, normalize_embeddings=True, show_progress_bar=True)
     return [v.tolist() for v in vectors]
 

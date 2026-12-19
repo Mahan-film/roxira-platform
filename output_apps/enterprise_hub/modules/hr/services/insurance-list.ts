@@ -291,12 +291,61 @@ function truncationWarnings(
   return out;
 }
 
+export const TAMIN_V6_STATUTORY_DSK_RATE = 27;
+
+/**
+ * Byte-level DBF v6 header fixture gate: compares the generated DBF header (32-byte file header +
+ * 32-byte field descriptors + 0x0D terminator) against a verified fixture buffer, ignoring only the
+ * 3-byte write-date stamp (offsets 1..3) so deterministic builds pass across dates.
+ */
+export function verifyDbfV6HeaderFixture(
+  generatedDbf: Buffer,
+  expectedHeaderFixture: Buffer,
+): { ok: boolean; reason?: string } {
+  if (expectedHeaderFixture.length < 33) {
+    return { ok: false, reason: 'expected DBF v6 header fixture is shorter than 33 bytes' };
+  }
+  const headerLen = expectedHeaderFixture.readUInt16LE(8);
+  if (headerLen < 33 || expectedHeaderFixture.length < headerLen) {
+    return { ok: false, reason: `invalid DBF v6 fixture header length (${headerLen})` };
+  }
+  if (generatedDbf.length < headerLen) {
+    return { ok: false, reason: `generated DBF (${generatedDbf.length}B) shorter than header (${headerLen}B)` };
+  }
+  for (let i = 0; i < headerLen; i++) {
+    // Bytes 1..3 are YY MM DD of generation date and bytes 4..7 are record count;
+    // version byte 0 (0x03), header/record sizes, byte 29 (0x7e), and all field descriptors must match.
+    if (i >= 1 && i <= 7) continue;
+    if (generatedDbf[i] !== expectedHeaderFixture[i]) {
+      return {
+        ok: false,
+        reason: `DBF v6 header byte mismatch at offset ${i}: expected 0x${expectedHeaderFixture[i].toString(16).padStart(2, '0')}, got 0x${generatedDbf[i].toString(16).padStart(2, '0')}`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export function assertDbfV6HeaderFixture(
+  generatedDbf: Buffer,
+  expectedHeaderFixture: Buffer,
+): void {
+  const res = verifyDbfV6HeaderFixture(generatedDbf, expectedHeaderFixture);
+  if (!res.ok) {
+    throw new Error(`DBF v6 header fixture gate failed: ${res.reason}`);
+  }
+}
+
 export function buildInsuranceList(
   workshop: InsuranceListWorkshop,
   periodYear: number,
   periodMonth: number,
   workers: InsuranceListWorker[],
-  employerRatePercent: number,
+  employerRatePercent: number = TAMIN_V6_STATUTORY_DSK_RATE,
+  options?: {
+    expectedWorkshopHeaderFixture?: Buffer;
+    expectedWorkersHeaderFixture?: Buffer;
+  },
 ): InsuranceListFiles {
   const yy = pad(periodYear % 100, 2);
   const mm = pad(periodMonth, 2);
@@ -398,6 +447,12 @@ export function buildInsuranceList(
   const now = new Date();
   const workshopDbf = writeDbf(DSKKAR_LAYOUT, [header], now);
   const workersDbf = writeDbf(DSKWOR_LAYOUT, workerRows, now);
+  if (options?.expectedWorkshopHeaderFixture) {
+    assertDbfV6HeaderFixture(workshopDbf, options.expectedWorkshopHeaderFixture);
+  }
+  if (options?.expectedWorkersHeaderFixture) {
+    assertDbfV6HeaderFixture(workersDbf, options.expectedWorkersHeaderFixture);
+  }
   const problems = compareInsuranceTotals(
     readDbf(workshopDbf)[0],
     readDbf(workersDbf),
